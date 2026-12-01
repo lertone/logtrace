@@ -1,0 +1,488 @@
+use crate::models::{PersonaFile, PersonaPool, PersonaPoolView, PersonaPoolsConfig};
+use crate::paths;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn iso_modified(path: &Path) -> String {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(|t| {
+            let dt: chrono::DateTime<chrono::Local> = t.into();
+            dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        })
+        .unwrap_or_default()
+}
+
+fn file_info(path: &Path, kind: &str) -> PersonaFile {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    PersonaFile {
+        name,
+        path: path.to_string_lossy().into_owned(),
+        size: fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        modified: iso_modified(path),
+        kind: kind.to_string(),
+    }
+}
+
+fn safe_name(name: &str) -> Result<String, String> {
+    let base = Path::new(name)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or("文件名无效")?;
+    if base.contains("..") || base.is_empty() {
+        return Err("文件名无效".into());
+    }
+    Ok(base)
+}
+
+pub fn list() -> Vec<PersonaFile> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(paths::personas_dir()) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                let ext = p
+                    .extension()
+                    .map(|x| x.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if ext == "md" || ext == "txt" {
+                    out.push(file_info(&p, "persona"));
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(paths::personas_assets_dir()) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                out.push(file_info(&p, "attachment"));
+            }
+        }
+    }
+    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out
+}
+
+pub fn read(name: &str) -> Result<String, String> {
+    let base = safe_name(name)?;
+    let path = paths::personas_dir().join(base);
+    fs::read_to_string(&path).map_err(|e| format!("读取失败：{e}"))
+}
+
+pub fn save(name: &str, content: &str) -> Result<PersonaFile, String> {
+    let mut base = safe_name(name)?;
+    if !base.to_lowercase().ends_with(".md") && !base.to_lowercase().ends_with(".txt") {
+        base = format!("{base}.md");
+    }
+    let path: PathBuf = paths::personas_dir().join(&base);
+    fs::write(&path, content).map_err(|e| format!("保存失败：{e}"))?;
+    Ok(file_info(&path, "persona"))
+}
+
+pub fn delete(name: &str) -> Result<(), String> {
+    let base = safe_name(name)?;
+    let mut path = paths::personas_dir().join(&base);
+    if !path.exists() {
+        path = paths::personas_assets_dir().join(&base);
+    }
+    if path.exists() {
+        fs::remove_file(path).map_err(|e| format!("删除失败：{e}"))?;
+    }
+    Ok(())
+}
+
+pub fn attach(source: &str) -> Result<PersonaFile, String> {
+    let src = Path::new(source);
+    if !src.is_file() {
+        return Err("附件不存在".into());
+    }
+    let meta = fs::metadata(src).map_err(|e| e.to_string())?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err("附件超过 20MB 限制".into());
+    }
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or("附件文件名无效")?;
+    let mut dest = paths::personas_assets_dir().join(&name);
+    if dest.exists() {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        let ext = src
+            .extension()
+            .map(|x| format!(".{}", x.to_string_lossy()))
+            .unwrap_or_default();
+        dest = paths::personas_assets_dir().join(format!("{stem}-{stamp}{ext}"));
+    }
+    fs::copy(src, &dest).map_err(|e| format!("复制附件失败：{e}"))?;
+    Ok(file_info(&dest, "attachment"))
+}
+
+// ---------- persona pools ----------
+
+fn pools_root() -> PathBuf {
+    paths::personas_dir().join("pools")
+}
+
+fn pools_meta_file() -> PathBuf {
+    paths::personas_dir().join("pools.json")
+}
+
+fn pool_dir(id: &str) -> PathBuf {
+    pools_root().join(id)
+}
+
+fn load_pools_config() -> PersonaPoolsConfig {
+    fs::read_to_string(pools_meta_file())
+        .ok()
+        .and_then(|s| serde_json::from_str::<PersonaPoolsConfig>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_pools_config(config: &PersonaPoolsConfig) -> Result<(), String> {
+    fs::create_dir_all(paths::personas_dir()).map_err(|e| format!("创建人设目录失败：{e}"))?;
+    let json = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+    fs::write(pools_meta_file(), json).map_err(|e| format!("保存人设池失败：{e}"))
+}
+
+fn pool_files(dir: &Path) -> Vec<PersonaFile> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                let ext = p
+                    .extension()
+                    .map(|x| x.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if ext == "md" || ext == "txt" {
+                    out.push(file_info(&p, "persona"));
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(dir.join("assets")) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                out.push(file_info(&p, "attachment"));
+            }
+        }
+    }
+    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out
+}
+
+fn pool_view(pool: &PersonaPool) -> PersonaPoolView {
+    let dir = pool_dir(&pool.id);
+    PersonaPoolView {
+        id: pool.id.clone(),
+        name: pool.name.clone(),
+        agents: pool.agents.clone(),
+        dir: dir.to_string_lossy().into_owned(),
+        files: pool_files(&dir),
+    }
+}
+
+pub fn list_pools() -> Vec<PersonaPoolView> {
+    let _ = fs::create_dir_all(pools_root());
+    load_pools_config().pools.iter().map(pool_view).collect()
+}
+
+pub struct PersonaLink {
+    pub pool_name: String,
+    pub agents: Vec<String>,
+    pub files: Vec<String>,
+}
+
+/// Concrete persona files that a contract should point at. This is what makes
+/// a public pool actually reach the Agent: the injected contract lists the
+/// exact `agent-<id>.md` and shared files for the pool it is assigned to.
+pub fn links() -> Vec<PersonaLink> {
+    load_pools_config()
+        .pools
+        .iter()
+        .map(|pool| PersonaLink {
+            pool_name: pool.name.clone(),
+            agents: pool
+                .agents
+                .iter()
+                .map(|id| crate::detection::agent_name(id))
+                .collect(),
+            files: pool_files(&pool_dir(&pool.id))
+                .into_iter()
+                .filter(|f| f.kind == "persona")
+                .map(|f| f.path)
+                .collect(),
+        })
+        .collect()
+}
+
+pub fn links_for(agent_id: &str) -> Vec<PersonaLink> {
+    let config = load_pools_config();
+    config
+        .pools
+        .iter()
+        .filter(|pool| pool.agents.iter().any(|id| id == agent_id))
+        .map(|pool| PersonaLink {
+            pool_name: pool.name.clone(),
+            agents: pool
+                .agents
+                .iter()
+                .map(|id| crate::detection::agent_name(id))
+                .collect(),
+            files: pool_files(&pool_dir(&pool.id))
+                .into_iter()
+                .filter(|f| f.kind == "persona")
+                .map(|f| f.path)
+                .collect(),
+        })
+        .collect()
+}
+
+fn sanitize_pool_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("人设池名称不能为空".into());
+    }
+    if trimmed.chars().count() > 40 {
+        return Err("人设池名称请控制在 40 字以内".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn create_pool(name: &str) -> Result<PersonaPoolView, String> {
+    let name = sanitize_pool_name(name)?;
+    let mut config = load_pools_config();
+    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S%3f");
+    let mut id = format!("pool-{stamp}");
+    let mut n = 1;
+    while config.pools.iter().any(|p| p.id == id) {
+        id = format!("pool-{stamp}-{n}");
+        n += 1;
+    }
+    let pool = PersonaPool {
+        id: id.clone(),
+        name,
+        agents: Vec::new(),
+    };
+    config.pools.push(pool.clone());
+    save_pools_config(&config)?;
+    fs::create_dir_all(pool_dir(&id).join("assets")).map_err(|e| format!("创建池目录失败：{e}"))?;
+    Ok(pool_view(&pool))
+}
+
+pub fn rename_pool(id: &str, name: &str) -> Result<PersonaPoolView, String> {
+    let name = sanitize_pool_name(name)?;
+    let mut config = load_pools_config();
+    let pool = config
+        .pools
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or("人设池不存在")?;
+    pool.name = name;
+    let view = pool_view(pool);
+    save_pools_config(&config)?;
+    Ok(view)
+}
+
+fn move_to_backups(path: &Path, label: &str) -> Result<(), String> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+    let dest = paths::backups_dir().join(format!("{label}-{stamp}"));
+    let _ = fs::create_dir_all(paths::backups_dir());
+    fs::rename(path, dest).map_err(|e| format!("移动到备份失败：{e}"))
+}
+
+pub fn delete_pool(id: &str) -> Result<(), String> {
+    let mut config = load_pools_config();
+    let before = config.pools.len();
+    config.pools.retain(|p| p.id != id);
+    if config.pools.len() == before {
+        return Err("人设池不存在".into());
+    }
+    save_pools_config(&config)?;
+    let dir = pool_dir(id);
+    if dir.exists() {
+        move_to_backups(&dir, &format!("persona-pool-{id}"))?;
+    }
+    Ok(())
+}
+
+fn agent_file_name(agent_id: &str) -> String {
+    let safe: String = agent_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    format!("agent-{safe}.md")
+}
+
+fn agent_persona_template(agent_name: &str) -> String {
+    format!(
+        "# {agent_name} · 人设与长期记忆\n\n> 本文件由 Log Trace 在把 {agent_name} 分配到此池时自动创建，可自由编辑。\n\n## 身份\n你是 {agent_name}，在这个项目中……\n\n## 说话方式\n- \n\n## 长期偏好\n- \n\n## 不要做\n- \n"
+    )
+}
+
+/// Assign an agent to a pool. Dragging an agent also creates, moves or removes
+/// its per-agent persona file:
+/// - new pool without a file -> create `agent-<id>.md`
+/// - move between pools -> move the file to the new pool
+/// - drop back to unassigned -> move the file to backups
+pub fn assign_agent(agent_id: &str, pool_id: Option<&str>) -> Vec<PersonaPoolView> {
+    let mut config = load_pools_config();
+    let file_name = agent_file_name(agent_id);
+    let old_pool = config
+        .pools
+        .iter()
+        .find(|p| p.agents.iter().any(|a| a == agent_id))
+        .map(|p| p.id.clone());
+
+    match pool_id {
+        Some(target_id) => {
+            let name = crate::detection::agent_name(agent_id);
+            let target_dir = pool_dir(target_id);
+            let _ = fs::create_dir_all(&target_dir);
+            let target_file = target_dir.join(&file_name);
+            if let Some(old_id) = old_pool.as_deref() {
+                if old_id != target_id {
+                    let old_file = pool_dir(old_id).join(&file_name);
+                    if old_file.exists() {
+                        if target_file.exists() {
+                            // Both sides have content: keep both instead of losing one.
+                            let current = fs::read_to_string(&target_file).unwrap_or_default();
+                            let incoming = fs::read_to_string(&old_file).unwrap_or_default();
+                            let merged = format!(
+                                "{}\n\n---\n\n<!-- logtrace:merge 人设池转移合并 -->\n\n{}\n",
+                                current.trim_end(),
+                                incoming.trim_end()
+                            );
+                            let _ = fs::write(&target_file, merged);
+                            let _ = fs::remove_file(&old_file);
+                        } else {
+                            let _ = fs::rename(&old_file, &target_file);
+                        }
+                    }
+                }
+            }
+            if !target_file.exists() {
+                let _ = fs::write(&target_file, agent_persona_template(&name));
+            }
+        }
+        None => {
+            if let Some(old_id) = old_pool.as_deref() {
+                let old_file = pool_dir(old_id).join(&file_name);
+                if old_file.exists() {
+                    let _ = move_to_backups(&old_file, &format!("persona-unassigned-{agent_id}"));
+                }
+            }
+        }
+    }
+
+    for pool in config.pools.iter_mut() {
+        pool.agents.retain(|a| a != agent_id);
+    }
+    if let Some(pool_id) = pool_id {
+        if let Some(pool) = config.pools.iter_mut().find(|p| p.id == pool_id) {
+            pool.agents.push(agent_id.to_string());
+        }
+    }
+    let _ = save_pools_config(&config);
+    config.pools.iter().map(pool_view).collect()
+}
+
+fn find_pool<'a>(config: &'a PersonaPoolsConfig, id: &str) -> Result<&'a PersonaPool, String> {
+    config.pools.iter().find(|p| p.id == id).ok_or("人设池不存在".into())
+}
+
+pub fn read_pool_file(pool_id: &str, name: &str) -> Result<String, String> {
+    let config = load_pools_config();
+    find_pool(&config, pool_id)?;
+    let base = safe_name(name)?;
+    fs::read_to_string(pool_dir(pool_id).join(base)).map_err(|e| format!("读取失败：{e}"))
+}
+
+pub fn save_pool_file(
+    pool_id: &str,
+    name: &str,
+    content: &str,
+    base: Option<&str>,
+) -> Result<PersonaFile, String> {
+    let config = load_pools_config();
+    find_pool(&config, pool_id)?;
+    let mut base_name = safe_name(name)?;
+    if !base_name.to_lowercase().ends_with(".md") && !base_name.to_lowercase().ends_with(".txt") {
+        base_name = format!("{base_name}.md");
+    }
+    let dir = pool_dir(pool_id);
+    fs::create_dir_all(&dir).map_err(|e| format!("创建池目录失败：{e}"))?;
+    let path = dir.join(&base_name);
+    let mut final_content = content.to_string();
+    if let Some(base) = base {
+        if let Ok(current) = fs::read_to_string(&path) {
+            if current != base && current.trim() != content.trim() {
+                // 双向合并：Agent 在外部追加了内容，用户这边也改过。两份都保留，
+                // 用醒目分隔标记，避免任何一侧被静默覆盖。
+                final_content = format!(
+                    "{}\n\n---\n\n<!-- logtrace:merge 双向合并保留，请人工整理 -->\n## 外部 / Agent 写入内容\n\n{}\n",
+                    content.trim_end(),
+                    current.trim_end()
+                );
+            }
+        }
+    }
+    fs::write(&path, final_content).map_err(|e| format!("保存失败：{e}"))?;
+    Ok(file_info(&path, "persona"))
+}
+
+pub fn delete_pool_file(pool_id: &str, name: &str) -> Result<(), String> {
+    let config = load_pools_config();
+    find_pool(&config, pool_id)?;
+    let base = safe_name(name)?;
+    let mut path = pool_dir(pool_id).join(&base);
+    if !path.exists() {
+        path = pool_dir(pool_id).join("assets").join(&base);
+    }
+    if path.exists() {
+        move_to_backups(&path, &format!("persona-{base}"))?;
+    }
+    Ok(())
+}
+
+pub fn attach_pool_file(pool_id: &str, source: &str) -> Result<PersonaFile, String> {
+    let config = load_pools_config();
+    find_pool(&config, pool_id)?;
+    let src = Path::new(source);
+    if !src.is_file() {
+        return Err("附件不存在".into());
+    }
+    let meta = fs::metadata(src).map_err(|e| e.to_string())?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err("附件超过 20MB 限制".into());
+    }
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or("附件文件名无效")?;
+    let assets = pool_dir(pool_id).join("assets");
+    fs::create_dir_all(&assets).map_err(|e| format!("创建附件目录失败：{e}"))?;
+    let mut dest = assets.join(&name);
+    if dest.exists() {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        let ext = src
+            .extension()
+            .map(|x| format!(".{}", x.to_string_lossy()))
+            .unwrap_or_default();
+        dest = assets.join(format!("{stem}-{stamp}{ext}"));
+    }
+    fs::copy(src, &dest).map_err(|e| format!("复制附件失败：{e}"))?;
+    Ok(file_info(&dest, "attachment"))
+}

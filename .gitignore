@@ -1,0 +1,14 @@
+# Local-only artifacts
+.screenshots/
+*.log
+
+# Frontend
+agent-workbench/node_modules/
+agent-workbench/dist/
+agent-workbench/dist-ssr/
+agent-workbench/src-tauri/target/
+agent-workbench/src-tauri/gen/
+
+# OS / editor
+.DS_Store
+Thumbs.db

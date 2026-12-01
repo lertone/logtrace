@@ -1,0 +1,321 @@
+export interface ChangeScale {
+  lines: number;
+  files: number;
+}
+
+export interface LedgerEntry {
+  id: string;
+  kind: string;
+  timestamp: string;
+  project: string;
+  agent: string;
+  summary: string;
+  versionTag: string;
+  filesTouched: string[];
+  nextStep: string;
+  changeScale: ChangeScale | null;
+  message: string;
+  content: string;
+  source: string;
+  [key: string]: unknown;
+}
+
+export interface InjectedFile {
+  agentId: string;
+  agentName: string;
+  file: string;
+  exists: boolean;
+  injected: boolean;
+  outdated: boolean;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  addedAt: string;
+  agents: string[];
+  note: string;
+}
+
+export interface ProjectView {
+  id: string;
+  name: string;
+  path: string;
+  addedAt: string;
+  agents: string[];
+  note: string;
+  entryCount: number;
+  lastSummary: string;
+  lastActivity: string;
+  currentVersion: string;
+  isGit: boolean;
+  branch: string;
+  dirty: boolean;
+  injected: InjectedFile[];
+  pendingProposals: number;
+  guardInstalled: boolean;
+  guardState: string;
+  containerWarning: string;
+  containerBlocked: boolean;
+  agentHints: string[];
+  remote: string;
+  briefExists: boolean;
+}
+
+export interface DiscoveredProject {
+  path: string;
+  name: string;
+  source: string;
+  markers: string[];
+  isGit: boolean;
+  registered: boolean;
+}
+
+export interface DetectedAgent {
+  id: string;
+  name: string;
+  vendor: string;
+  region: "cn" | "global";
+  category: string;
+  installed: boolean;
+  evidence: string[];
+  command: string | null;
+  instructionFile: string;
+  supportsHooks: boolean;
+  description: string;
+}
+
+export interface ProposalView {
+  id: string;
+  project: string;
+  projectPath: string;
+  message: string;
+  summary: string;
+  sourceAgent: string;
+  createdAt: string;
+  lines: number;
+  files: number;
+  decision: "auto" | "confirm" | "block";
+  status: "pending" | "approved" | "rejected" | "executed" | "failed" | "split";
+  commitHash: string;
+  fileList: string[];
+  note: string;
+}
+
+export interface Stats {
+  totalProjects: number;
+  totalEntries: number;
+  entriesLast7d: number;
+  pendingProposals: number;
+  securityEvents: number;
+  installedAgents: number;
+}
+
+export interface Config {
+  autoAllowMaxLines: number;
+  autoAllowMaxFiles: number;
+  splitAboveLines: number;
+  splitAboveFiles: number;
+  maxCommitsPerHour: number;
+  blockPush: boolean;
+  watchWorkspace: boolean;
+  backupKeep: number;
+  autoCommit: boolean;
+  assistantEnabled: boolean;
+  assistantBaseUrl: string;
+  assistantModel: string;
+}
+
+export interface AssistantStatus {
+  enabled: boolean;
+  keyPresent: boolean;
+  baseUrl: string;
+  model: string;
+  detail: string;
+  keySource: "memory" | "env" | "local" | "none";
+}
+
+export interface AssistantChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AclStatus {
+  protected: boolean;
+  detail: string;
+}
+
+export interface TodoView {
+  id: string;
+  project: string;
+  content: string;
+  status: "open" | "doing" | "done";
+  createdAt: string;
+  updatedAt: string;
+  source: "user" | "agent";
+}
+
+export interface PersonaFile {
+  name: string;
+  path: string;
+  size: number;
+  modified: string;
+  kind: "persona" | "attachment";
+}
+
+export interface PersonaPoolView {
+  id: string;
+  name: string;
+  agents: string[];
+  dir: string;
+  files: PersonaFile[];
+}
+
+export interface GithubConfigView {
+  tokenSet: boolean;
+  tokenHint: string;
+  syncRepo: string;
+  login: string;
+  mode: "token" | "gh" | "";
+  ghAvailable: boolean;
+  ghLogin: string;
+}
+
+export interface GithubCommit {
+  sha: string;
+  short: string;
+  message: string;
+  author: string;
+  date: string;
+  url: string;
+}
+
+export interface GithubIssue {
+  number: number;
+  title: string;
+  state: string;
+  user: string;
+  url: string;
+  isPr: boolean;
+  updatedAt: string;
+}
+
+export interface GithubRepoData {
+  owner: string;
+  repo: string;
+  url: string;
+  stars: number;
+  defaultBranch: string;
+  openIssues: number;
+  commits: GithubCommit[];
+  issues: GithubIssue[];
+  pulls: GithubIssue[];
+  fetchedAt: string;
+}
+
+export interface AppInfo {
+  version: string;
+  dataDir: string;
+  dataSize: number;
+  backupCount: number;
+  backupSize: number;
+  agentCount: number;
+  tauriVersion: string;
+}
+
+export interface CleanupResult {
+  removed: number;
+  freed: number;
+}
+
+export interface DevCleanupItem {
+  label: string;
+  path: string;
+  size: number;
+  removed: boolean;
+  note: string;
+}
+
+export interface DevCleanupResult {
+  removed: number;
+  freed: number;
+  notes: string[];
+  items: DevCleanupItem[];
+}
+
+export interface AgentSession {
+  id: string;
+  agentId: string;
+  agent: string;
+  title: string;
+  project: string;
+  cwd: string;
+  updatedAt: string;
+  messageCount: number;
+  source: string;
+}
+
+export interface Snapshot {
+  projects: ProjectView[];
+  agents: DetectedAgent[];
+  entries: LedgerEntry[];
+  proposals: ProposalView[];
+  todos: TodoView[];
+  stats: Stats;
+  config: Config;
+  ledgerPath: string;
+}
+
+export interface ScanHit {
+  file: string;
+  line: number;
+  rule: string;
+  preview: string;
+}
+
+export interface ScanReport {
+  project: string;
+  files: number;
+  lines: number;
+  hits: ScanHit[];
+  clean: boolean;
+  scannedAt: string;
+}
+
+export interface GitCommit {
+  hash: string;
+  short: string;
+  author: string;
+  date: string;
+  subject: string;
+}
+
+export interface InjectionRecord {
+  agentId: string;
+  agentName: string;
+  file: string;
+  action: string;
+  detail: string;
+  timestamp: string;
+}
+
+export interface GuardResult {
+  project: string;
+  hookPath: string;
+  action: string;
+  message: string;
+}
+
+export interface HookInstallResult {
+  settingsPath: string;
+  installed: boolean;
+  scripts: string[];
+  message: string;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  message: string;
+  commitHash: string;
+}

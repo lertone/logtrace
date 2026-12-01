@@ -1,0 +1,495 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeScale {
+    #[serde(default)]
+    pub lines: i64,
+    #[serde(default)]
+    pub files: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerEntry {
+    /// Derived stable id (not stored by agents).
+    #[serde(default)]
+    pub id: String,
+    /// "agent_record" | "commit_proposal" | "quick_note" | "todo" | "security_event" | "commit_result" | "injection"
+    #[serde(default, alias = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default, alias = "version_tag")]
+    pub version_tag: String,
+    #[serde(default, alias = "files_touched")]
+    pub files_touched: Vec<String>,
+    #[serde(default, alias = "next_step")]
+    pub next_step: String,
+    #[serde(default, alias = "change_scale")]
+    pub change_scale: Option<ChangeScale>,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default, alias = "todo_id")]
+    pub todo_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub added_at: String,
+    #[serde(default)]
+    pub agents: Vec<String>,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub allow_container: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct InjectedFile {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub file: String,
+    pub exists: bool,
+    pub injected: bool,
+    pub outdated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectView {
+    #[serde(flatten)]
+    pub project: Project,
+    pub entry_count: usize,
+    pub last_summary: String,
+    pub last_activity: String,
+    pub current_version: String,
+    pub is_git: bool,
+    pub branch: String,
+    pub dirty: bool,
+    pub injected: Vec<InjectedFile>,
+    pub pending_proposals: usize,
+    pub guard_installed: bool,
+    pub guard_state: String,
+    pub container_warning: String,
+    pub container_blocked: bool,
+    pub agent_hints: Vec<String>,
+    pub remote: String,
+    pub brief_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredProject {
+    pub path: String,
+    pub name: String,
+    pub source: String,
+    pub markers: Vec<String>,
+    pub is_git: bool,
+    pub registered: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedAgent {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub region: String,
+    pub category: String,
+    pub installed: bool,
+    pub evidence: Vec<String>,
+    pub command: Option<String>,
+    pub instruction_file: String,
+    pub supports_hooks: bool,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub total_projects: usize,
+    pub total_entries: usize,
+    pub entries_last7d: usize,
+    pub pending_proposals: usize,
+    pub security_events: usize,
+    pub installed_agents: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    pub auto_allow_max_lines: i64,
+    pub auto_allow_max_files: i64,
+    pub split_above_lines: i64,
+    pub split_above_files: i64,
+    pub max_commits_per_hour: i64,
+    pub block_push: bool,
+    #[serde(default = "default_true")]
+    pub watch_workspace: bool,
+    #[serde(default = "default_backup_keep")]
+    pub backup_keep: i64,
+    /// Unattended auto-commit for proposals whose decision is "auto".
+    #[serde(default)]
+    pub auto_commit: bool,
+    #[serde(default)]
+    pub assistant_enabled: bool,
+    #[serde(default = "default_assistant_base")]
+    pub assistant_base_url: String,
+    #[serde(default)]
+    pub assistant_model: String,
+}
+
+fn default_assistant_base() -> String {
+    "https://api.openai.com/v1".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_backup_keep() -> i64 {
+    5
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            auto_allow_max_lines: 30,
+            auto_allow_max_files: 3,
+            split_above_lines: 150,
+            split_above_files: 10,
+            max_commits_per_hour: 6,
+            block_push: true,
+            watch_workspace: true,
+            backup_keep: 5,
+            auto_commit: false,
+            assistant_enabled: false,
+            assistant_base_url: default_assistant_base(),
+            assistant_model: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoView {
+    pub id: String,
+    pub project: String,
+    pub content: String,
+    /// "open" | "doing" | "done"
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+    /// "user" | "agent"
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoState {
+    pub status: String,
+    pub content: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonaFile {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub modified: String,
+    /// "persona" | "attachment"
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonaPool {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonaPoolView {
+    pub id: String,
+    pub name: String,
+    pub agents: Vec<String>,
+    pub dir: String,
+    pub files: Vec<PersonaFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonaPoolsConfig {
+    #[serde(default)]
+    pub pools: Vec<PersonaPool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantStatus {
+    pub enabled: bool,
+    pub key_present: bool,
+    pub base_url: String,
+    pub model: String,
+    pub detail: String,
+    /// "memory" | "env" | "local" | "none"
+    #[serde(default)]
+    pub key_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AclStatus {
+    pub protected: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubConfigView {
+    pub token_set: bool,
+    pub token_hint: String,
+    pub sync_repo: String,
+    pub login: String,
+    /// "token" | "gh" | ""
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub gh_available: bool,
+    #[serde(default)]
+    pub gh_login: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubCommit {
+    pub sha: String,
+    pub short: String,
+    pub message: String,
+    pub author: String,
+    pub date: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubIssue {
+    pub number: i64,
+    pub title: String,
+    pub state: String,
+    pub user: String,
+    pub url: String,
+    pub is_pr: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepoData {
+    pub owner: String,
+    pub repo: String,
+    pub url: String,
+    pub stars: i64,
+    pub default_branch: String,
+    pub open_issues: i64,
+    pub commits: Vec<GithubCommit>,
+    pub issues: Vec<GithubIssue>,
+    pub pulls: Vec<GithubIssue>,
+    pub fetched_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub version: String,
+    pub data_dir: String,
+    pub data_size: u64,
+    pub backup_count: usize,
+    pub backup_size: u64,
+    pub agent_count: usize,
+    pub tauri_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSession {
+    pub id: String,
+    pub agent_id: String,
+    pub agent: String,
+    pub title: String,
+    pub project: String,
+    pub cwd: String,
+    pub updated_at: String,
+    pub message_count: usize,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupResult {
+    pub removed: usize,
+    pub freed: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DevCleanupItem {
+    pub label: String,
+    pub path: String,
+    pub size: u64,
+    pub removed: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DevCleanupResult {
+    pub removed: usize,
+    pub freed: u64,
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub items: Vec<DevCleanupItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalView {
+    pub id: String,
+    pub project: String,
+    pub project_path: String,
+    pub message: String,
+    pub summary: String,
+    pub source_agent: String,
+    pub created_at: String,
+    pub lines: i64,
+    pub files: i64,
+    /// "auto" | "confirm" | "block"
+    pub decision: String,
+    /// "pending" | "approved" | "rejected" | "executed" | "failed" | "split"
+    pub status: String,
+    pub commit_hash: String,
+    pub file_list: Vec<String>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalState {
+    pub status: String,
+    pub decided_at: String,
+    pub commit_hash: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanHit {
+    pub file: String,
+    pub line: usize,
+    pub rule: String,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanReport {
+    pub project: String,
+    pub files: i64,
+    pub lines: i64,
+    pub hits: Vec<ScanHit>,
+    pub clean: bool,
+    pub scanned_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct InjectionRecord {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub file: String,
+    pub action: String,
+    pub detail: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardResult {
+    pub project: String,
+    pub hook_path: String,
+    pub action: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HookInstallResult {
+    pub settings_path: String,
+    pub installed: bool,
+    pub scripts: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommit {
+    pub hash: String,
+    pub short: String,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub projects: Vec<ProjectView>,
+    pub agents: Vec<DetectedAgent>,
+    pub entries: Vec<LedgerEntry>,
+    pub proposals: Vec<ProposalView>,
+    pub todos: Vec<TodoView>,
+    pub stats: Stats,
+    pub config: Config,
+    pub ledger_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionResult {
+    pub ok: bool,
+    pub message: String,
+    pub commit_hash: String,
+}

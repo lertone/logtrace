@@ -1,0 +1,877 @@
+use crate::models::AgentSession;
+use crate::paths;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+fn cache() -> &'static Mutex<Option<(Instant, Vec<AgentSession>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<AgentSession>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn iso_mtime(path: &Path) -> String {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(|t| {
+            let dt: chrono::DateTime<chrono::Local> = t.into();
+            dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        })
+        .unwrap_or_default()
+}
+
+fn clean_title(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .find(|l| {
+            if l.starts_with('<') || l.starts_with('{') || l.starts_with('}') {
+                return false;
+            }
+            let lower = l.to_lowercase();
+            !(lower.starts_with("os version")
+                || lower.starts_with("shell:")
+                || lower.starts_with("workspace folder")
+                || lower.starts_with("note:")
+                || lower.starts_with("identity")
+                || lower.starts_with("the following identity")
+                || lower.starts_with("project context")
+                || lower.starts_with("ide theme")
+                || lower.starts_with("available tools")
+                || lower.starts_with("[session handoff")
+                || lower.starts_with("== conversation replay")
+                || lower.starts_with("chronological records")
+                || lower.starts_with("some records omitted")
+                || lower.starts_with("the host")
+                || lower.starts_with("this conversation was previously driven")
+                || lower.starts_with("this session is being continued")
+                || lower.starts_with("=====")
+                || lower.starts_with("</"))
+        })
+        .unwrap_or("");
+    let mut out: String = line.chars().take(120).collect();
+    if line.chars().count() > 120 {
+        out.push('…');
+    }
+    out
+}
+
+fn text_of(value: &Value) -> Option<String> {
+    if let Some(s) = value.as_str() {
+        if !s.trim().is_empty() {
+            return Some(s.to_string());
+        }
+        return None;
+    }
+    if let Some(arr) = value.as_array() {
+        for item in arr {
+            if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                if !t.trim().is_empty() {
+                    return Some(t.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_claude_file(path: &Path) -> Option<AgentSession> {
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file.take(256 * 1024));
+    let mut title = String::new();
+    let mut cwd = String::new();
+    let mut count = 0usize;
+    let mut line = String::new();
+    let mut lines = 0;
+    while reader.read_line(&mut line).ok()? > 0 {
+        lines += 1;
+        if lines > 400 {
+            break;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
+                if cwd.is_empty() {
+                    cwd = c.to_string();
+                }
+            }
+            let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if typ == "user" || typ == "assistant" {
+                count += 1;
+                if typ == "user" && title.is_empty() {
+                    if let Some(content) = v.get("message").and_then(|m| m.get("content")) {
+                        if let Some(text) = text_of(content) {
+                            let t = clean_title(&text);
+                            if !t.is_empty()
+                                && !t.contains("system-reminder")
+                                && !t.contains("local-command")
+                            {
+                                title = t;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        line.clear();
+    }
+    if title.is_empty() && count == 0 {
+        return None;
+    }
+    let id = path.file_stem()?.to_string_lossy().into_owned();
+    let project = Path::new(&cwd)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| {
+            path.parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+    Some(AgentSession {
+        id,
+        agent_id: "claude-code".into(),
+        agent: "Claude Code".into(),
+        title: if title.is_empty() { "（无标题会话）".into() } else { title },
+        project,
+        cwd,
+        updated_at: iso_mtime(path),
+        message_count: count,
+        source: path.to_string_lossy().into_owned(),
+    })
+}
+
+fn newest_files(dir: &Path, ext: &str, limit: usize) -> Vec<PathBuf> {
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((folder, depth)) = stack.pop() {
+        if depth > 4 || files.len() > 600 {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&folder) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push((p, depth + 1));
+            } else if p.extension().map(|x| x == ext).unwrap_or(false) {
+                if let Ok(meta) = e.metadata() {
+                    if let Ok(t) = meta.modified() {
+                        files.push((t, p));
+                    }
+                }
+            }
+        }
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.into_iter().take(limit).map(|(_, p)| p).collect()
+}
+
+fn parse_workbuddy_file(path: &Path, agent_id: &str, agent_name: &str) -> Option<AgentSession> {
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file.take(256 * 1024));
+    let mut title = String::new();
+    let mut cwd = String::new();
+    let mut count = 0usize;
+    let mut line = String::new();
+    let mut lines = 0;
+    while reader.read_line(&mut line).ok()? > 0 {
+        lines += 1;
+        if lines > 400 {
+            break;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            let role = v.get("role").and_then(|x| x.as_str()).unwrap_or("");
+            if typ == "message" {
+                if role == "user" || role == "assistant" {
+                    count += 1;
+                }
+                if role == "user" && title.is_empty() {
+                    if let Some(content) = v.get("content") {
+                        if let Some(text) = text_of(content) {
+                            if let Some(idx) = text.find("Workspace Folder:") {
+                                let rest = &text[idx + "Workspace Folder:".len()..];
+                                cwd = rest.lines().next().unwrap_or("").trim().to_string();
+                            }
+                            // WorkBuddy 把身份/环境塞在 <system-reminder> 里，真实用户输入
+                            // 位于 <user_query> 标签内。
+                            let body = if let Some(start) = text.find("<user_query>") {
+                                let rest = &text[start + "<user_query>".len()..];
+                                match rest.find("</user_query>") {
+                                    Some(end) => &rest[..end],
+                                    None => rest,
+                                }
+                            } else {
+                                match text.rfind("</system-reminder>") {
+                                    Some(pos) => &text[pos + "</system-reminder>".len()..],
+                                    None => text.as_str(),
+                                }
+                            };
+                            let t = clean_title(body);
+                            if !t.is_empty() {
+                                title = t;
+                            } else if !text.contains("<system-reminder") {
+                                let t = clean_title(&text);
+                                if !t.is_empty() {
+                                    title = t;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        line.clear();
+    }
+    if title.is_empty() && count == 0 {
+        return None;
+    }
+    let id = path.file_stem()?.to_string_lossy().into_owned();
+    let project = Path::new(&cwd)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| {
+            path.parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+    Some(AgentSession {
+        id,
+        agent_id: agent_id.into(),
+        agent: agent_name.into(),
+        title: if title.is_empty() { "（无标题会话）".into() } else { title },
+        project,
+        cwd,
+        updated_at: iso_mtime(path),
+        message_count: count,
+        source: path.to_string_lossy().into_owned(),
+    })
+}
+
+fn scan_workbuddy(out: &mut Vec<AgentSession>, dir: PathBuf, agent_id: &str, agent_name: &str) {
+    if !dir.is_dir() {
+        return;
+    }
+    for file in newest_files(&dir, "jsonl", 80) {
+        if let Some(s) = parse_workbuddy_file(&file, agent_id, agent_name) {
+            out.push(s);
+        }
+    }
+}
+
+fn scan_codex(out: &mut Vec<AgentSession>) {
+    let path = paths::home().join(".codex").join("session_index.jsonl");
+    let Ok(file) = File::open(&path) else { return };
+    let reader = BufReader::new(file.take(2 * 1024 * 1024));
+    for line in reader.lines().flatten().take(400) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        let title = v
+            .get("thread_name")
+            .and_then(|x| x.as_str())
+            .unwrap_or("（无标题会话）");
+        let updated = v
+            .get("updated_at")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        out.push(AgentSession {
+            id: id.to_string(),
+            agent_id: "codex".into(),
+            agent: "Codex".into(),
+            title: title.to_string(),
+            project: String::new(),
+            cwd: String::new(),
+            updated_at: updated.to_string(),
+            message_count: 0,
+            source: path.to_string_lossy().into_owned(),
+        });
+    }
+}
+
+fn ms_to_iso(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        })
+        .unwrap_or_default()
+}
+
+/// OpenCode and ZCode share the same session schema (ZCode is a fork).
+fn scan_opencode_db(
+    out: &mut Vec<AgentSession>,
+    db_path: PathBuf,
+    agent_id: &str,
+    agent_name: &str,
+) {
+    use rusqlite::OpenFlags;
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return;
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(400));
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT session_id, COUNT(*) FROM message GROUP BY session_id") {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
+            for row in rows.flatten() {
+                counts.insert(row.0, row.1);
+            }
+        }
+    }
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, COALESCE(parent_id, ''), directory, title, time_created, time_updated \
+         FROM session ORDER BY time_updated DESC LIMIT 200",
+    ) else {
+        return;
+    };
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, i64>(5)?,
+        ))
+    });
+    let Ok(rows) = rows else { return };
+    for row in rows.flatten() {
+        let (id, _parent, directory, title, created, updated) = row;
+        let project = Path::new(&directory)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.push(AgentSession {
+            id: id.clone(),
+            agent_id: agent_id.into(),
+            agent: agent_name.into(),
+            title: if title.trim().is_empty() {
+                format!("{agent_name} 会话")
+            } else {
+                title
+            },
+            project,
+            cwd: directory,
+            updated_at: ms_to_iso(updated.max(created)),
+            message_count: counts.get(&id).copied().unwrap_or(0) as usize,
+            source: db_path.to_string_lossy().into_owned(),
+        });
+    }
+}
+
+fn scan_dsh(out: &mut Vec<AgentSession>) {
+    let dir = paths::home()
+        .join(".dsh")
+        .join("storages")
+        .join("session_projcache")
+        .join("sessions");
+    for file in newest_files(&dir, "json", 80) {
+        let Ok(text) = fs::read_to_string(&file) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+        let record = v.get("record");
+        let identity = record.and_then(|r| r.get("identity"));
+        let cwd = identity
+            .and_then(|i| i.get("cwd"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let created = identity
+            .and_then(|i| i.get("createdAt"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0);
+        let rows = record.and_then(|r| r.get("rows"));
+        let title = rows
+            .and_then(|r| r.get("title"))
+            .and_then(|r| r.get("val"))
+            .and_then(|x| {
+                x.as_str().or_else(|| x.get("text").and_then(|t| t.as_str()))
+            })
+            .or_else(|| {
+                rows.and_then(|r| r.get("titleInput"))
+                    .and_then(|r| r.get("val"))
+                    .and_then(|r| r.get("first"))
+                    .and_then(|x| {
+                        x.as_str().or_else(|| x.get("text").and_then(|t| t.as_str()))
+                    })
+            })
+            .unwrap_or("")
+            .to_string();
+        let id = file
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let project = Path::new(&cwd)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.push(AgentSession {
+            id,
+            agent_id: "deepseek-cli".into(),
+            agent: "DeepSeek Harness".into(),
+            title: if title.trim().is_empty() {
+                "DeepSeek Harness 会话".into()
+            } else {
+                title
+            },
+            project,
+            cwd,
+            updated_at: if iso_mtime(&file).is_empty() {
+                ms_to_iso(created)
+            } else {
+                iso_mtime(&file)
+            },
+            message_count: 0,
+            source: file.to_string_lossy().into_owned(),
+        });
+    }
+}
+
+fn scan_cindy(out: &mut Vec<AgentSession>) {
+    let dirs = [
+        paths::expand("%APPDATA%/Cindy/pi-agent-home/sessions"),
+        paths::expand("%APPDATA%/CindyGlobal/pi-agent-home/sessions"),
+    ];
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        for file in newest_files(&dir, "jsonl", 80) {
+            let Ok(file_handle) = File::open(&file) else { continue };
+            let reader = BufReader::new(file_handle.take(256 * 1024));
+            let mut cwd = String::new();
+            let mut title = String::new();
+            let mut count = 0usize;
+            let mut lines = 0;
+            for line in reader.lines().flatten() {
+                lines += 1;
+                if lines > 500 {
+                    break;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                if typ == "session" {
+                    cwd = v
+                        .get("cwd")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                }
+                if typ == "message" {
+                    let role = v
+                        .get("message")
+                        .and_then(|m| m.get("role"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    if role == "user" {
+                        count += 1;
+                        if title.is_empty() {
+                            if let Some(content) = v
+                                .get("message")
+                                .and_then(|m| m.get("content"))
+                            {
+                                if let Some(text) = text_of(content) {
+                                    let body = if let Some(start) = text.find("<user_query>") {
+                                        let rest = &text[start + "<user_query>".len()..];
+                                        rest.split("</user_query>").next().unwrap_or(rest)
+                                    } else {
+                                        text.as_str()
+                                    };
+                                    title = clean_title(body);
+                                }
+                            }
+                        }
+                    } else if role == "assistant" {
+                        count += 1;
+                    }
+                }
+            }
+            if title.is_empty() && count == 0 {
+                continue;
+            }
+            let id = file
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let project = Path::new(&cwd)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            out.push(AgentSession {
+                id,
+                agent_id: "cindy".into(),
+                agent: "Cindy".into(),
+                title: if title.is_empty() {
+                    "（无标题会话）".into()
+                } else {
+                    title
+                },
+                project,
+                cwd,
+                updated_at: iso_mtime(&file),
+                message_count: count,
+                source: file.to_string_lossy().into_owned(),
+            });
+        }
+    }
+}
+
+fn cursor_slug_path(slug: &str) -> String {
+    // Cursor encodes C:\Users\HP\proj as c-Users-HP-proj; hyphens inside folder
+    // names are ambiguous, so only trust the decode when the path exists.
+    let mut chars = slug.chars();
+    let Some(drive) = chars.next() else {
+        return String::new();
+    };
+    if !drive.is_ascii_alphabetic() {
+        return String::new();
+    }
+    let rest: String = chars.collect();
+    let candidate = format!(
+        "{}:\\{}",
+        drive.to_ascii_uppercase(),
+        rest.trim_start_matches('-').replace('-', "\\")
+    );
+    if Path::new(&candidate).exists() {
+        candidate
+    } else {
+        String::new()
+    }
+}
+
+fn scan_cursor(out: &mut Vec<AgentSession>) {
+    let root = paths::home().join(".cursor").join("projects");
+    for file in newest_files(&root, "jsonl", 80) {
+        let Ok(file_handle) = File::open(&file) else { continue };
+        let reader = BufReader::new(file_handle.take(256 * 1024));
+        let mut title = String::new();
+        let mut count = 0usize;
+        let mut lines = 0;
+        for line in reader.lines().flatten() {
+            lines += 1;
+            if lines > 500 {
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let role = v.get("role").and_then(|x| x.as_str()).unwrap_or("");
+            if role == "user" || role == "assistant" {
+                count += 1;
+            }
+            if role == "user" && title.is_empty() {
+                if let Some(content) = v.get("message").and_then(|m| m.get("content")) {
+                    if let Some(text) = text_of(content) {
+                        let body = if let Some(start) = text.find("<user_query>") {
+                            let rest = &text[start + "<user_query>".len()..];
+                            rest.split("</user_query>").next().unwrap_or(rest)
+                        } else {
+                            text.as_str()
+                        };
+                        title = clean_title(body);
+                    }
+                }
+            }
+        }
+        if title.is_empty() && count == 0 {
+            continue;
+        }
+        let slug = file
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let cwd = cursor_slug_path(&slug);
+        let project = if cwd.is_empty() {
+            slug
+        } else {
+            Path::new(&cwd)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let id = file
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.push(AgentSession {
+            id,
+            agent_id: "cursor".into(),
+            agent: "Cursor".into(),
+            title: if title.is_empty() {
+                "（无标题会话）".into()
+            } else {
+                title
+            },
+            project,
+            cwd,
+            updated_at: iso_mtime(&file),
+            message_count: count,
+            source: file.to_string_lossy().into_owned(),
+        });
+    }
+}
+
+fn scan_antigravity(out: &mut Vec<AgentSession>) {    let root = paths::home()
+        .join(".gemini")
+        .join("antigravity")
+        .join("brain");
+    let Ok(entries) = fs::read_dir(&root) else {
+        return;
+    };
+    for entry in entries.flatten().take(80) {
+        let conv = entry.path();
+        if !conv.is_dir() {
+            continue;
+        }
+        let file = conv
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        if !file.is_file() {
+            continue;
+        }
+        let Ok(file_handle) = File::open(&file) else { continue };
+        let reader = BufReader::new(file_handle.take(256 * 1024));
+        let mut title = String::new();
+        let mut count = 0usize;
+        let mut lines = 0;
+        for line in reader.lines().flatten() {
+            lines += 1;
+            if lines > 400 {
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if typ == "USER_INPUT" {
+                count += 1;
+                if title.is_empty() {
+                    let content = v.get("content").and_then(|x| x.as_str()).unwrap_or("");
+                    let body = if let Some(start) = content.find("<USER_REQUEST>") {
+                        let rest = &content[start + "<USER_REQUEST>".len()..];
+                        rest.split("</USER_REQUEST>").next().unwrap_or(rest)
+                    } else {
+                        content
+                    };
+                    title = clean_title(body);
+                }
+            } else if typ == "PLANNER_RESPONSE" {
+                count += 1;
+            }
+        }
+        if title.is_empty() && count == 0 {
+            continue;
+        }
+        let id = conv
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.push(AgentSession {
+            id: id.clone(),
+            agent_id: "antigravity".into(),
+            agent: "Antigravity".into(),
+            title: if title.is_empty() {
+                "（无标题会话）".into()
+            } else {
+                title
+            },
+            project: id.chars().take(8).collect(),
+            cwd: String::new(),
+            updated_at: iso_mtime(&file),
+            message_count: count,
+            source: file.to_string_lossy().into_owned(),
+        });
+    }
+}
+
+fn first_markdown(dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if !path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("md"))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
+            if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+                best = Some((modified, path));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn modified_iso(path: &Path) -> String {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(|t| {
+            let dt: chrono::DateTime<chrono::Local> = t.into();
+            dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        })
+        .unwrap_or_default()
+}
+
+/// MiniMax Code keeps one workspace folder per session under
+/// `~/.minimax/sessions/mvs_*`. The chat itself is often server-side, but the
+/// workspace and its markdown files are local and good enough for a session
+/// entry and project discovery.
+fn scan_minimax(out: &mut Vec<AgentSession>) {
+    let root = paths::home().join(".minimax").join("sessions");
+    let Ok(entries) = fs::read_dir(&root) else {
+        return;
+    };
+    for entry in entries.flatten().take(200) {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let workspace = dir.join("workspace");
+        if !workspace.is_dir() {
+            continue;
+        }
+        let mut title = String::new();
+        if let Some(file) = first_markdown(&workspace) {
+            if let Ok(text) = fs::read_to_string(&file) {
+                for line in text.lines().take(40) {
+                    let trimmed = line.trim();
+                    if let Some(heading) = trimmed.strip_prefix("# ") {
+                        let heading = heading.trim();
+                        if !heading.is_empty() {
+                            title = heading.chars().take(70).collect();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let subdirs: Vec<String> = fs::read_dir(&workspace)
+            .map(|it| {
+                it.flatten()
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| !n.starts_with('.') && n != "node_modules")
+                    .collect()
+            })
+            .unwrap_or_default();
+        let project = if subdirs.len() == 1 {
+            subdirs[0].clone()
+        } else if !title.is_empty() {
+            title.clone()
+        } else {
+            "MiniMax".to_string()
+        };
+        if title.is_empty() {
+            title = format!("MiniMax 会话 · {project}");
+        }
+        let id = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.push(AgentSession {
+            id,
+            agent_id: "minimax-code".into(),
+            agent: "MiniMax Code".into(),
+            title,
+            project,
+            cwd: workspace.to_string_lossy().into_owned(),
+            updated_at: modified_iso(&dir),
+            message_count: 0,
+            source: dir.to_string_lossy().into_owned(),
+        });
+    }
+}
+
+pub fn scan() -> Vec<AgentSession> {
+    if let Ok(c) = cache().lock() {
+        if let Some((at, list)) = c.as_ref() {
+            if at.elapsed() < Duration::from_secs(30) {
+                return list.clone();
+            }
+        }
+    }
+    let mut out: Vec<AgentSession> = Vec::new();
+    let claude_dir = paths::home().join(".claude").join("projects");
+    for file in newest_files(&claude_dir, "jsonl", 100) {
+        if let Some(s) = parse_claude_file(&file) {
+            out.push(s);
+        }
+    }
+    scan_codex(&mut out);
+    scan_workbuddy(
+        &mut out,
+        paths::home().join(".workbuddy").join("projects"),
+        "workbuddy",
+        "WorkBuddy",
+    );
+    scan_workbuddy(
+        &mut out,
+        paths::home().join(".workbuddy-ai").join("projects"),
+        "workbuddy-ai",
+        "WorkBuddy AI",
+    );
+    scan_workbuddy(
+        &mut out,
+        paths::home().join(".codebuddy").join("projects"),
+        "codebuddy",
+        "CodeBuddy",
+    );
+    scan_opencode_db(
+        &mut out,
+        paths::home().join(".zcode").join("cli").join("db").join("db.sqlite"),
+        "zcode",
+        "ZCode",
+    );
+    scan_opencode_db(
+        &mut out,
+        paths::home()
+            .join(".local")
+            .join("share")
+            .join("opencode")
+            .join("opencode.db"),
+        "opencode",
+        "OpenCode",
+    );
+    scan_dsh(&mut out);
+    scan_cindy(&mut out);
+    scan_cursor(&mut out);
+    scan_antigravity(&mut out);
+    scan_minimax(&mut out);
+    // Keep the displayed agent name in sync with its id. This prevents a
+    // session from showing "Codex" (and the OpenAI logo) under ZCode/OpenCode
+    // just because the underlying store used a shared schema.
+    for session in &mut out {
+        let name = crate::detection::agent_name(&session.agent_id);
+        if !name.is_empty() && name != session.agent_id {
+            session.agent = name;
+        }
+    }
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    out.truncate(300);
+    if let Ok(mut c) = cache().lock() {
+        *c = Some((Instant::now(), out.clone()));
+    }
+    out
+}
