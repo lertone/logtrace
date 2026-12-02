@@ -80,10 +80,12 @@ export function Settings({
   snapshot,
   refresh,
   notify,
+  onCleanup,
 }: {
   snapshot: Snapshot;
   refresh: () => Promise<void>;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
+  onCleanup: () => void;
 }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [draft, setDraft] = useState<Config>(snapshot.config);
@@ -401,15 +403,16 @@ export function Settings({
               <button className="btn sm" onClick={() => api.openPath(info?.dataDir ?? "")}>
                 <FolderOpen size={12} /> 打开数据目录
               </button>
+              <button className="btn sm" onClick={onCleanup}>
+                <Trash2 size={12} /> 清理加速
+              </button>
               <button className="btn sm" onClick={checkUpdate} disabled={ghBusy === "update"}>
                 <RefreshCw size={12} className={ghBusy === "update" ? "spin" : ""} /> 检查更新
               </button>
             </div>
             <p className="muted small" style={{ lineHeight: 1.7, marginTop: 10 }}>
-              这是标准 Windows 本机 exe，不使用 Electron。界面渲染依赖系统自带的 WebView2
-              运行时（Win10/11 默认安装）。<span className="mono">src-tauri/</span> 是 Rust
-              源码与 <span className="mono">target/</span> 构建缓存；target 不是运行时依赖，可删除后重新构建，
-              体积主要来自 Debug 缓存与 release 依赖。
+              检查更新使用下方「账本同步仓库」（owner/repo）的 Releases/Tags；该仓库没有 Release 时会
+              回退到 Tags，不再报 404。当前版本 {info?.version ?? "—"}。
             </p>
           </div>
         </div>
@@ -703,7 +706,7 @@ export function Settings({
             />
           </div>
           <div className="field">
-            <label>账本同步仓库（owner/repo，建议私有仓库）</label>
+            <label>账本同步 / 检查更新仓库（owner/repo，建议私有仓库）</label>
             <input
               className="input"
               placeholder="your-name/logtrace-ledger"

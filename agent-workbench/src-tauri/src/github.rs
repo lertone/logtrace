@@ -412,31 +412,96 @@ pub async fn repo_data(project: &Project) -> Result<GithubRepoData, String> {
     })
 }
 
+fn version_parts(text: &str) -> Vec<u64> {
+    text.trim()
+        .trim_start_matches(['v', 'V'])
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect()
+}
+
+fn remote_is_newer(remote: &str, current: &str) -> bool {
+    let a = version_parts(remote);
+    let b = version_parts(current);
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// Check the configured publishing repo (the same repo used for GitHub sync).
+/// `/releases/latest` returns 404 for repos that only use tags, so use the
+/// list endpoint and fall back to tags instead of surfacing a scary 404.
 pub async fn check_update() -> Result<String, String> {
     let cfg = load();
     if active_mode(&cfg).is_empty() {
         return Err("请先配置 GitHub Token 或使用 gh 登录".into());
     }
-    if cfg.sync_repo.split('/').count() != 2 {
-        return Err("请先在设置中填写同步/发布仓库（owner/repo）".into());
+    let repo = cfg.sync_repo.trim();
+    if repo.split('/').count() != 2 {
+        return Err("请先在设置中填写发布仓库（owner/repo）".into());
     }
-    let v = api_json(
-        &cfg,
-        &format!(
-            "https://api.github.com/repos/{}/releases/latest",
-            cfg.sync_repo.trim()
-        ),
-    )
-    .await?;
-    let tag = v
-        .get("tag_name")
-        .and_then(|t| t.as_str())
-        .unwrap_or("unknown");
-    let url = v
-        .get("html_url")
-        .and_then(|u| u.as_str())
-        .unwrap_or("");
-    Ok(format!("最新 Release：{tag} {url}"))
+    let current = env!("CARGO_PKG_VERSION");
+    let releases_url = format!("https://api.github.com/repos/{repo}/releases?per_page=1");
+    match api_json(&cfg, &releases_url).await {
+        Ok(value) => {
+            if let Some(release) = value.as_array().and_then(|list| list.first()) {
+                let tag = release
+                    .get("tag_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let url = release
+                    .get("html_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                return Ok(if remote_is_newer(tag, current) {
+                    format!("发现新版本 {tag}（当前 {current}）：{url}")
+                } else {
+                    format!("已是最新：{tag}（当前 {current}）{url}")
+                });
+            }
+        }
+        Err(err) => {
+            if !err.contains("404") {
+                return Err(err);
+            }
+            return Ok(format!(
+                "仓库 {repo} 不存在或不可访问，无法检查更新（当前 {current}）。"
+            ));
+        }
+    }
+
+    let tags_url = format!("https://api.github.com/repos/{repo}/tags?per_page=1");
+    match api_json(&cfg, &tags_url).await {
+        Ok(value) => {
+            if let Some(tag) = value
+                .as_array()
+                .and_then(|list| list.first())
+                .and_then(|t| t.get("name"))
+                .and_then(|v| v.as_str())
+            {
+                Ok(if remote_is_newer(tag, current) {
+                    format!("仓库还没有 Release；最新 Tag {tag} 高于当前 {current}。")
+                } else {
+                    format!("仓库还没有 Release；最新 Tag {tag}（当前 {current}）。")
+                })
+            } else {
+                Ok(format!("仓库 {repo} 还没有 Release 或 Tag（当前 {current}）。"))
+            }
+        }
+        Err(err) => {
+            if err.contains("404") {
+                Ok(format!("仓库 {repo} 还没有 Release 或 Tag（当前 {current}）。"))
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 /// Pull ledger files from the sync repository and merge missing lines locally.
