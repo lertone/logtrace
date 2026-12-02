@@ -154,6 +154,7 @@ export interface TodoView {
   createdAt: string;
   updatedAt: string;
   source: "user" | "agent";
+  supervised: boolean;
 }
 
 export interface PersonaFile {

@@ -63,6 +63,8 @@ export const api = {
   deleteTodo: (id: string) => invoke<void>("delete_todo", { id }),
   runTodo: (todoId: string, agentId?: string) =>
     invoke<string>("run_todo", { todoId, agentId }),
+  assistantDispatchTodo: (todoId: string) =>
+    invoke<string>("assistant_dispatch_todo", { todoId }),
   scanSessions: () => invoke<AgentSession[]>("scan_agent_sessions"),
   cleanupDevArtifacts: () => invoke<DevCleanupResult>("cleanup_dev_artifacts"),
   rescanAgents: () => invoke<DetectedAgent[]>("rescan_agents"),
@@ -72,6 +74,7 @@ export const api = {
     invoke<GuardResult>("uninstall_guard", { projectId }),
   aclStatus: () => invoke<AclStatus>("acl_status"),
   hardenDataAcl: () => invoke<string>("harden_data_acl"),
+  relaxDataAcl: () => invoke<string>("relax_data_acl"),
   assistantStatus: () => invoke<AssistantStatus>("assistant_status"),
   assistantSetKey: (key: string | null) =>
     invoke<AssistantStatus>("assistant_set_key", { key }),

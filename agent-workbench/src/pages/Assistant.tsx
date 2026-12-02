@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bot, CornerDownLeft, RefreshCw, Settings2, Sparkles } from "lucide-react";
+import {
+  Bot,
+  CornerDownLeft,
+  ListTodo,
+  RefreshCw,
+  Settings2,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { api, errText } from "../lib/api";
-import type {
-  AssistantChatMessage,
-  AssistantStatus,
-  Config,
-  Snapshot,
-} from "../lib/types";
+import type { Config, Snapshot } from "../lib/types";
+import { useAssistant } from "../lib/assistant-store";
 
 const QUICK_PRESETS = [
   { name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
@@ -24,43 +28,72 @@ const QUICK_PRESETS = [
     base: "https://api.siliconflow.cn/v1",
     model: "Qwen/Qwen2.5-7B-Instruct",
   },
+  { name: "xAI Grok", base: "https://api.x.ai/v1", model: "grok-2-latest" },
+  {
+    name: "Gemini",
+    base: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model: "gemini-2.0-flash",
+  },
+  {
+    name: "火山方舟",
+    base: "https://ark.cn-beijing.volces.com/api/v3",
+    model: "doubao-1-5-pro-32k-250115",
+  },
+  { name: "腾讯混元", base: "https://api.hunyuan.cloud.tencent.com/v1", model: "hunyuan-turbo" },
+  {
+    name: "百度千帆",
+    base: "https://qianfan.baidubce.com/v2",
+    model: "ernie-4.0-8k-latest",
+  },
+  { name: "MiniMax", base: "https://api.minimax.chat/v1", model: "MiniMax-Text-01" },
+  { name: "Groq", base: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+  { name: "Mistral", base: "https://api.mistral.ai/v1", model: "mistral-large-latest" },
   { name: "Ollama", base: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
+  { name: "LM Studio", base: "http://127.0.0.1:1234/v1", model: "local-model" },
 ];
 
 export function Assistant({
   snapshot,
   notify,
   onOpenSettings,
+  onQuickCapture,
+  onRefresh,
 }: {
   snapshot: Snapshot;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
   onOpenSettings: () => void;
+  onQuickCapture: () => void;
+  onRefresh: () => Promise<void>;
 }) {
-  const [status, setStatus] = useState<AssistantStatus | null>(null);
-  const [messages, setMessages] = useState<AssistantChatMessage[]>([]);
-  const [input, setInput] = useState("");
-  const [sending, setSending] = useState(false);
+  const {
+    status,
+    ready,
+    messages,
+    input,
+    sending,
+    setInput,
+    send: storeSend,
+    refreshStatus,
+    clear,
+  } = useAssistant();
   const [draft, setDraft] = useState<Config>(snapshot.config);
   const [apiKey, setApiKey] = useState("");
   const [setupBusy, setSetupBusy] = useState(false);
   const [testNote, setTestNote] = useState("");
+  const [acting, setActing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-
-  const loadStatus = () => api.assistantStatus().then(setStatus).catch(() => {});
-
-  useEffect(() => {
-    loadStatus();
-  }, []);
 
   useEffect(() => {
     setDraft(snapshot.config);
   }, [snapshot.config]);
 
   useEffect(() => {
+    refreshStatus();
+  }, [refreshStatus]);
+
+  useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, sending]);
-
-  const ready = status?.enabled && status.keyPresent && !!status.model;
 
   const summary = useMemo(
     () => ({
@@ -75,23 +108,44 @@ export function Assistant({
   );
 
   const send = async () => {
-    const text = input.trim();
-    if (!text || sending) return;
+    if (!input.trim() || sending) return;
     if (!ready) {
       notify("info", "先在下方填好 Base URL / 模型 / API Key，并点「保存并测试」");
       return;
     }
-    const next: AssistantChatMessage[] = [...messages, { role: "user", content: text }];
-    setMessages(next);
-    setInput("");
-    setSending(true);
+    await storeSend();
+  };
+
+  const dispatchNext = async () => {
+    const todo = snapshot.todos.find((t) => t.status !== "done");
+    if (!todo) {
+      notify("info", "当前没有未完成待办");
+      return;
+    }
+    setActing(true);
     try {
-      const reply = await api.assistantChat(next);
-      setMessages([...next, { role: "assistant", content: reply }]);
+      const message = await api.assistantDispatchTodo(todo.id);
+      notify("ok", message);
+      await onRefresh();
     } catch (e) {
       notify("error", errText(e));
     } finally {
-      setSending(false);
+      setActing(false);
+    }
+  };
+
+  const cleanBackups = async () => {
+    setActing(true);
+    try {
+      const result = await api.cleanupBackups(snapshot.config.backupKeep);
+      notify(
+        "ok",
+        `已清理 ${result.removed} 个旧备份，释放 ${(result.freed / 1024 / 1024).toFixed(1)} MB`,
+      );
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setActing(false);
     }
   };
 
@@ -106,7 +160,7 @@ export function Assistant({
         nextStatus = await api.assistantSetKey(apiKey.trim());
         setApiKey("");
       }
-      setStatus(nextStatus);
+      await refreshStatus();
       if (!nextStatus.keyPresent) {
         setTestNote("模型已保存，但还没有 API Key（本地模型可忽略）");
         notify("info", "模型已保存；请填写 API Key 后再测试");
@@ -144,13 +198,31 @@ export function Assistant({
           <span>{summary.projects} 个项目</span>
           <span>{summary.openTodos} 条待办</span>
           <span>今日 {summary.today} 条记录</span>
-          <button className="btn ghost sm" onClick={loadStatus}>
+          <button className="btn ghost sm" onClick={refreshStatus}>
             <RefreshCw size={11} /> 状态
           </button>
           <button className="btn ghost sm" onClick={onOpenSettings}>
             <Settings2 size={11} /> 设置
           </button>
         </div>
+      </div>
+
+      <div className="assistant-actions panel">
+        <button className="btn ghost sm" onClick={dispatchNext} disabled={acting}>
+          <Sparkles size={12} /> 派发下一条待办
+        </button>
+        <button className="btn ghost sm" onClick={onQuickCapture}>
+          <ListTodo size={12} /> 新建待办
+        </button>
+        <button className="btn ghost sm" onClick={cleanBackups} disabled={acting}>
+          <Trash2 size={12} /> 清理旧备份
+        </button>
+        <button className="btn ghost sm" onClick={clear}>
+          <RefreshCw size={12} /> 清空对话
+        </button>
+        <span className="hint">
+          助理可以直接拆解待办、派发给项目原 Agent，并监督到账本 todo_update done。
+        </span>
       </div>
 
       {!ready && (
