@@ -16,6 +16,7 @@ import {
 import type { Snapshot } from "../lib/types";
 import { api } from "../lib/api";
 import { shortPath } from "../lib/format";
+import { AssistantDock } from "./AssistantDock";
 
 export type Page =
   | "overview"
@@ -101,6 +102,8 @@ export function Sidebar({
           );
         })}
       </nav>
+
+      <AssistantDock onOpen={() => onNavigate("assistant")} />
 
       <div className="sidebar-footer">
         <div>

@@ -85,6 +85,19 @@ export default function App() {
   }, [refresh]);
 
   useEffect(() => {
+    const unlisten = listen<{ id: string; project: string; content: string }>(
+      "todo-supervised-done",
+      (event) => {
+        notify("ok", `AI 监督完成：${event.payload.project} · ${event.payload.content}`);
+        refresh();
+      },
+    );
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [notify, refresh]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -245,6 +258,8 @@ export default function App() {
               snapshot={snapshot}
               notify={notify}
               onOpenSettings={() => setPage("settings")}
+              onQuickCapture={() => setQuickOpen(true)}
+              onRefresh={refresh}
             />
           )}
           {page === "projects" && (
