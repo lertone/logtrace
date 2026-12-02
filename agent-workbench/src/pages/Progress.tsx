@@ -137,6 +137,125 @@ export function Progress({
     }));
   }, [metric, projectEntries, commits]);
 
+  const [range, setRange] = useState({ start: 0, size: 30 });
+  const chartRef = useRef<HTMLDivElement>(null);
+  const rangeRef = useRef(range);
+  const dataLenRef = useRef(data.length);
+  const dragRef = useRef<{ x: number; start: number } | null>(null);
+  rangeRef.current = range;
+  dataLenRef.current = data.length;
+
+  useEffect(() => {
+    setRange({
+      start: Math.max(0, data.length - 30),
+      size: Math.min(30, Math.max(1, data.length)),
+    });
+  }, [data.length, metric, project?.id]);
+
+  const clamp = (value: number, min: number, max: number) =>
+    Math.min(Math.max(value, min), Math.max(min, max));
+  const visibleData = data.slice(range.start, range.start + range.size);
+  const zoomBy = (factor: number) => {
+    const total = dataLenRef.current;
+    if (total === 0) return;
+    const current = rangeRef.current;
+    const nextSize = clamp(Math.round(current.size * factor), 5, total);
+    const center = current.start + current.size / 2;
+    const nextStart = clamp(
+      Math.round(center - nextSize / 2),
+      0,
+      Math.max(0, total - nextSize),
+    );
+    setRange({ start: nextStart, size: nextSize });
+  };
+  const panBy = (direction: number) => {
+    const total = dataLenRef.current;
+    setRange((current) => {
+      const step = Math.max(1, Math.floor(current.size / 3));
+      return {
+        ...current,
+        start: clamp(
+          current.start + direction * step,
+          0,
+          Math.max(0, total - current.size),
+        ),
+      };
+    });
+  };
+  const resetWindow = () =>
+    setRange({
+      start: Math.max(0, dataLenRef.current - 30),
+      size: Math.min(30, Math.max(1, dataLenRef.current)),
+    });
+
+  // Mouse / keyboard shortcuts. The toolbar buttons stay as the explicit
+  // fallback; these handlers only make the chart feel like a normal chart.
+  useEffect(() => {
+    const node = chartRef.current;
+    if (!node) return;
+    const onWheel = (event: WheelEvent) => {
+      if (dataLenRef.current === 0) return;
+      event.preventDefault();
+      if (event.shiftKey) {
+        panBy(event.deltaY > 0 ? 1 : -1);
+      } else {
+        zoomBy(event.deltaY > 0 ? 1.18 : 0.85);
+      }
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    return () => node.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "+" || event.key === "=" || event.key === "PageUp") {
+      event.preventDefault();
+      zoomBy(0.8);
+    } else if (event.key === "-" || event.key === "PageDown") {
+      event.preventDefault();
+      zoomBy(1.25);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      panBy(-1);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      panBy(1);
+    } else if (event.key === "0" || event.key === "Home") {
+      event.preventDefault();
+      resetWindow();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setRange((current) => ({
+        ...current,
+        start: Math.max(0, dataLenRef.current - current.size),
+      }));
+    }
+  };
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || dataLenRef.current === 0) return;
+    dragRef.current = { x: event.clientX, start: rangeRef.current.start };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const total = dataLenRef.current;
+    const size = rangeRef.current.size;
+    const step = Math.max(12, Math.round(320 / Math.max(5, size)));
+    const shift = Math.round((drag.x - event.clientX) / step);
+    setRange((current) => ({
+      ...current,
+      start: clamp(drag.start + shift, 0, Math.max(0, total - current.size)),
+    }));
+  };
+  const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
   const loadCommits = async () => {
     if (!project) return;
     setLoadingCommits(true);
@@ -277,6 +396,7 @@ export function Progress({
               />
             </AreaChart>
           </ResponsiveContainer>
+          </div>
         )}
       </div>
 
