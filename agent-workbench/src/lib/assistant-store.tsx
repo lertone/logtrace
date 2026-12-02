@@ -139,48 +139,121 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   }, [refreshStatus]);
 
   useEffect(() => {
+    if (!conversations.some((c) => c.id === activeId) && conversations[0]) {
+      setActiveId(conversations[0].id);
+    }
+  }, [activeId, conversations]);
+
+  useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(messages.slice(-40)));
+      localStorage.setItem(
+        CONVERSATIONS_KEY,
+        JSON.stringify(conversations.slice(-30)),
+      );
     } catch {
       // Storage is optional.
     }
-  }, [messages]);
+  }, [conversations]);
 
   useEffect(() => {
-    localStorage.setItem("logtrace.assistant.manager", managerMode ? "1" : "0");
-  }, [managerMode]);
+    if (active?.id) localStorage.setItem(ACTIVE_KEY, active.id);
+  }, [active?.id]);
 
-  const ready = !!status?.enabled && !!status.keyPresent && !!status.model;
+  useEffect(() => {
+    localStorage.setItem(MODE_KEY, mode);
+  }, [mode]);
 
-  const send = useCallback(
-    async (text?: string) => {
-      const content = (text ?? input).trim();
-      if (!content || sending || !ready) return;
-      const next: AssistantChatMessage[] = [...messages, { role: "user", content }];
-      setMessages(next);
-      setInput("");
+  const ready = !!status?.enabled && !!status?.keyPresent && !!status?.model;
+
+  const patch = useCallback(
+    (
+      id: string,
+      updater: (conversation: AssistantConversation) => AssistantConversation,
+    ) => {
+      setConversations((list) =>
+        list.map((c) => (c.id === id ? updater(c) : c)),
+      );
+    },
+    [],
+  );
+
+  const request = useCallback(
+    async (id: string, requestMessages: AssistantChatMessage[]) => {
       setSending(true);
+      const started = performance.now();
       try {
-        if (managerMode) {
-          const result = await api.assistantManage(next);
-          setMessages([
-            ...next,
-            { role: "assistant", content: result.reply, actions: result.actions },
-          ]);
-        } else {
-          const reply = await api.assistantChat(next);
-          setMessages([...next, { role: "assistant", content: reply }]);
-        }
+        const result = await api.assistantManage(requestMessages, mode);
+        const reply: AssistantChatMessage = {
+          role: "assistant",
+          content: result.reply,
+          thinking: result.thinking,
+          actions: result.actions,
+          elapsedMs: Math.round(performance.now() - started),
+        };
+        patch(id, (c) => ({
+          ...c,
+          messages: [...c.messages, reply],
+          updatedAt: Date.now(),
+        }));
       } catch (e) {
-        setMessages([
-          ...next,
-          { role: "assistant", content: `请求失败：${errText(e)}` },
-        ]);
+        patch(id, (c) => ({
+          ...c,
+          messages: [
+            ...c.messages,
+            {
+              role: "assistant",
+              content: `请求失败：${errText(e)}`,
+              error: true,
+              elapsedMs: Math.round(performance.now() - started),
+            },
+          ],
+          updatedAt: Date.now(),
+        }));
       } finally {
         setSending(false);
       }
     },
-    [input, managerMode, messages, ready, sending],
+    [mode, patch],
+  );
+
+  const send = useCallback(
+    async (text?: string) => {
+      const content = (text ?? input).trim();
+      if (!content || sending || !ready || !active) return;
+      const id = active.id;
+      const next: AssistantChatMessage[] = [
+        ...active.messages,
+        { role: "user", content },
+      ];
+      setInput("");
+      patch(id, (c) => ({
+        ...c,
+        title:
+          c.messages.length === 0 ? content.slice(0, 24) || "新对话" : c.title,
+        messages: next,
+        updatedAt: Date.now(),
+      }));
+      await request(id, next);
+    },
+    [active, input, patch, ready, request, sending],
+  );
+
+  const regenerate = useCallback(async () => {
+    if (sending || !ready || !active) return;
+    const lastUser = active.messages
+      .map((m) => m.role)
+      .lastIndexOf("user");
+    if (lastUser < 0) return;
+    const trimmed = active.messages.slice(0, lastUser + 1);
+    patch(active.id, (c) => ({
+      ...c,
+      messages: trimmed,
+      updatedAt: Date.now(),
+    }));
+    await request(active.id, trimmed);
+  }, [active, patch, ready, request, sending]);
+
+  const newChat = useCallback(() => {
   );
 
   const clear = useCallback(() => setMessages([]), []);
