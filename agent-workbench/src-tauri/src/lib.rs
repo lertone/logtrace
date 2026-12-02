@@ -14,7 +14,6 @@ mod security;
 mod sessions;
 mod todos;
 mod watcher;
-mod workspace_watcher;
 
 use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -43,7 +42,6 @@ pub fn run() {
             let _ = app.global_shortcut().register(pin_shortcut);
             let watch = watcher::start(app.handle().clone()).map_err(std::io::Error::other)?;
             app.manage(watch);
-            workspace_watcher::start();
             if let Some(widget) = app.get_webview_window("widget") {
                 commands::place_widget_top_right(&widget);
                 let _ = widget.set_always_on_top(true);
@@ -89,6 +87,7 @@ pub fn run() {
             commands::delete_todo,
             commands::scan_agent_sessions,
             commands::run_todo,
+            commands::assistant_dispatch_todo,
             commands::cleanup_dev_artifacts,
             commands::decide_proposal,
             commands::run_secret_scan,
@@ -96,6 +95,7 @@ pub fn run() {
             commands::uninstall_guard,
             commands::acl_status,
             commands::harden_data_acl,
+            commands::relax_data_acl,
             commands::assistant_status,
             commands::assistant_set_key,
             commands::assistant_chat,
