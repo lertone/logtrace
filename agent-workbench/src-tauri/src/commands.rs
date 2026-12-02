@@ -1463,43 +1463,68 @@ fn manager_execute(
 pub async fn assistant_manage(
     app: tauri::AppHandle,
     messages: Vec<crate::models::AssistantMessage>,
+    mode: Option<String>,
 ) -> Result<ManagerReply, String> {
     let config = ledger::load_config();
     let context = manager_context();
+    let mode = match mode.as_deref() {
+        Some("read") => "read",
+        Some("execute") => "execute",
+        _ => "manage",
+    };
+    let mode_hint = match mode {
+        "read" => "只读：只能查询，不能修改任何东西。",
+        "manage" => "管理：可以建/改/删待办、分配人设和技能、写任务人设和项目简报，但不能启动 Agent。",
+        _ => "执行：可以派发或直接启动 IDE/CLI Agent 执行待办。",
+    };
     let system = format!(
-        r#"你是 Log Trace 的 Agent 管理者，权限很高：可以查看项目/待办/Agent/会话/人设池，创建待办，把待办派发给项目原 Agent，修改待办状态，分配人设池，清理旧备份。你不能删除项目、不能写密钥、不能 push、不能执行任意 shell。
+        r#"你是 Log Trace 的 Agent 管理者。当前权限：{mode}（{mode_hint}）
+你可以查看项目/待办/Agent/会话/人设池/技能库，管理待办、人设、技能和任务人设，并在执行权限下启动项目 Agent。你不能删除项目、不能写密钥、不能 push、不能执行任意 shell。
 每次回复必须是严格 JSON，不要 Markdown 代码块：
-{{"reply":"用中文说明你做了什么和下一步","actions":[{{"tool":"工具名","args":{{...}}}}]}}
+{{"thinking":["一两句简短推理，最多 4 条"],"reply":"用中文说明你做了什么和下一步","actions":[{{"tool":"工具名","args":{{...}}}}]}}
 可用工具：
-- list_projects {{}}
-- list_todos {{}}
-- list_agents {{}}
-- list_personas {{}}
-- list_sessions {{}}
+- list_projects / list_todos / list_agents / list_personas / list_sessions / list_skills / list_entries {{}}
+- read_skill {{"skill_id":"..."}}
+- get_task_persona {{"todo_id":"..."}}
+- preview_todo_agent {{"todo_id":"..."}}
+- set_project_agent {{"project":"项目名或 id","agent_id":"..."}}
 - create_todo {{"project":"项目名或 id","content":"..."}}
-- dispatch_todo {{"todo_id":"..."}}
 - set_todo_status {{"todo_id":"...","status":"open|doing|done"}}
+- delete_todo {{"todo_id":"..."}}
+- save_task_persona {{"todo_id":"...","content":"任务级人设文本","skill_ids":["skill-id"]}}
+- attach_skill_to_todo {{"todo_id":"...","skill_id":"..."}}
 - assign_persona {{"agent_id":"...","pool_id":"..."}}（pool_id 传 null 表示移出）
+- update_project_brief {{"project":"项目名或 id","content":"..."}}
+- create_project {{"path":"绝对目录"}}
 - cleanup_backups {{"keep":5}}
-规则：需要 ID 时先调用 list_* 查询；每轮最多 3 个动作；不要编造 ID；不需要动作时 actions 为空；不要声称执行了未执行的动作。
-dispatch_todo 会在后台拆解并派发给项目原 Agent，立刻返回；不要等待任务完成。派发后告知用户「左侧任务面板会同步进度，你可以继续在这里对话」。
+- dispatch_todo {{"todo_id":"..."}}（后台派发并监督）
+- run_todo {{"todo_id":"...","agent_id":"可选"}}（直接启动项目 Agent）
+规则：需要 ID 时先调用 list_* 查询；每轮最多 4 个动作；不要编造 ID；不需要动作时 actions 为空；不要声称执行了未执行的动作。
+dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任务在后台运行，你可以继续对话」。
+技能库是 SKILL.md 指令包；任务人设只作用于指定待办，不要写进项目通用契约。
 
 本地上下文：
 {context}"#
     );
     let mut working = messages;
     let mut actions: Vec<ManagerAction> = Vec::new();
+    let mut thinking: Vec<String> = Vec::new();
     let mut reply = String::new();
-    for _round in 0..4 {
+    for _round in 0..6 {
         let text = crate::assistant::chat_with_system(&working, &config, &system).await?;
-        let (next_reply, planned) = manager_parse(&text);
+        let (next_reply, next_thinking, planned) = manager_parse(&text);
         if !next_reply.trim().is_empty() {
             reply = next_reply;
+        }
+        for step in next_thinking {
+            if !thinking.contains(&step) && thinking.len() < 10 {
+                thinking.push(step);
+            }
         }
         if planned.is_empty() {
             break;
         }
-        for action in planned.into_iter().take(3) {
+        for action in planned.into_iter().take(4) {
             let tool = action
                 .get("tool")
                 .and_then(|v| v.as_str())
@@ -1509,7 +1534,7 @@ dispatch_todo 会在后台拆解并派发给项目原 Agent，立刻返回；不
                 .get("args")
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!({}));
-            let (ok, summary) = match manager_execute(&app, &tool, &args) {
+            let (ok, summary) = match manager_execute(&app, mode, &tool, &args) {
                 Ok(summary) => (true, summary),
                 Err(err) => (false, err),
             };
@@ -1547,7 +1572,11 @@ dispatch_todo 会在后台拆解并派发给项目原 Agent，立刻返回；不
             format!("已执行 {} 个动作，详见下方记录。", actions.len())
         };
     }
-    Ok(ManagerReply { reply, actions })
+    Ok(ManagerReply {
+        reply,
+        thinking,
+        actions,
+    })
 }
 
 #[tauri::command]
