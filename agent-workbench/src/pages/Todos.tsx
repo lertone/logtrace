@@ -1,19 +1,23 @@
 import { useMemo, useState } from "react";
 import {
+  Brain,
   Check,
   CheckCircle2,
   Circle,
+  Fish,
   ListTodo,
   Pencil,
   Rocket,
   RotateCcw,
+  Save,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
-import type { Snapshot, TodoView } from "../lib/types";
+import type { SkillView, Snapshot, TodoView } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
+import { Modal } from "../components/Modal";
 import { fmtDateTime, timeAgo } from "../lib/format";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -49,6 +53,11 @@ export function Todos({
   const [editing, setEditing] = useState<string>("");
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState("");
+  const [taskTodo, setTaskTodo] = useState<TodoView | null>(null);
+  const [taskContent, setTaskContent] = useState("");
+  const [taskSkillIds, setTaskSkillIds] = useState<string[]>([]);
+  const [skillLibrary, setSkillLibrary] = useState<SkillView[]>([]);
+  const [taskSaving, setTaskSaving] = useState(false);
 
   const counts = useMemo(
     () => ({
@@ -157,6 +166,41 @@ export function Todos({
       notify("error", errText(e));
     } finally {
       setBusy("");
+    }
+  };
+
+  const openTaskPersona = async (todo: TodoView) => {
+    setTaskTodo(todo);
+    setTaskContent("");
+    setTaskSkillIds([]);
+    try {
+      const [persona, skills] = await Promise.all([
+        api.getTaskPersona(todo.id),
+        api.listSkills(),
+      ]);
+      setTaskContent(persona.content);
+      setTaskSkillIds(persona.skillIds);
+      setSkillLibrary(skills);
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const saveTaskPersona = async () => {
+    if (!taskTodo) return;
+    setTaskSaving(true);
+    try {
+      await api.saveTaskPersona(taskTodo.id, {
+        content: taskContent,
+        skillIds: taskSkillIds,
+      });
+      notify("ok", "任务人设与技能已保存；下次执行这条待办时注入");
+      setTaskTodo(null);
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setTaskSaving(false);
     }
   };
 
@@ -305,6 +349,13 @@ export function Todos({
                     <Sparkles size={12} /> AI 派发
                   </button>
                 )}
+                <button
+                  className="btn ghost sm"
+                  onClick={() => openTaskPersona(todo)}
+                  title="设置这条待办专属的人设与技能"
+                >
+                  <Brain size={12} /> 任务人设
+                </button>
                 {todo.status === "doing" && (
                   <button
                     className="btn sm ok"
@@ -349,24 +400,78 @@ export function Todos({
         </div>
       )}
 
-      <div className="section-head">
-        <h2>Agent 如何回写状态</h2>
+      <div className="hint" style={{ marginTop: 18, lineHeight: 1.7 }}>
+        状态回写：Agent 按契约写 <span className="mono">todo_update doing/done</span>；
+        「执行」与「AI 派发」都只认账本里的 done，不认进程退出码。
       </div>
-      <div className="panel">
-        <div className="panel-body small muted" style={{ lineHeight: 1.8 }}>
-          每个项目会生成 <span className="mono">~/.agent-ledger/inbox/&lt;项目&gt;.todos.md</span>，
-          列出未完成待办及其 <span className="mono">todo:&lt;id&gt;</span>。契约 v3 要求 Agent
-          开始处理时追加 <span className="mono">todo_update · doing</span>，完成时追加{" "}
-          <span className="mono">todo_update · done</span>。如果你手动改过状态，以你的状态为准。
-          <br />
-          点「执行」时：项目登记了 Agent 就只用项目原 Agent，不会因为目录里残留过 Claude Code
-          会话而误选；没有登记时才按最近会话、项目标记、正在运行的 Agent 和 CLI Agent 推断。
-          CLI Agent 以 `-p` / `exec` / `run` 等非交互参数执行，只有它按契约写入
-          <span className="mono"> todo_update · done </span> 待办才会结束，不会仅凭退出码判定完成。
-          点「AI 派发」时，助理会在后台拆解任务、派给同一个原 Agent 并持续监督，你可以继续在
-          AI 助理里对话，左侧任务面板会同步阶段与实际执行 Agent。
-        </div>
-      </div>
+
+      {taskTodo && (
+        <Modal
+          title={`任务人设 · ${taskTodo.project}`}
+          subtitle="只作用于这一条待办；执行时注入 prompt，不写入项目通用契约"
+          onClose={() => setTaskTodo(null)}
+          footer={
+            <>
+              <button className="btn ghost" onClick={() => setTaskTodo(null)}>
+                取消
+              </button>
+              <button
+                className="btn primary"
+                onClick={saveTaskPersona}
+                disabled={taskSaving}
+              >
+                <Save size={13} /> {taskSaving ? "保存中…" : "保存"}
+              </button>
+            </>
+          }
+        >
+          <div className="field">
+            <label>任务级人设 / 局部指令</label>
+            <textarea
+              className="textarea"
+              style={{ minHeight: 150 }}
+              placeholder="例如：这次只做审查，不改代码；输出按严重程度排序；不要动数据库迁移。"
+              value={taskContent}
+              onChange={(e) => setTaskContent(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label>本任务技能</label>
+            {skillLibrary.length === 0 ? (
+              <div className="muted small">
+                技能库还是空的。先到「人设与技能 → 技能库」新建 SKILL.md。
+              </div>
+            ) : (
+              <div className="skill-pick-grid">
+                {skillLibrary.map((skill) => {
+                  const active = taskSkillIds.includes(skill.id);
+                  return (
+                    <button
+                      key={skill.id}
+                      className={`skill-pick${active ? " active" : ""}`}
+                      onClick={() =>
+                        setTaskSkillIds((ids) =>
+                          active
+                            ? ids.filter((id) => id !== skill.id)
+                            : [...ids, skill.id],
+                        )
+                      }
+                      title={skill.description}
+                    >
+                      <Fish size={12} />
+                      <span>{skill.name}</span>
+                      {active && <Check size={11} />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <p className="hint" style={{ marginTop: 4 }}>
+            任务人设和技能会在「执行」和「AI 派发」时一起注入；CLI 与 IDE 都会收到。
+          </p>
+        </Modal>
+      )}
     </div>
   );
 }
