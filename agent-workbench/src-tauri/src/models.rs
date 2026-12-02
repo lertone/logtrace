@@ -203,6 +203,9 @@ pub struct TodoView {
     pub updated_at: String,
     /// "user" | "agent"
     pub source: String,
+    /// Dispatched by the AI assistant and being supervised.
+    #[serde(default)]
+    pub supervised: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -211,6 +214,8 @@ pub struct TodoState {
     pub status: String,
     pub content: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub supervised: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

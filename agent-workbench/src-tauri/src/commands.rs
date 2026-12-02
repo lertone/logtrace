@@ -355,6 +355,15 @@ fn noninteractive_invocation(agent_id: &str) -> Option<(&'static [&'static str],
 
 #[tauri::command]
 pub fn run_todo(todo_id: String, agent_id: Option<String>) -> Result<String, String> {
+    run_todo_inner(todo_id, agent_id, None)
+}
+
+/// Shared launcher used by the plain "执行" button and by AI dispatch.
+fn run_todo_inner(
+    todo_id: String,
+    agent_id: Option<String>,
+    ai_brief: Option<String>,
+) -> Result<String, String> {
     let entries = ledger::load_entries();
     let todo = todos::build(&entries)
         .into_iter()
@@ -369,9 +378,10 @@ pub fn run_todo(todo_id: String, agent_id: Option<String>) -> Result<String, Str
         return Err("项目目录不存在".into());
     }
 
-    // Choose the executor. The user's project agent wins over a global default:
-    // explicit choice -> project markers -> running agents (IDE/desktop first)
-    // -> recent session -> injected agents -> sensible fallbacks.
+    // Choose the executor. The project's own Agent wins over a global default:
+    // explicit choice -> most recent session for this working directory ->
+    // injected/project agents -> project markers -> running agents -> fallbacks.
+    // There is intentionally no hard-coded "Trae CN first" rule.
     let agents = detection::detect_all_cached();
     let mut candidates: Vec<String> = Vec::new();
     let mut push = |id: String| {
@@ -382,23 +392,24 @@ pub fn run_todo(todo_id: String, agent_id: Option<String>) -> Result<String, Str
     if let Some(id) = agent_id {
         push(id);
     }
-    for id in detection::project_hints(&project.path) {
-        push(id);
-    }
-    for id in detection::running_agent_ids() {
-        push(id);
-    }
     if let Some(id) = recent_project_agent(&project.path) {
         push(id);
     }
     for id in &project.agents {
         push(id.clone());
     }
+    for id in detection::project_hints(&project.path) {
+        push(id);
+    }
+    for id in detection::running_agent_ids() {
+        push(id);
+    }
     for id in [
         "trae-cn",
         "trae",
         "cursor",
         "windsurf",
+        "qoder-cn",
         "qoder",
         "codebuddy",
         "codex",
@@ -421,8 +432,25 @@ pub fn run_todo(todo_id: String, agent_id: Option<String>) -> Result<String, Str
         }
     });
 
+    let mut contract_files: Vec<String> = Vec::new();
+    for id in &project.agents {
+        if let Some(file) = injector::instruction_for(id) {
+            if !contract_files.contains(&file) {
+                contract_files.push(file);
+            }
+        }
+    }
+    let contract_hint = if contract_files.is_empty() {
+        "项目契约（AGENTS.md / CLAUDE.md）".to_string()
+    } else {
+        format!("项目契约（{}）", contract_files.join(" / "))
+    };
+    let brief_block = ai_brief
+        .as_deref()
+        .map(|brief| format!("\nAI 助理拆解（供参考，不必逐字复述）：\n{brief}\n"))
+        .unwrap_or_default();
     let prompt = format!(
-        "执行 Log Trace 待办：{}\n\n项目：{}\n工作目录：{}\n完成标准：完成待办描述的工作，检查改动，按项目契约（AGENTS.md / CLAUDE.md）向 ~/.agent-ledger/ledger.jsonl 追加账本记录，并追加 todo_update 把 todo:{} 标记为 done。不要自行 commit / push。",
+        "执行 Log Trace 待办：{}\n\n项目：{}\n工作目录：{}\n{brief_block}\n完成标准：完成待办描述的工作，检查改动，按{contract_hint}向 ~/.agent-ledger/ledger.jsonl 追加一条本次任务的汇总记录，并追加 todo_update 把 todo:{} 标记为 done。不要自行 commit / push。\n\n注意：这是按任务执行的一次记录，不要按文件改动逐条记录；完成后必须回写 todo_update done，Log Trace 才会结束这条待办。",
         todo.content.replace('\n', " "),
         project.name,
         project.path,
@@ -517,7 +545,7 @@ pub fn run_todo(todo_id: String, agent_id: Option<String>) -> Result<String, Str
     let launcher = detection::find_launcher(&agent.id);
     let opened = match launcher {
         Some(path) if path.to_lowercase().ends_with(".lnk") => std::process::Command::new("cmd")
-            .args(["/C", "start", "", &path])
+            .args(["/C", "start", "", &path, &project.path])
             .spawn()
             .is_ok(),
         Some(path) => std::process::Command::new(path)
@@ -538,6 +566,82 @@ pub fn run_todo(todo_id: String, agent_id: Option<String>) -> Result<String, Str
         agent.name,
         prompt_file.to_string_lossy()
     ))
+}
+
+/// AI assistant takes a todo, asks the configured model for a short execution
+/// brief, dispatches it to the project's own Agent, and supervises completion.
+#[tauri::command]
+pub async fn assistant_dispatch_todo(
+    app: tauri::AppHandle,
+    todo_id: String,
+) -> Result<String, String> {
+    let entries = ledger::load_entries();
+    let todo = todos::build(&entries)
+        .into_iter()
+        .find(|t| t.id == todo_id)
+        .ok_or("待办不存在")?;
+    let project = projects::load_projects()
+        .into_iter()
+        .find(|p| p.name == todo.project)
+        .ok_or("待办对应的项目未登记")?;
+    ensure_project_allowed(&project)?;
+
+    let config = ledger::load_config();
+    let context = format!(
+        "项目：{}\n工作目录：{}\n待办：{}\n",
+        project.name, project.path, todo.content
+    );
+    let ask = format!(
+        "请为下面这条待办写一份简洁执行简报（最多 6 行），包含：目标、具体步骤、验收标准、完成后必须回写 todo_update done。不要寒暄，不要输出代码块。\n\n待办：{}",
+        todo.content
+    );
+    let ask_messages = vec![crate::models::AssistantMessage {
+        role: "user".into(),
+        content: ask,
+    }];
+    let brief = match crate::assistant::chat(&ask_messages, &config, &context).await {
+        Ok(text) => text.chars().take(800).collect::<String>(),
+        Err(_) => "1. 阅读项目契约与当前待办；\n2. 在项目目录内完成待办描述的工作；\n3. 自测并检查改动；\n4. 按契约追加一条本次任务汇总记录，并写 todo_update done。".to_string(),
+    };
+
+    let message = run_todo_inner(todo_id.clone(), None, Some(brief))?;
+    let _ = todos::set_supervised(&todo_id, true);
+    start_todo_supervisor(app, todo_id.clone(), project.name.clone(), todo.content.clone());
+    Ok(format!("AI 助理已拆解并派发：{message}"))
+}
+
+fn start_todo_supervisor(
+    app: tauri::AppHandle,
+    todo_id: String,
+    project_name: String,
+    content: String,
+) {
+    std::thread::spawn(move || {
+        // Poll for up to 24 hours. Completion is still decided only by the
+        // Agent's todo_update done record, never by process exit codes.
+        for _ in 0..17280 {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let entries = ledger::load_entries();
+            let todo = todos::build(&entries).into_iter().find(|t| t.id == todo_id);
+            match todo {
+                Some(t) if t.status == "done" => {
+                    let _ = todos::set_supervised(&todo_id, false);
+                    let _ = app.emit(
+                        "todo-supervised-done",
+                        serde_json::json!({
+                            "id": todo_id,
+                            "project": project_name,
+                            "content": content
+                        }),
+                    );
+                    return;
+                }
+                None => return,
+                _ => {}
+            }
+        }
+        let _ = todos::set_supervised(&todo_id, false);
+    });
 }
 
 #[tauri::command]
