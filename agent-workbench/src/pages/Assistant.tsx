@@ -150,35 +150,17 @@ export function Assistant({
   const recentTasks = useMemo(
     () =>
       tasks
-        .filter((t) => !["planning", "launching", "running", "waiting"].includes(t.stage))
+        .filter(
+          (t) =>
+            !["planning", "launching", "running", "waiting"].includes(t.stage),
+        )
         .slice(0, 3),
     [tasks],
   );
   const recentActions = useMemo(
-    () =>
-      messages
-        .flatMap((m) => m.actions ?? [])
-        .slice(-7)
-        .reverse(),
+    () => messages.flatMap((m) => m.actions ?? []).slice(-7).reverse(),
     [messages],
   );
-  const recentEntries = useMemo(
-    () =>
-      snapshot.entries
-        .filter((e) => e.kind !== "injection")
-        .slice(-5)
-        .reverse(),
-    [snapshot.entries],
-  );
-
-  const send = async () => {
-    if (!input.trim() || sending) return;
-    if (!ready) {
-      notify("info", "先在下方填好 Base URL / 模型 / API Key，并点「保存并测试」");
-      return;
-    }
-    await storeSend();
-  };
 
   const dispatchNext = async () => {
     const todo = snapshot.todos.find((t) => t.status !== "done");
@@ -186,7 +168,7 @@ export function Assistant({
       notify("info", "当前没有未完成待办");
       return;
     }
-    setActing(true);
+    setDispatching(true);
     try {
       const message = await api.assistantDispatchTodo(todo.id);
       notify("ok", message);
@@ -194,22 +176,7 @@ export function Assistant({
     } catch (e) {
       notify("error", errText(e));
     } finally {
-      setActing(false);
-    }
-  };
-
-  const cleanBackups = async () => {
-    setActing(true);
-    try {
-      const result = await api.cleanupBackups(snapshot.config.backupKeep);
-      notify(
-        "ok",
-        `已清理 ${result.removed} 个旧备份，释放 ${(result.freed / 1024 / 1024).toFixed(1)} MB`,
-      );
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setActing(false);
+      setDispatching(false);
     }
   };
 
