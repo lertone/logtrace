@@ -1,4 +1,4 @@
-import { ArrowUpRight, FileCode2, FolderOpen, GitBranch } from "lucide-react";
+import { ArrowUpRight, FileCode2, FolderOpen, GitBranch, Trash2 } from "lucide-react";
 import type { LedgerEntry, ProjectView } from "../lib/types";
 import { timeAgo } from "../lib/format";
 import { Sparkline } from "./Sparkline";
@@ -9,12 +9,14 @@ export function ProjectCard({
   onOpenFolder,
   onInject,
   onProgress,
+  onRemove,
 }: {
   project: ProjectView;
   entries: LedgerEntry[];
   onOpenFolder: () => void;
   onInject: () => void;
   onProgress: () => void;
+  onRemove: () => void;
 }) {
   return (
     <article className="project-card">
@@ -78,6 +80,13 @@ export function ProjectCard({
           </button>
           <button className="btn sm" onClick={onProgress}>
             折线 <ArrowUpRight size={12} />
+          </button>
+          <button
+            className="btn ghost sm danger"
+            onClick={onRemove}
+            title="从账本移除这个项目（不删除磁盘文件）"
+          >
+            <Trash2 size={12} />
           </button>
         </div>
       </div>

@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   Waypoints,
 } from "lucide-react";
-import type { Snapshot } from "../lib/types";
+import type { ProjectView, Snapshot } from "../lib/types";
 import type { Page } from "../components/Sidebar";
 import { StatCard } from "../components/StatCard";
 import { ProjectCard } from "../components/ProjectCard";
@@ -25,6 +25,7 @@ export function Overview({
   onOpenPath,
   onSelectProject,
   onDeleteEntry,
+  onRemoveProject,
 }: {
   snapshot: Snapshot;
   onNavigate: (p: Page) => void;
@@ -34,6 +35,7 @@ export function Overview({
   onOpenPath: (path: string) => void;
   onSelectProject: (id: string) => void;
   onDeleteEntry: (id: string) => void;
+  onRemoveProject: (project: ProjectView) => void;
 }) {
   const entriesDesc = [...snapshot.entries].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   const recent = entriesDesc.slice(0, 8);
@@ -146,6 +148,7 @@ export function Overview({
                     onSelectProject(p.id);
                     onNavigate("progress");
                   }}
+                  onRemove={() => onRemoveProject(p)}
                 />
               ))}
             </div>

@@ -19,7 +19,7 @@ import { Assistant } from "./pages/Assistant";
 import { CleanupModal } from "./components/CleanupModal";
 import { useDialog } from "./components/Dialog";
 import { api, errText } from "./lib/api";
-import type { Snapshot } from "./lib/types";
+import type { ProjectView, Snapshot } from "./lib/types";
 
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
   overview: { title: "项目总览", subtitle: "所有 Agent 项目的账本、进度与下一步" },
@@ -157,6 +157,27 @@ export default function App() {
     [dialog, notify, refresh],
   );
 
+  const removeProjectFlow = useCallback(
+    async (project: ProjectView) => {
+      const ok = await dialog.confirm({
+        title: "从账本移除项目",
+        message: `移除「${project.name}」？\n\n只解除 Log Trace 的登记与契约，不会删除磁盘上的任何文件；账本历史会保留。`,
+        confirmText: "移除",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api.removeProject(project.id);
+        setSelectedProject((prev) => (prev === project.id ? "" : prev));
+        notify("ok", `已移除项目「${project.name}」`);
+        await refresh();
+      } catch (e) {
+        notify("error", errText(e));
+      }
+    },
+    [dialog, notify, refresh],
+  );
+
   const meta = PAGE_META[page];
 
   if (!snapshot) {
@@ -222,6 +243,7 @@ export default function App() {
               onOpenPath={openPath}
               onSelectProject={setSelectedProject}
               onDeleteEntry={deleteEntry}
+              onRemoveProject={removeProjectFlow}
             />
           )}
           {page === "sessions" && (
