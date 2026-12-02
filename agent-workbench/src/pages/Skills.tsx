@@ -218,3 +218,123 @@ export function SkillsLibrary({
   return (
     <div>
       <div className="toolbar">
+        <div className="toolbar-left">
+          <span className="chip accent">{skills.length} 个技能</span>
+          <span className="chip info">
+            {skills.reduce((n, s) => n + s.agents.length, 0)} 次分配
+          </span>
+          <span className="hint">技能是 SKILL.md 指令包；分配给 Agent 后会出现在项目契约索引里</span>
+        </div>
+        <div className="toolbar-right">
+          <button className="btn sm" onClick={() => load()} title="刷新">
+            <RefreshCw size={12} /> 刷新
+          </button>
+          <button className="btn primary sm" onClick={create}>
+            <Plus size={13} /> 新建技能
+          </button>
+        </div>
+      </div>
+
+      <div className="persona-float-zone skill-pond">
+        <div className="float-zone-head">
+          <strong>技能池</strong>
+          <span>
+            {skills.length} 条鱼儿 · 点击鱼儿编辑，分配给右侧 Agent
+          </span>
+        </div>
+        {skills.length === 0 ? (
+          <div className="float-empty">
+            还没有技能。点「新建技能」写一份 SKILL.md，它会变成池子里的一条鱼。
+          </div>
+        ) : (
+          skills.map((skill, index) => (
+            <FloatSkill
+              key={skill.id}
+              skill={skill}
+              index={index}
+              total={skills.length}
+              selected={selectedId === skill.id}
+              onSelect={() => {
+                setSelectedId(skill.id);
+                setDraft({ ...skill });
+              }}
+            />
+          ))
+        )}
+      </div>
+
+      <div className="skill-layout">
+        <div className="panel skill-list">
+          <div className="panel-head">
+            <div className="panel-title">
+              <Sparkles size={14} /> 技能库
+            </div>
+            <span className="chip muted">{skills.length}</span>
+          </div>
+          <div className="panel-body">
+            {skills.length === 0 ? (
+              <div className="muted small">暂无技能</div>
+            ) : (
+              skills.map((skill) => (
+                <button
+                  key={skill.id}
+                  className={`persona-item${selectedId === skill.id ? " active" : ""}`}
+                  onClick={() => {
+                    setSelectedId(skill.id);
+                    setDraft({ ...skill });
+                  }}
+                >
+                  <Fish size={14} />
+                  <div>
+                    <strong>{skill.name}</strong>
+                    <span>
+                      {skill.agents.length} 个 Agent · {skill.description || "无描述"}
+                    </span>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="panel skill-editor">
+          <div className="panel-head">
+            <div className="panel-title">
+              {draft?.id ? `编辑技能 · ${draft.name}` : "新建技能"}
+            </div>
+            <div className="row">
+              {draft?.id && (
+                <button className="btn ghost sm" onClick={remove}>
+                  <Trash2 size={12} /> 删除
+                </button>
+              )}
+              <button className="btn primary sm" onClick={save} disabled={busy || !draft}>
+                <Save size={12} /> {busy ? "保存中…" : "保存"}
+              </button>
+            </div>
+          </div>
+          <div className="panel-body skill-form">
+            {draft ? (
+              <>
+                <div className="skill-fields">
+                  <div className="field">
+                    <label>名称</label>
+                    <input
+                      className="input"
+                      value={draft.name}
+                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>何时使用</label>
+                    <input
+                      className="input"
+                      placeholder="例如：需要写发布说明、做代码审查时"
+                      value={draft.triggers}
+                      onChange={(e) => setDraft({ ...draft, triggers: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>一句话描述</label>
+                  <input
