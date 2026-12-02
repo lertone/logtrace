@@ -52,7 +52,9 @@ pub fn load_entries() -> Vec<LedgerEntry> {
                 if entry.kind.is_empty() {
                     entry.kind = "agent_record".into();
                 }
-                entry.id = derive_id(line, idx);
+                if entry.id.trim().is_empty() {
+                    entry.id = derive_id(line, idx);
+                }
                 out.push(entry);
             }
             Err(_) => continue, // tolerate malformed lines
@@ -73,10 +75,31 @@ fn derive_id(raw: &str, idx: usize) -> String {
     format!("{:016x}", h.finish())
 }
 
-pub fn append_entry(entry: &LedgerEntry) -> Result<(), String> {
+/// Stable id written together with new entries. Derived ids remain supported
+/// for records written by Agents (they follow the contract and don't add an
+/// id), but Log Trace's own records must keep the same id even if an earlier
+/// ledger line is deleted — todo_update回写依赖这个稳定性。
+fn new_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{nanos:016x}")
+}
+
+/// Append one ledger line and return the derived id of the saved entry.
+/// Ids are hashes of the raw line + line index, so they only exist after the
+/// line has been written; callers that immediately act on the entry (for
+/// example "create todo then run it") need this id.
+pub fn append_entry(entry: &LedgerEntry) -> Result<String, String> {
+    let id = if entry.id.trim().is_empty() {
+        new_id()
+    } else {
+        entry.id.clone()
+    };
     let mut value = serde_json::to_value(entry).map_err(|e| e.to_string())?;
     if let Some(obj) = value.as_object_mut() {
-        obj.remove("id");
+        obj.insert("id".into(), serde_json::json!(id));
         obj.remove("source");
         if entry.kind.is_empty() {
             obj.insert("type".into(), serde_json::json!("agent_record"));
@@ -90,11 +113,11 @@ pub fn append_entry(entry: &LedgerEntry) -> Result<(), String> {
         .map_err(|e| format!("无法打开账本：{e}"))?;
     writeln!(file, "{line}").map_err(|e| format!("写入账本失败：{e}"))?;
     invalidate_entries_cache();
-    Ok(())
+    Ok(id)
 }
 
 pub fn append_quick_note(project: &str, kind: &str, content: &str) -> Result<LedgerEntry, String> {
-    let entry = LedgerEntry {
+    let mut entry = LedgerEntry {
         id: String::new(),
         kind: kind.to_string(),
         timestamp: paths::now_iso(),
@@ -104,7 +127,7 @@ pub fn append_quick_note(project: &str, kind: &str, content: &str) -> Result<Led
         source: "workbench".into(),
         ..Default::default()
     };
-    append_entry(&entry)?;
+    entry.id = append_entry(&entry)?;
     Ok(entry)
 }
 
@@ -129,7 +152,7 @@ pub fn append_commit_result(
         source: "workbench".into(),
         ..Default::default()
     };
-    append_entry(&entry)
+    append_entry(&entry).map(|_| ())
 }
 
 pub fn delete_entry(id: &str) -> Result<LedgerEntry, String> {
@@ -148,7 +171,9 @@ pub fn delete_entry(id: &str) -> Result<LedgerEntry, String> {
         if entry.kind.is_empty() {
             entry.kind = "agent_record".into();
         }
-        entry.id = derive_id(line, idx);
+        if entry.id.trim().is_empty() {
+            entry.id = derive_id(line, idx);
+        }
         if entry.id == id && found.is_none() {
             found = Some(entry);
         } else {
@@ -183,7 +208,12 @@ pub fn update_entry_summary(id: &str, summary: &str) -> Result<(), String> {
             out.push(raw.to_string());
             continue;
         };
-        let entry_id = derive_id(line, idx);
+        let entry_id = value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| derive_id(line, idx));
         if entry_id == id && !found {
             found = true;
             value["summary"] = serde_json::Value::String(summary.to_string());
@@ -217,7 +247,7 @@ pub fn append_security_event(project: &str, summary: &str, detail: &str) -> Resu
         source: "workbench".into(),
         ..Default::default()
     };
-    append_entry(&entry)
+    append_entry(&entry).map(|_| ())
 }
 
 pub fn append_push_result(project: &str, remote: &str, hash: &str) -> Result<(), String> {
@@ -232,7 +262,7 @@ pub fn append_push_result(project: &str, remote: &str, hash: &str) -> Result<(),
         source: "workbench".into(),
         ..Default::default()
     };
-    append_entry(&entry)
+    append_entry(&entry).map(|_| ())
 }
 
 pub fn load_config() -> Config {

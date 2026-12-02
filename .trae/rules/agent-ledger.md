@@ -7,7 +7,7 @@
 
 1. 读取 `~/.agent-ledger/inbox/Log_Trace.md`（若存在），执行其中未完成的交代。
 2. 读取 `~/.agent-ledger/inbox/Log_Trace.todos.md`（若存在），这是当前待办清单，每条都带有 `todo:<id>`。
-3. 读取下方「人设池」中属于你的全部文件后再开始工作；不要修改其他池。
+3. 读取下方「人设池」中的共享人设和你的专属记忆后再开始工作；不要读取其他 Agent 的专属记忆。
 
 **人设池（必须读取）**
 
@@ -17,21 +17,25 @@
 `{"timestamp":"ISO8601","project":"Log Trace","agent":"Trae CN","type":"todo_update","todo_id":"<id>","status":"doing"}`；
 完成后追加同样结构、`status` 为 `"done"` 的记录。不要修改 ledger.jsonl 中已有的行。
 
-**会话结束且有实质性产出时**，向本地账本追加一行 JSON（**只追加，绝不覆盖**）：
+**每完成一个任务 / 一条待办时**，向本地账本追加 **一条** JSON 汇总（**只追加，绝不覆盖**）：
 
 `~/.agent-ledger/ledger.jsonl`
+
+> 重要：按「任务执行次数」记录，不要按文件变化逐条记录，也不要每次改文件就写一条。一个任务结束只写一条总结。
 
 字段要求：
 
 - `timestamp`: ISO8601 时间
 - `project`: "Log Trace"
 - `agent`: "Trae CN"（或你的实际名称）
-- `summary`: 本次会话做了什么（一句话，≤80 字）
+- `summary`: 这次任务做了什么、结果如何（一句话，≤80 字）
 - `version_tag`: 执行 `git rev-parse --short HEAD` 的结果；没有 commit 填 "unversioned"
-- `files_touched`: 本次修改的主要文件路径数组
+- `files_touched`: 本次任务修改的主要文件路径数组
 - `next_step`: 用户留下的明确下一步；没有则留空字符串
 - `change_scale`: 执行 `git diff --shortstat` 或 `git diff --cached --shortstat`，格式 {"lines": N, "files": N}
 - `type`: "agent_record"
+
+**版本节点**以 Git 提交为准：一个 commit 对应一个版本节点；不要把文件变动当作版本节点。
 
 **需要提交时**：不要自行执行 commit / push / release，而是追加一条建议记录：
 

@@ -44,23 +44,46 @@ fn ensure_project_allowed(project: &Project) -> Result<(), String> {
 #[tauri::command]
 pub fn get_snapshot() -> Result<Snapshot, String> {
     let entries_all = ledger::load_entries();
+    // 逐文件的工作区变更不再作为账本记录展示。累计记录只统计真正的任务汇总、
+    // 用户速记、提交结果和安全事件，避免账本被文件级事件淹没。
+    let entries_visible: Vec<LedgerEntry> = entries_all
+        .iter()
+        .filter(|e| {
+            !matches!(
+                e.kind.as_str(),
+                "workspace_change"
+                    | "injection"
+                    | "todo_update"
+                    | "git_commit"
+                    | "commit_result"
+                    | "commit_proposal"
+            )
+        })
+        .cloned()
+        .collect();
     let config = ledger::load_config();
     let projects_list = projects::load_projects();
     let proposals = ledger::build_proposals(&projects_list, &entries_all, &config);
-    let project_views = projects::project_views(&entries_all, &proposals);
+    let project_views = projects::project_views(&entries_visible, &proposals);
     let agents = detection::detect_all_cached();
     let todos = todos::build(&entries_all);
     todos::sync_all(&projects_list, &todos);
 
-    let start = entries_all.len().saturating_sub(800);
-    let entries = entries_all[start..].to_vec();
+    let start = entries_visible.len().saturating_sub(800);
+    let entries = entries_visible[start..].to_vec();
 
     let stats = Stats {
         total_projects: projects_list.len(),
-        total_entries: entries_all.len(),
-        entries_last7d: entries_all.iter().filter(|e| entry_is_recent(&e.timestamp, 7)).count(),
+        total_entries: entries_visible.len(),
+        entries_last7d: entries_visible
+            .iter()
+            .filter(|e| entry_is_recent(&e.timestamp, 7))
+            .count(),
         pending_proposals: proposals.iter().filter(|p| p.status == "pending").count(),
-        security_events: entries_all.iter().filter(|e| e.kind == "security_event").count(),
+        security_events: entries_visible
+            .iter()
+            .filter(|e| e.kind == "security_event")
+            .count(),
         installed_agents: agents.iter().filter(|a| a.installed).count(),
     };
 
@@ -647,7 +670,22 @@ pub async fn assistant_chat(
         ));
     }
     context.push_str("\n最近账本记录：\n");
-    for entry in entries.iter().rev().take(25) {
+    for entry in entries
+        .iter()
+        .rev()
+        .filter(|e| {
+            !matches!(
+                e.kind.as_str(),
+                "workspace_change"
+                    | "injection"
+                    | "todo_update"
+                    | "git_commit"
+                    | "commit_result"
+                    | "commit_proposal"
+            )
+        })
+        .take(25)
+    {
         context.push_str(&format!(
             "- {} · {} · {}\n",
             entry.project, entry.agent, entry.summary
