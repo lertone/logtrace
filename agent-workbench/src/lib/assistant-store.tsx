@@ -18,6 +18,8 @@ interface AssistantStore {
   messages: AssistantChatMessage[];
   input: string;
   sending: boolean;
+  managerMode: boolean;
+  setManagerMode: (value: boolean) => void;
   setInput: (value: string) => void;
   send: (text?: string) => Promise<void>;
   refreshStatus: () => Promise<void>;
@@ -55,6 +57,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const [messages, setMessages] = useState<AssistantChatMessage[]>(loadMessages);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [managerMode, setManagerMode] = useState(
+    () => localStorage.getItem("logtrace.assistant.manager") !== "0",
+  );
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -76,6 +81,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     }
   }, [messages]);
 
+  useEffect(() => {
+    localStorage.setItem("logtrace.assistant.manager", managerMode ? "1" : "0");
+  }, [managerMode]);
+
   const ready = !!status?.enabled && !!status.keyPresent && !!status.model;
 
   const send = useCallback(
@@ -87,8 +96,16 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       setInput("");
       setSending(true);
       try {
-        const reply = await api.assistantChat(next);
-        setMessages([...next, { role: "assistant", content: reply }]);
+        if (managerMode) {
+          const result = await api.assistantManage(next);
+          setMessages([
+            ...next,
+            { role: "assistant", content: result.reply, actions: result.actions },
+          ]);
+        } else {
+          const reply = await api.assistantChat(next);
+          setMessages([...next, { role: "assistant", content: reply }]);
+        }
       } catch (e) {
         setMessages([
           ...next,
@@ -98,7 +115,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         setSending(false);
       }
     },
-    [input, messages, ready, sending],
+    [input, managerMode, messages, ready, sending],
   );
 
   const clear = useCallback(() => setMessages([]), []);
@@ -110,12 +127,24 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       messages,
       input,
       sending,
+      managerMode,
+      setManagerMode,
       setInput,
       send,
       refreshStatus,
       clear,
     }),
-    [status, ready, messages, input, sending, refreshStatus, clear, send],
+    [
+      status,
+      ready,
+      messages,
+      input,
+      sending,
+      managerMode,
+      refreshStatus,
+      clear,
+      send,
+    ],
   );
 
   return (

@@ -316,6 +316,21 @@ p {
   margin-left: auto;
 }
 
+.assistant-action-log {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.assistant-action-log .chip {
+  font-size: 9.5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ledger-path {
   font-family: var(--mono);
   font-size: 10.5px;

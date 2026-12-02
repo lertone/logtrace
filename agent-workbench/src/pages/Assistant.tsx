@@ -71,6 +71,8 @@ export function Assistant({
     messages,
     input,
     sending,
+    managerMode,
+    setManagerMode,
     setInput,
     send: storeSend,
     refreshStatus,
@@ -208,6 +210,13 @@ export function Assistant({
       </div>
 
       <div className="assistant-actions panel">
+        <button
+          className={`btn sm ${managerMode ? "ok" : "ghost"}`}
+          onClick={() => setManagerMode(!managerMode)}
+          title="开启后，助理可以查询并管理项目、待办、Agent 和人设池，并派发/监督任务"
+        >
+          <Bot size={12} /> 管理者模式：{managerMode ? "开" : "关"}
+        </button>
         <button className="btn ghost sm" onClick={dispatchNext} disabled={acting}>
           <Sparkles size={12} /> 派发下一条待办
         </button>
@@ -339,6 +348,19 @@ export function Assistant({
                 {message.role === "user" ? "你" : "AI 助理"}
               </span>
               <div>{message.content}</div>
+              {message.actions && message.actions.length > 0 && (
+                <div className="assistant-action-log">
+                  {message.actions.map((action, actionIndex) => (
+                    <span
+                      key={`${action.tool}-${actionIndex}`}
+                      className={`chip ${action.ok ? "ok" : "warn"}`}
+                      title={action.summary}
+                    >
+                      {action.tool}：{action.summary.slice(0, 70)}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           ))}
           {sending && (
