@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   Area,
   AreaChart,
@@ -9,11 +16,16 @@ import {
   YAxis,
 } from "recharts";
 import {
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Github,
   History,
   LineChart as LineIcon,
   RefreshCw,
+  RotateCcw,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type { GitCommit, GithubRepoData, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";

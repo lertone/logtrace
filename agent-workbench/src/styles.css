@@ -1155,6 +1155,30 @@ p {
   margin-bottom: 6px;
 }
 
+.chart-interactive {
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  outline: none;
+  border-radius: 8px;
+}
+
+.chart-interactive:active {
+  cursor: grabbing;
+}
+
+.chart-interactive:focus-visible {
+  box-shadow: 0 0 0 1px rgba(110, 168, 254, 0.35);
+}
+
+.chart-shortcut-hint {
+  display: inline-block;
+  margin-top: 5px;
+  font-size: 9.5px;
+  color: var(--text-3);
+  opacity: 0.8;
+}
+
 .chart-head h3 {
   font-size: 13px;
   font-weight: 600;
@@ -1170,6 +1194,47 @@ p {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.chart-zoom {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(9, 12, 18, 0.6);
+}
+
+.chart-icon-btn {
+  width: 24px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--text-3);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.chart-icon-btn:hover:not(:disabled) {
+  background: rgba(110, 168, 254, 0.14);
+  color: var(--text);
+}
+
+.chart-icon-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.chart-range {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--text-3);
+  padding: 0 5px;
+  min-width: 64px;
+  text-align: center;
 }
 
 .chart-empty {
