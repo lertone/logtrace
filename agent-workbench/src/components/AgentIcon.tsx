@@ -62,6 +62,7 @@ const LOGOS: Record<string, Logo> = {
   "workbuddy-ai": { svg: tencenthy, color: "#2F8BFF" },
   "doubao": { svg: bytedance, color: "#5B8CFF" },
   qoder: { svg: alibabacloud, color: "#FF8A00" },
+  "qoder-cn": { svg: alibabacloud, color: "#FF8A00" },
   iflow: { svg: alibabacloud, color: "#FF8A00" },
   tuanjie: { svg: unity, color: "#E8ECF3" },
 };

@@ -144,6 +144,79 @@ fn parse_claude_file(path: &Path) -> Option<AgentSession> {
     })
 }
 
+fn parse_qoder_file(path: &Path) -> Option<AgentSession> {
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file.take(256 * 1024));
+    let mut title = String::new();
+    let mut cwd = String::new();
+    let mut count = 0usize;
+    let mut lines = 0usize;
+    let mut line = String::new();
+    while reader.read_line(&mut line).ok()? > 0 {
+        lines += 1;
+        if lines > 200 {
+            break;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if typ == "workspace-directories" && cwd.is_empty() {
+                if let Some(dir) = v
+                    .get("directories")
+                    .and_then(|d| d.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|x| x.as_str())
+                {
+                    cwd = dir.to_string();
+                }
+            }
+            if cwd.is_empty() {
+                if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
+                    cwd = c.to_string();
+                }
+            }
+            if typ == "user" || typ == "assistant" {
+                count += 1;
+            }
+            if typ == "user" && title.is_empty() {
+                if let Some(text) = v
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(text_of)
+                {
+                    let t = clean_title(&text);
+                    if !t.is_empty() && !t.contains("system-reminder") {
+                        title = t;
+                    }
+                }
+            }
+        }
+        line.clear();
+    }
+    if title.is_empty() && count == 0 {
+        return None;
+    }
+    let id = path.file_stem()?.to_string_lossy().into_owned();
+    let project = Path::new(&cwd)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(AgentSession {
+        id,
+        agent_id: "qoder-cn".into(),
+        agent: "Qoder CN".into(),
+        title: if title.is_empty() {
+            "（无标题会话）".into()
+        } else {
+            title
+        },
+        project,
+        cwd,
+        updated_at: iso_mtime(path),
+        message_count: count,
+        source: path.to_string_lossy().into_owned(),
+    })
+}
+
 fn newest_files(dir: &Path, ext: &str, limit: usize) -> Vec<PathBuf> {
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
@@ -804,6 +877,15 @@ fn scan_minimax(out: &mut Vec<AgentSession>) {
     }
 }
 
+fn scan_qoder(out: &mut Vec<AgentSession>) {
+    let root = paths::home().join(".qoder-cn").join("projects");
+    for file in newest_files(&root, "jsonl", 80) {
+        if let Some(s) = parse_qoder_file(&file) {
+            out.push(s);
+        }
+    }
+}
+
 pub fn scan() -> Vec<AgentSession> {
     if let Ok(c) = cache().lock() {
         if let Some((at, list)) = c.as_ref() {
@@ -859,6 +941,7 @@ pub fn scan() -> Vec<AgentSession> {
     scan_cursor(&mut out);
     scan_antigravity(&mut out);
     scan_minimax(&mut out);
+    scan_qoder(&mut out);
     // Keep the displayed agent name in sync with its id. This prevents a
     // session from showing "Codex" (and the OpenAI logo) under ZCode/OpenCode
     // just because the underlying store used a shared schema.

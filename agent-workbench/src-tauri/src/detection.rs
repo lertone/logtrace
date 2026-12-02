@@ -228,6 +228,12 @@ pub const AGENTS: &[AgentDef] = &[
         ".qoder/rules/agent-ledger.md", false
     ),
     agent!(
+        "qoder-cn", "Qoder CN", "阿里巴巴", "cn", "ide",
+        "Qoder 国内版，会话位于 ~/.qoder-cn/projects，规则位于 .qoder/rules。",
+        &["~/.qoder-cn", "%LOCALAPPDATA%/Programs/Qoder CN"], &["qoder-cn", "qoder cn"],
+        ".qoder/rules/agent-ledger.md", false
+    ),
+    agent!(
         "qwen-code", "Qwen Code", "阿里巴巴", "cn", "cli",
         "通义千问终端 Agent，读取 QWEN.md。",
         &["~/.qwen"], &["qwen"], "QWEN.md", false
