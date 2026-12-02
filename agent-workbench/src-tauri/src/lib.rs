@@ -12,6 +12,8 @@ mod personas;
 mod projects;
 mod security;
 mod sessions;
+mod skills;
+mod task_personas;
 mod todos;
 mod watcher;
 

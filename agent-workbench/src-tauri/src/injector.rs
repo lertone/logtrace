@@ -129,6 +129,37 @@ fn persona_section(agent_id: &str) -> String {
     out
 }
 
+fn skills_section(agent_id: &str) -> String {
+    let list = if agent_id == "__universal__" {
+        crate::skills::list()
+    } else {
+        crate::skills::for_agent(agent_id)
+    };
+    if list.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("**技能库（按需读取，不要一次性展开全部技能）**\n\n");
+    for skill in list {
+        out.push_str(&format!(
+            "- **{}**：{}（触发：{}）\n  - `{}`\n",
+            skill.name,
+            if skill.description.is_empty() {
+                "无描述"
+            } else {
+                &skill.description
+            },
+            if skill.triggers.is_empty() {
+                "按任务需要"
+            } else {
+                &skill.triggers
+            },
+            skill.path
+        ));
+    }
+    out.push('\n');
+    out
+}
+
 fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String {
     let brief_name = paths::project_brief_file(project_name)
         .file_name()
@@ -139,6 +170,7 @@ fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| format!("{project_name}.todos.md"));
     let persona = persona_section(agent_id);
+    let skill_index = skills_section(agent_id);
     let generated = paths::now_iso();
     format!(
         r#"{MARKER_CURRENT}
@@ -151,11 +183,12 @@ fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String
 
 1. 读取 `~/.agent-ledger/inbox/{brief_name}`（若存在），执行其中未完成的交代。
 2. 读取 `~/.agent-ledger/inbox/{todos_name}`（若存在），这是当前待办清单，每条都带有 `todo:<id>`。
-3. 读取下方「人设池」中的共享人设和你的专属记忆后再开始工作；不要读取其他 Agent 的专属记忆。
+3. 读取下方「人设与技能」中的共享人设、你的专属记忆和技能索引后再开始工作；技能按需读取全文。
 
-**人设池（必须读取）**
+**人设与技能（必须读取）**
 
 {persona}
+{skill_index}
 **待办状态回写**：开始处理某条待办时，追加一条
 `{{"timestamp":"ISO8601","project":"{project_name}","agent":"{agent_name}","type":"todo_update","todo_id":"<id>","status":"doing"}}`；
 完成后追加同样结构、`status` 为 `"done"` 的记录。不要修改 ledger.jsonl 中已有的行。
