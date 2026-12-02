@@ -1188,7 +1188,7 @@ fn place_widget(win: &tauri::WebviewWindow, mini: bool) {
 }
 
 pub fn place_widget_top_right(win: &tauri::WebviewWindow) {
-    place_widget(win, false);
+    place_widget(win, ledger::load_config().widget_mini);
 }
 
 #[tauri::command]
@@ -1196,6 +1196,10 @@ pub fn set_widget_mini(app: tauri::AppHandle, mini: bool) -> Result<(), String> 
     let win = app
         .get_webview_window("widget")
         .ok_or("桌面组件窗口未初始化")?;
+    let mut config = ledger::load_config();
+    config.widget_mini = mini;
+    let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+    fs::write(paths::config_file(), json).map_err(|e| format!("保存组件状态失败：{e}"))?;
     place_widget(&win, mini);
     let _ = win.emit("widget-mini-changed", mini);
     Ok(())
@@ -1207,8 +1211,9 @@ pub fn set_widget_visible(app: tauri::AppHandle, visible: bool) -> Result<(), St
         .get_webview_window("widget")
         .ok_or("桌面组件窗口未初始化")?;
     if visible {
+        let mini = ledger::load_config().widget_mini;
         let _ = win.set_ignore_cursor_events(false);
-        place_widget(&win, false);
+        place_widget(&win, mini);
         win.show().map_err(|e| e.to_string())?;
         let _ = win.set_always_on_top(true);
         let _ = win.set_focus();

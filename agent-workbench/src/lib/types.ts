@@ -125,6 +125,7 @@ export interface Config {
   assistantEnabled: boolean;
   assistantBaseUrl: string;
   assistantModel: string;
+  widgetMini: boolean;
 }
 
 export interface AssistantStatus {

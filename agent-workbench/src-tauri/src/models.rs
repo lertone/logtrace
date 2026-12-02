@@ -158,6 +158,9 @@ pub struct Config {
     pub assistant_base_url: String,
     #[serde(default)]
     pub assistant_model: String,
+    /// 桌面组件上次是否处于迷你模式；显示/启动时沿用。
+    #[serde(default)]
+    pub widget_mini: bool,
 }
 
 fn default_assistant_base() -> String {
@@ -187,6 +190,7 @@ impl Default for Config {
             assistant_enabled: false,
             assistant_base_url: default_assistant_base(),
             assistant_model: String::new(),
+            widget_mini: false,
         }
     }
 }
