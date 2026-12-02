@@ -179,6 +179,19 @@ pub async fn chat(
     config: &Config,
     context: &str,
 ) -> Result<String, String> {
+    let system = format!(
+        "你是 Log Trace 工作台内的本地 AI 助理。你了解用户本地的项目、账本、待办与 Agent 会话摘要。回答要简洁、具体、可执行，不要编造账本里没有的事实。\n\n本地上下文：\n{context}"
+    );
+    chat_with_system(messages, config, &system).await
+}
+
+/// Same HTTP path as `chat`, but with a caller-provided system prompt. Used by
+/// the high-privilege Agent manager loop.
+pub async fn chat_with_system(
+    messages: &[AssistantMessage],
+    config: &Config,
+    system: &str,
+) -> Result<String, String> {
     if !config.assistant_enabled {
         return Err("请先在设置中启用 API 助理".into());
     }
@@ -197,9 +210,7 @@ pub async fn chat(
     );
     let mut payload_messages = vec![serde_json::json!({
         "role": "system",
-        "content": format!(
-            "你是 Log Trace 工作台内的本地 AI 助理。你了解用户本地的项目、账本、待办与 Agent 会话摘要。回答要简洁、具体、可执行，不要编造账本里没有的事实。\n\n本地上下文：\n{context}"
-        )
+        "content": system
     })];
     for message in messages.iter().rev().take(20).rev() {
         if message.content.trim().is_empty() {
@@ -212,7 +223,7 @@ pub async fn chat(
     }
     let body = serde_json::json!({
         "model": model,
-        "temperature": 0.4,
+        "temperature": 0.3,
         "max_tokens": 900,
         "messages": payload_messages
     });

@@ -80,6 +80,9 @@ export const api = {
     invoke<AssistantStatus>("assistant_set_key", { key }),
   assistantChat: (messages: AssistantChatMessage[]) =>
     invoke<string>("assistant_chat", { messages }),
+  assistantManage: (messages: AssistantChatMessage[]) =>
+    invoke<ManagerReply>("assistant_manage", { messages }),
+  listAssistantTasks: () => invoke<AssistantTask[]>("list_assistant_tasks"),
   suggestCommitMessage: (projectId: string) =>
     invoke<string>("suggest_commit_message", { projectId }),
   importGitHistory: (projectId: string, limit = 100) =>

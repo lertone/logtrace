@@ -1058,6 +1058,96 @@ fn manager_execute(
 /// High-privilege Agent manager. The model plans in strict JSON, Log Trace
 /// executes whitelisted tools, then the model sees results and continues.
 #[tauri::command]
+pub async fn assistant_manage(
+    app: tauri::AppHandle,
+    messages: Vec<crate::models::AssistantMessage>,
+) -> Result<ManagerReply, String> {
+    let config = ledger::load_config();
+    let context = manager_context();
+    let system = format!(
+        r#"你是 Log Trace 的 Agent 管理者，权限很高：可以查看项目/待办/Agent/会话/人设池，创建待办，把待办派发给项目原 Agent，修改待办状态，分配人设池，清理旧备份。你不能删除项目、不能写密钥、不能 push、不能执行任意 shell。
+每次回复必须是严格 JSON，不要 Markdown 代码块：
+{{"reply":"用中文说明你做了什么和下一步","actions":[{{"tool":"工具名","args":{{...}}}}]}}
+可用工具：
+- list_projects {{}}
+- list_todos {{}}
+- list_agents {{}}
+- list_personas {{}}
+- list_sessions {{}}
+- create_todo {{"project":"项目名或 id","content":"..."}}
+- dispatch_todo {{"todo_id":"..."}}
+- set_todo_status {{"todo_id":"...","status":"open|doing|done"}}
+- assign_persona {{"agent_id":"...","pool_id":"..."}}（pool_id 传 null 表示移出）
+- cleanup_backups {{"keep":5}}
+规则：需要 ID 时先调用 list_* 查询；每轮最多 3 个动作；不要编造 ID；不需要动作时 actions 为空；不要声称执行了未执行的动作。
+dispatch_todo 会在后台拆解并派发给项目原 Agent，立刻返回；不要等待任务完成。派发后告知用户「左侧任务面板会同步进度，你可以继续在这里对话」。
+
+本地上下文：
+{context}"#
+    );
+    let mut working = messages;
+    let mut actions: Vec<ManagerAction> = Vec::new();
+    let mut reply = String::new();
+    for _round in 0..4 {
+        let text = crate::assistant::chat_with_system(&working, &config, &system).await?;
+        let (next_reply, planned) = manager_parse(&text);
+        if !next_reply.trim().is_empty() {
+            reply = next_reply;
+        }
+        if planned.is_empty() {
+            break;
+        }
+        for action in planned.into_iter().take(3) {
+            let tool = action
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let args = action
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            let (ok, summary) = match manager_execute(&app, &tool, &args) {
+                Ok(summary) => (true, summary),
+                Err(err) => (false, err),
+            };
+            actions.push(ManagerAction {
+                tool: tool.clone(),
+                summary: summary.chars().take(80).collect(),
+                ok,
+            });
+            working.push(crate::models::AssistantMessage {
+                role: "user".into(),
+                content: format!(
+                    "工具 {tool} 执行结果（{}）：{summary}",
+                    if ok { "成功" } else { "失败" }
+                ),
+            });
+        }
+    }
+    if !actions.is_empty() {
+        let summary = actions
+            .iter()
+            .map(|a| format!("{}:{}", a.tool, if a.ok { "ok" } else { "fail" }))
+            .collect::<Vec<_>>()
+            .join("；");
+        let short: String = summary.chars().take(160).collect();
+        let _ = ledger::append_quick_note(
+            "Log Trace",
+            "agent_record",
+            &format!("AI 管理者执行：{short}"),
+        );
+    }
+    if reply.trim().is_empty() {
+        reply = if actions.is_empty() {
+            "我已查看当前状态，没有需要执行的动作。".into()
+        } else {
+            format!("已执行 {} 个动作，详见下方记录。", actions.len())
+        };
+    }
+    Ok(ManagerReply { reply, actions })
+}
+
 #[tauri::command]
 pub async fn suggest_commit_message(project_id: String) -> Result<String, String> {
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;

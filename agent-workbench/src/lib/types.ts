@@ -137,9 +137,33 @@ export interface AssistantStatus {
   keySource: "memory" | "env" | "local" | "none";
 }
 
+export interface ManagerAction {
+  tool: string;
+  summary: string;
+  ok: boolean;
+}
+
+export interface ManagerReply {
+  reply: string;
+  actions: ManagerAction[];
+}
+
 export interface AssistantChatMessage {
   role: "user" | "assistant";
   content: string;
+  actions?: ManagerAction[];
+}
+
+export interface AssistantTask {
+  id: string;
+  todoId: string;
+  project: string;
+  content: string;
+  agent: string;
+  stage: "planning" | "launching" | "running" | "waiting" | "done" | "failed" | "timeout";
+  message: string;
+  startedAt: string;
+  updatedAt: string;
 }
 
 export interface AclStatus {
