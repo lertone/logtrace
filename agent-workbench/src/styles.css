@@ -3743,6 +3743,17 @@ body.widget-body::before {
 
 /* ---------- AI assistant ---------- */
 
+.content.content-fixed {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 16px;
+}
+
+.content-fixed > * {
+  min-height: 0;
+}
+
 .assistant-page {
   display: flex;
   flex-direction: column;

@@ -314,8 +314,84 @@ export function Assistant({
         </div>
       )}
 
-      <div className="panel assistant-chat">
-        <div className="assistant-messages" ref={scrollRef}>
+      <div className="assistant-body">
+        <aside className="assistant-side">
+          <div className="panel assistant-side-card">
+            <h4>
+              <Bot size={12} /> AI 任务
+              <span className="count">{activeTasks.length} 运行中</span>
+            </h4>
+            {activeTasks.length === 0 && recentTasks.length === 0 && (
+              <div className="assistant-side-empty">
+                还没有派发任务。点「派发下一条待办」，或直接让助理执行某条待办。
+              </div>
+            )}
+            {[...activeTasks, ...recentTasks].map((task) => (
+              <div className="assistant-task-item" key={task.id}>
+                <div className="assistant-task-top">
+                  <span className={`assistant-task-stage ${task.stage}`}>
+                    {TASK_STAGE_LABEL[task.stage] ?? task.stage}
+                  </span>
+                  <span>{task.project}</span>
+                  <span style={{ marginLeft: "auto" }}>{timeAgo(task.updatedAt)}</span>
+                </div>
+                <div className="assistant-task-content">{task.content}</div>
+                <div className="assistant-task-meta">
+                  {task.agent ? `执行 Agent：${task.agent}` : "执行 Agent：待选择"}
+                  <br />
+                  {task.message}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="panel assistant-side-card">
+            <h4>
+              <Sparkles size={12} /> 最近动作
+              <span className="count">{recentActions.length}</span>
+            </h4>
+            {recentActions.length === 0 ? (
+              <div className="assistant-side-empty">
+                助理执行的管理动作会同步显示在这里，包括成功与失败原因。
+              </div>
+            ) : (
+              recentActions.map((action, index) => (
+                <div className="assistant-action-row" key={`${action.tool}-${index}`}>
+                  <span className={`dot${action.ok ? "" : " fail"}`} />
+                  <span>
+                    <strong>{action.tool}</strong>
+                    <br />
+                    {action.summary}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="panel assistant-side-card">
+            <h4>
+              <ChevronRight size={12} /> 最近记录
+              <span className="count">{summary.today} 今日</span>
+            </h4>
+            {recentEntries.length === 0 ? (
+              <div className="assistant-side-empty">账本里还没有记录。</div>
+            ) : (
+              recentEntries.map((entry) => (
+                <div className="assistant-action-row" key={entry.id}>
+                  <span className="dot" />
+                  <span>
+                    <strong>{entry.project}</strong> · {timeAgo(entry.timestamp)}
+                    <br />
+                    {entry.summary || entry.message || entry.kind}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </aside>
+
+        <div className="panel assistant-chat">
+          <div className="assistant-messages" ref={scrollRef}>
           {messages.length === 0 && (
             <div className="assistant-welcome">
               <Sparkles size={26} />
