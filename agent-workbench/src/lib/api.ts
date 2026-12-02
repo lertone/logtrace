@@ -63,6 +63,8 @@ export const api = {
   updateNote: (entryId: string, content: string) =>
     invoke<void>("update_note", { entryId, content }),
   deleteTodo: (id: string) => invoke<void>("delete_todo", { id }),
+  previewTodoAgent: (todoId: string) =>
+    invoke<string>("preview_todo_agent", { todoId }),
   runTodo: (todoId: string, agentId?: string) =>
     invoke<string>("run_todo", { todoId, agentId }),
   assistantDispatchTodo: (todoId: string) =>
