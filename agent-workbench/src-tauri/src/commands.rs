@@ -1089,6 +1089,16 @@ fn manager_context() -> String {
             files.join(",")
         ));
     }
+    out.push_str("\n技能库（id | 名称 | 分配 Agent | 描述）：\n");
+    for s in crate::skills::list() {
+        out.push_str(&format!(
+            "- {} | {} | agents={} | {}\n",
+            s.id,
+            s.name,
+            s.agents.join(","),
+            s.description
+        ));
+    }
     out.push_str("\n最近 Agent 会话（Agent | 项目 | cwd）：\n");
     for s in sessions::scan().iter().take(15) {
         out.push_str(&format!("- {} | {} | {}\n", s.agent, s.project, s.cwd));
@@ -1096,7 +1106,7 @@ fn manager_context() -> String {
     out
 }
 
-fn manager_parse(text: &str) -> (String, Vec<serde_json::Value>) {
+fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>) {
     let cleaned = text
         .trim()
         .trim_start_matches("```json")
@@ -1111,16 +1121,26 @@ fn manager_parse(text: &str) -> (String, Vec<serde_json::Value>) {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let thinking = value
+                    .get("thinking")
+                    .and_then(|v| v.as_array())
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
                 let actions = value
                     .get("actions")
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
-                return (reply, actions);
+                return (reply, thinking, actions);
             }
         }
     }
-    (text.trim().to_string(), Vec::new())
+    (text.trim().to_string(), Vec::new(), Vec::new())
 }
 
 fn manager_arg(args: &serde_json::Value, key: &str) -> Option<String> {
@@ -1141,11 +1161,47 @@ fn manager_project(args: &serde_json::Value) -> Result<Project, String> {
         .ok_or_else(|| format!("找不到项目「{key}」；请先调用 list_projects 获取准确 id"))
 }
 
+fn manager_is_read_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "list_projects"
+            | "list_todos"
+            | "list_agents"
+            | "list_personas"
+            | "list_sessions"
+            | "list_skills"
+            | "list_entries"
+            | "get_task_persona"
+            | "read_skill"
+            | "preview_todo_agent"
+    )
+}
+
+fn manager_is_execute_tool(tool: &str) -> bool {
+    matches!(tool, "dispatch_todo" | "run_todo")
+}
+
+/// "read" only sees state; "manage" can change todos/personas/skills but not
+/// launch processes; "execute" may run IDE/CLI agents.
+fn manager_mode_allows(mode: &str, tool: &str) -> bool {
+    match mode {
+        "read" => manager_is_read_tool(tool),
+        "manage" => !manager_is_execute_tool(tool),
+        _ => true,
+    }
+}
+
 fn manager_execute(
     app: &tauri::AppHandle,
+    mode: &str,
     tool: &str,
     args: &serde_json::Value,
 ) -> Result<String, String> {
+    if !manager_mode_allows(mode, tool) {
+        return Err(format!(
+            "当前权限为「{mode}」，不能执行 {tool}。请用户在 AI 助手页切换到更高权限。"
+        ));
+    }
     match tool {
         "list_projects" => {
             let list = projects::load_projects();
