@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub const MARKER_CURRENT: &str = "<!-- agent-ledger:contract v3 -->";
 pub const MARKER_PREFIX: &str = "<!-- agent-ledger:contract";
 
+#[derive(Clone)]
 pub struct Target {
     pub id: String,
     pub name: String,
@@ -46,8 +47,41 @@ pub fn target(agent_id: &str) -> Option<Target> {
     None
 }
 
-pub fn instruction_for(agent_id: &str) -> Option<String> {
-    target(agent_id).map(|t| t.instruction)
+/// Some Agents support more than one instruction location. Qoder in particular
+/// is often asked about AGENTS.md, so write both its native rules file and the
+/// widely supported AGENTS.md.
+pub fn targets(agent_id: &str) -> Vec<Target> {
+    let Some(primary) = target(agent_id) else {
+        return Vec::new();
+    };
+    let mut out = vec![primary.clone()];
+    if matches!(agent_id, "qoder" | "qoder-cn") && primary.instruction != "AGENTS.md" {
+        out.push(Target {
+            id: primary.id.clone(),
+            name: primary.name.clone(),
+            instruction: "AGENTS.md".into(),
+            mdc: false,
+        });
+    }
+    out
+}
+
+pub fn instructions_for(agent_id: &str) -> Vec<String> {
+    targets(agent_id).into_iter().map(|t| t.instruction).collect()
+}
+
+fn persona_excerpt(path: &str) -> Option<String> {
+    let content = fs::read_to_string(path).ok()?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let limit = 4000usize;
+    let mut text: String = trimmed.chars().take(limit).collect();
+    if trimmed.chars().count() > limit {
+        text.push_str("\n\n…（内容过长已截断，请直接打开文件读取剩余部分）");
+    }
+    Some(text)
 }
 
 fn persona_section(agent_id: &str) -> String {
@@ -57,33 +91,37 @@ fn persona_section(agent_id: &str) -> String {
         personas::links_for(agent_id)
     };
     if links.is_empty() {
-        return "- 暂无分配的人设池；如 `~/.agent-ledger/personas/` 下存在文件，按需读取。\n".into();
+        return "- 暂无分配的人设池。如果你确定用户拖入过 Agent，请提醒用户在 Log Trace 里重新分配或点「同步人设到最近项目」，不要自行编造人设。\n".into();
     }
     let mut out = String::new();
-    if agent_id == "__universal__" {
-        out.push_str("读取池中的共享人设；如需读取专属记忆，只读取与你 Agent 名称对应的 `agent-*.md`，不要读取其他 Agent 的专属记忆。\n");
-    } else {
-        out.push_str("先读共享人设（优先级最高），再读你自己的专属记忆；不要读取其他 agent-*.md，避免人设错乱。\n");
-    }
+    out.push_str("**启动检查（不可跳过）**：先读完下面的共享人设全文，再读你的专属记忆；不要只读 inbox，也不要凭记忆认为池为空。若下面没有全文，立即重新打开本文件并告知用户「人设未注入」，不要跳过。\n\n");
     for link in links {
-        out.push_str(&format!("- 公共池「{}」", link.pool_name));
+        out.push_str(&format!("### 公共池「{}」", link.pool_name));
         if !link.agents.is_empty() {
             out.push_str(&format!("（成员：{}）", link.agents.join("、")));
         }
-        out.push_str("：\n");
+        out.push_str("\n\n");
         if link.shared_files.is_empty() && link.own_files.is_empty() {
-            out.push_str("  - 暂无文件\n");
-        } else {
-            if !link.shared_files.is_empty() {
-                out.push_str("  - 共享人设（必须全部读取）：\n");
-                for file in &link.shared_files {
-                    out.push_str(&format!("    - `{file}`\n"));
+            out.push_str("- 暂无文件\n");
+            continue;
+        }
+        if !link.shared_files.is_empty() {
+            out.push_str("**共享人设（所有成员必须全部读取，优先级最高）**\n\n");
+            for file in &link.shared_files {
+                out.push_str(&format!("- `{file}`\n"));
+                if let Some(text) = persona_excerpt(file) {
+                    out.push_str(&format!("<persona-file path=\"{file}\">\n{text}\n</persona-file>\n\n"));
+                } else {
+                    out.push_str("  - 文件为空或无法读取，请直接打开该路径确认。\n");
                 }
             }
-            if !link.own_files.is_empty() {
-                out.push_str("  - 你的专属记忆（只读自己这一份）：\n");
-                for file in &link.own_files {
-                    out.push_str(&format!("    - `{file}`\n"));
+        }
+        if !link.own_files.is_empty() {
+            out.push_str("**你的专属记忆（只读自己这一份，不要读取其他 agent-*.md）**\n\n");
+            for file in &link.own_files {
+                out.push_str(&format!("- `{file}`\n"));
+                if let Some(text) = persona_excerpt(file) {
+                    out.push_str(&format!("<persona-file path=\"{file}\">\n{text}\n</persona-file>\n\n"));
                 }
             }
         }
@@ -101,11 +139,13 @@ fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| format!("{project_name}.todos.md"));
     let persona = persona_section(agent_id);
+    let generated = paths::now_iso();
     format!(
         r#"{MARKER_CURRENT}
 ## Agent Ledger 记账契约（自动记录 · v3）
 
 > 本小节由 Log Trace 注入，为 `{project_name}` 项目建立记录契约；请保留标记行。
+> 生成时间：{generated}。如果界面显示的人设池与本文件不一致，请重新打开本文件或让用户点「同步人设到最近项目」。
 
 **会话开始时**
 
@@ -201,10 +241,17 @@ fn inspect(project_path: &str, t: &Target) -> InjectedFile {
 }
 
 pub fn is_injected(project_path: &str, agent_id: &str) -> InjectedFile {
-    match target(agent_id) {
-        Some(t) => inspect(project_path, &t),
-        None => InjectedFile::default(),
+    let list = targets(agent_id);
+    if list.is_empty() {
+        return InjectedFile::default();
     }
+    for t in &list {
+        let file = inspect(project_path, t);
+        if file.injected {
+            return file;
+        }
+    }
+    inspect(project_path, &list[0])
 }
 
 pub fn load_records() -> Vec<InjectionRecord> {

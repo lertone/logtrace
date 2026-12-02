@@ -162,12 +162,10 @@ pub fn discover_projects() -> Vec<DiscoveredProject> {
 #[tauri::command]
 pub fn remove_contract(project_id: String, agent_id: String) -> Result<InjectionRecord, String> {
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
-    let (record, instruction) = injector::remove_contract(&project, &agent_id)?;
+    let (record, _instruction) = injector::remove_contract(&project, &agent_id)?;
     let mut all = projects::load_projects();
     if let Some(p) = all.iter_mut().find(|p| p.id == project_id) {
-        p.agents.retain(|id| {
-            injector::instruction_for(id).as_deref() != Some(instruction.as_str())
-        });
+        p.agents.retain(|id| id != &agent_id);
     }
     projects::save_projects(&all)?;
     Ok(record)
