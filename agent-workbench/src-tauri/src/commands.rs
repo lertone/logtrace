@@ -931,6 +931,133 @@ fn manager_project(args: &serde_json::Value) -> Result<Project, String> {
         .ok_or_else(|| format!("找不到项目「{key}」；请先调用 list_projects 获取准确 id"))
 }
 
+fn manager_execute(
+    app: &tauri::AppHandle,
+    tool: &str,
+    args: &serde_json::Value,
+) -> Result<String, String> {
+    match tool {
+        "list_projects" => {
+            let list = projects::load_projects();
+            Ok(list
+                .iter()
+                .map(|p| format!("{} | {} | {} | agents={}", p.id, p.name, p.path, p.agents.join(",")))
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "list_todos" => {
+            let list = todos::build(&ledger::load_entries());
+            Ok(list
+                .iter()
+                .take(60)
+                .map(|t| {
+                    format!(
+                        "{} | {} | {} | supervised={} | {}",
+                        t.id,
+                        t.project,
+                        t.status,
+                        t.supervised,
+                        t.content.replace('\n', " ")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "list_agents" => {
+            let list = detection::detect_all_cached();
+            Ok(list
+                .iter()
+                .filter(|a| a.installed)
+                .map(|a| {
+                    format!(
+                        "{} | {} | {}",
+                        a.id,
+                        a.name,
+                        injector::instructions_for(&a.id).join(",")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "list_personas" => {
+            let list = personas::list_pools();
+            Ok(list
+                .iter()
+                .map(|p| {
+                    let files: Vec<String> = p.files.iter().map(|f| f.name.clone()).collect();
+                    format!(
+                        "{} | {} | agents={} | files={}",
+                        p.id,
+                        p.name,
+                        p.agents.join(","),
+                        files.join(",")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "list_sessions" => {
+            let list = sessions::scan();
+            Ok(list
+                .iter()
+                .take(30)
+                .map(|s| format!("{} | {} | {}", s.agent, s.project, s.cwd))
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "create_todo" => {
+            let project = manager_project(args)?;
+            let content = manager_arg(args, "content").ok_or("缺少 content")?;
+            let entry = ledger::append_quick_note(&project.name, "todo", &content)?;
+            let view = todos::build(&ledger::load_entries());
+            let _ = todos::sync_all(&projects::load_projects(), &view);
+            Ok(format!("已创建待办 todo:{}（{}）", entry.id, project.name))
+        }
+        "dispatch_todo" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id；请先调用 list_todos")?;
+            let message = spawn_assistant_dispatch(app.clone(), todo_id.clone())?;
+            Ok(format!("{message}（todo:{todo_id} 已进入 AI 监督）"))
+        }
+        "set_todo_status" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
+            let status = manager_arg(args, "status").ok_or("缺少 status")?;
+            todos::update(&todo_id, &status, None)?;
+            let view = todos::build(&ledger::load_entries());
+            let _ = todos::sync_all(&projects::load_projects(), &view);
+            Ok(format!("todo:{todo_id} 状态已改为 {status}"))
+        }
+        "assign_persona" => {
+            let agent_id = manager_arg(args, "agent_id").ok_or("缺少 agent_id")?;
+            let pool_id = manager_arg(args, "pool_id");
+            personas::assign_agent(&agent_id, pool_id.as_deref());
+            if pool_id.is_some() {
+                sync_agent_persona_projects(&agent_id, 5);
+            }
+            refresh_all_contracts();
+            Ok(match pool_id {
+                Some(pool) => format!("已把 {agent_id} 分配到人设池 {pool}，并同步最近项目契约"),
+                None => format!("已把 {agent_id} 移出人设池，并同步项目契约"),
+            })
+        }
+        "cleanup_backups" => {
+            let keep = args
+                .get("keep")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_else(|| ledger::load_config().backup_keep.max(1) as u64)
+                as usize;
+            let result = injector::cleanup_backups(keep);
+            Ok(format!(
+                "已清理 {} 个旧备份，释放 {} 字节",
+                result.removed, result.freed
+            ))
+        }
+        other => Err(format!("未知工具「{other}」；可用工具见系统提示")),
+    }
+}
+
+/// High-privilege Agent manager. The model plans in strict JSON, Log Trace
+/// executes whitelisted tools, then the model sees results and continues.
+#[tauri::command]
 #[tauri::command]
 pub async fn suggest_commit_message(project_id: String) -> Result<String, String> {
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
