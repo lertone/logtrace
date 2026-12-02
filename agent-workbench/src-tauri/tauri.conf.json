@@ -1,6 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "agent-workbench",
+  "productName": "Log Trace",
+  "mainBinaryName": "Log Trace",
   "version": "0.4.1",
   "identifier": "com.agentledger.workbench",
   "build": {
@@ -22,7 +23,7 @@
       },
       {
         "label": "widget",
-        "title": "Log Trace Widget",
+        "title": "Log Trace · 桌面组件",
         "url": "index.html#widget",
         "width": 430,
         "height": 400,
@@ -30,8 +31,7 @@
         "decorations": false,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "transparent": false,
-        "backgroundColor": "#0b0f16",
+        "transparent": true,
         "shadow": false,
         "visible": false,
         "theme": "Dark"
