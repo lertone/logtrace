@@ -198,50 +198,76 @@ pub fn list_pools() -> Vec<PersonaPoolView> {
 pub struct PersonaLink {
     pub pool_name: String,
     pub agents: Vec<String>,
-    pub files: Vec<String>,
+    /// 所有人都要读的共享人设。
+    pub shared_files: Vec<String>,
+    /// 只属于当前 Agent 的专属记忆，其他 Agent 不读取。
+    pub own_files: Vec<String>,
 }
 
-/// Concrete persona files that a contract should point at. This is what makes
-/// a public pool actually reach the Agent: the injected contract lists the
-/// exact `agent-<id>.md` and shared files for the pool it is assigned to.
+fn split_persona_files(files: Vec<PersonaFile>, agent_id: Option<&str>) -> (Vec<String>, Vec<String>) {
+    let own_prefix = agent_id.map(|id| format!("agent-{}", file_safe_id(id)));
+    let mut shared = Vec::new();
+    let mut own = Vec::new();
+    for file in files {
+        if file.kind != "persona" {
+            continue;
+        }
+        if file.name.starts_with("agent-") {
+            if let Some(prefix) = &own_prefix {
+                if file.name == format!("{prefix}.md") {
+                    own.push(file.path);
+                }
+            }
+        } else {
+            shared.push(file.path);
+        }
+    }
+    (shared, own)
+}
+
+/// Universal contract: only shared files. Each agent finds its own memory file.
 pub fn links() -> Vec<PersonaLink> {
     load_pools_config()
         .pools
         .iter()
-        .map(|pool| PersonaLink {
-            pool_name: pool.name.clone(),
-            agents: pool
-                .agents
-                .iter()
-                .map(|id| crate::detection::agent_name(id))
-                .collect(),
-            files: pool_files(&pool_dir(&pool.id))
-                .into_iter()
-                .filter(|f| f.kind == "persona")
-                .map(|f| f.path)
-                .collect(),
+        .map(|pool| {
+            let (shared_files, _) = split_persona_files(pool_files(&pool_dir(&pool.id)), None);
+            PersonaLink {
+                pool_name: pool.name.clone(),
+                agents: pool
+                    .agents
+                    .iter()
+                    .map(|id| crate::detection::agent_name(id))
+                    .collect(),
+                shared_files,
+                own_files: Vec::new(),
+            }
         })
         .collect()
 }
 
+/// Per-agent contract: shared files + only this agent's own memory file.
+/// Other agents' `agent-*.md` files are deliberately excluded so multiple
+/// agents in one pool never read each other's memories.
 pub fn links_for(agent_id: &str) -> Vec<PersonaLink> {
     let config = load_pools_config();
     config
         .pools
         .iter()
         .filter(|pool| pool.agents.iter().any(|id| id == agent_id))
-        .map(|pool| PersonaLink {
-            pool_name: pool.name.clone(),
-            agents: pool
-                .agents
-                .iter()
-                .map(|id| crate::detection::agent_name(id))
-                .collect(),
-            files: pool_files(&pool_dir(&pool.id))
-                .into_iter()
-                .filter(|f| f.kind == "persona")
-                .map(|f| f.path)
-                .collect(),
+        .map(|pool| {
+            let (shared_files, own_files) =
+                split_persona_files(pool_files(&pool_dir(&pool.id)), Some(agent_id));
+            PersonaLink {
+                pool_name: pool.name.clone(),
+                agents: pool
+                    .agents
+                    .iter()
+                    .map(|id| crate::detection::agent_name(id))
+                    .collect(),
+                shared_files,
+                own_files,
+            }
         })
         .collect()
 }
@@ -314,17 +340,20 @@ pub fn delete_pool(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn agent_file_name(agent_id: &str) -> String {
-    let safe: String = agent_id
+fn file_safe_id(agent_id: &str) -> String {
+    agent_id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .collect();
-    format!("agent-{safe}.md")
+        .collect()
+}
+
+fn agent_file_name(agent_id: &str) -> String {
+    format!("agent-{}.md", file_safe_id(agent_id))
 }
 
 fn agent_persona_template(agent_name: &str) -> String {
     format!(
-        "# {agent_name} · 人设与长期记忆\n\n> 本文件由 Log Trace 在把 {agent_name} 分配到此池时自动创建，可自由编辑。\n\n## 身份\n你是 {agent_name}，在这个项目中……\n\n## 说话方式\n- \n\n## 长期偏好\n- \n\n## 不要做\n- \n"
+        "# {agent_name} · 专属记忆（可选）\n\n> 本文件只记录 {agent_name} 自己的长期偏好，不定义共享人设，也不会覆盖池子里的共享人设。\n> 共享人设优先级更高；不要在这里重复或改写共享身份。\n\n## 我自己的偏好\n- \n\n## 我容易犯的错\n- \n\n## 这个 Agent 的习惯\n- \n"
     )
 }
 

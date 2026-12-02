@@ -275,11 +275,11 @@ export function Personas({
         notify(
           "ok",
           file
-            ? `已分配，${file.name} 已创建/转移，并已同步到项目契约；Agent 新开会话时会读取`
-            : "已分配，并自动创建/转移人设文件、同步项目契约",
+            ? `已分配；共享人设优先，${file.name} 只作为该 Agent 的专属记忆，其他 Agent 不会读取`
+            : "已分配，并自动创建专属记忆文件（不会覆盖共享人设），已同步到项目契约",
         );
       } else {
-        notify("ok", "已移出人设池，人设文件已移到 backups，并同步更新项目契约");
+        notify("ok", "已移出人设池，专属记忆已移到 backups，并同步更新项目契约");
       }
     } catch (e) {
       notify("error", errText(e));
