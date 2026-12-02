@@ -2,28 +2,27 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   Bot,
-  ChevronRight,
+  Brain,
+  ChevronDown,
+  Copy,
   CornerDownLeft,
-  ListTodo,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Settings2,
+  Shield,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { api, errText } from "../lib/api";
-import type { AssistantTask, Config, Snapshot } from "../lib/types";
+import type {
+  AssistantMode,
+  AssistantTask,
+  Config,
+  Snapshot,
+} from "../lib/types";
 import { useAssistant } from "../lib/assistant-store";
-import { timeAgo } from "../lib/format";
-
-const TASK_STAGE_LABEL: Record<string, string> = {
-  planning: "拆解中",
-  launching: "启动中",
-  running: "执行中",
-  waiting: "等待粘贴",
-  done: "已完成",
-  failed: "失败",
-  timeout: "超时",
-};
+import { copyText, timeAgo } from "../lib/format";
 
 const QUICK_PRESETS = [
   { name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
@@ -36,58 +35,53 @@ const QUICK_PRESETS = [
   },
   { name: "智谱 GLM", base: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash" },
   { name: "OpenRouter", base: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
-  {
-    name: "硅基流动",
-    base: "https://api.siliconflow.cn/v1",
-    model: "Qwen/Qwen2.5-7B-Instruct",
-  },
   { name: "xAI Grok", base: "https://api.x.ai/v1", model: "grok-2-latest" },
-  {
-    name: "Gemini",
-    base: "https://generativelanguage.googleapis.com/v1beta/openai",
-    model: "gemini-2.0-flash",
-  },
-  {
-    name: "火山方舟",
-    base: "https://ark.cn-beijing.volces.com/api/v3",
-    model: "doubao-1-5-pro-32k-250115",
-  },
-  { name: "腾讯混元", base: "https://api.hunyuan.cloud.tencent.com/v1", model: "hunyuan-turbo" },
-  {
-    name: "百度千帆",
-    base: "https://qianfan.baidubce.com/v2",
-    model: "ernie-4.0-8k-latest",
-  },
-  { name: "MiniMax", base: "https://api.minimax.chat/v1", model: "MiniMax-Text-01" },
-  { name: "Groq", base: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
-  { name: "Mistral", base: "https://api.mistral.ai/v1", model: "mistral-large-latest" },
   { name: "Ollama", base: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
-  { name: "LM Studio", base: "http://127.0.0.1:1234/v1", model: "local-model" },
+];
+
+const TASK_STAGE_LABEL: Record<string, string> = {
+  planning: "拆解中",
+  launching: "启动中",
+  running: "执行中",
+  waiting: "等待粘贴",
+  done: "已完成",
+  failed: "失败",
+  timeout: "超时",
+};
+
+const MODES: { id: AssistantMode; label: string; desc: string }[] = [
+  { id: "read", label: "只读", desc: "只能查询项目和账本" },
+  { id: "manage", label: "管理", desc: "可改待办、人设、任务人设、技能" },
+  { id: "execute", label: "执行", desc: "可以启动 IDE / CLI Agent" },
 ];
 
 export function Assistant({
   snapshot,
   notify,
   onOpenSettings,
-  onQuickCapture,
   onRefresh,
 }: {
   snapshot: Snapshot;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
   onOpenSettings: () => void;
-  onQuickCapture: () => void;
   onRefresh: () => Promise<void>;
 }) {
   const {
     status,
     ready,
+    conversations,
+    activeId,
     messages,
     input,
     sending,
-    managerMode,
-    setManagerMode,
+    mode,
+    setMode,
+    setActive,
+    newConversation,
+    deleteConversation,
     setInput,
-    send: storeSend,
+    send,
+    regenerate,
     refreshStatus,
     clear,
   } = useAssistant();
@@ -95,8 +89,8 @@ export function Assistant({
   const [apiKey, setApiKey] = useState("");
   const [setupBusy, setSetupBusy] = useState(false);
   const [testNote, setTestNote] = useState("");
-  const [acting, setActing] = useState(false);
   const [tasks, setTasks] = useState<AssistantTask[]>([]);
+  const [dispatching, setDispatching] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -108,8 +102,11 @@ export function Assistant({
   }, [refreshStatus]);
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages, sending]);
+    scrollRef.current?.scrollTo({
+      top: scrollRef.current.scrollHeight,
+      behavior: "smooth",
+    });
+  }, [messages, sending, activeId]);
 
   useEffect(() => {
     let alive = true;
@@ -118,7 +115,7 @@ export function Assistant({
         const list = await api.listAssistantTasks();
         if (alive) setTasks(list);
       } catch {
-        // Task panel is best-effort.
+        // Right panel is best-effort.
       }
     };
     loadTasks();
@@ -131,6 +128,7 @@ export function Assistant({
     };
   }, []);
 
+  const active = conversations.find((c) => c.id === activeId) ?? conversations[0];
   const summary = useMemo(
     () => ({
       projects: snapshot.projects.length,
@@ -142,7 +140,6 @@ export function Assistant({
     }),
     [snapshot],
   );
-
   const activeTasks = useMemo(
     () =>
       tasks.filter((t) =>
