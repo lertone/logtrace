@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   FilePlus2,
   FileText,
+  Fish,
   FolderPlus,
   Paperclip,
   Pencil,
@@ -10,8 +11,10 @@ import {
   Save,
   Trash2,
   UserRound,
+  Users,
   X,
 } from "lucide-react";
+import { SkillsLibrary } from "./Skills";
 import { api, errText } from "../lib/api";
 import type { DetectedAgent, PersonaFile, PersonaPoolView, Snapshot } from "../lib/types";
 import { fmtDateTime, shortPath } from "../lib/format";
@@ -158,6 +161,7 @@ export function Personas({
   const [ghost, setGhost] = useState<{ id: string; x: number; y: number } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [view, setView] = useState<"personas" | "skills">("personas");
   const dialog = useDialog();
 
   const installed = useMemo(
@@ -470,8 +474,35 @@ export function Personas({
   );
   const ghostAgent = ghost ? snapshot.agents.find((a) => a.id === ghost.id) : null;
 
+  const tabs = (
+    <div className="seg page-tabs">
+      <button
+        className={view === "personas" ? "active" : ""}
+        onClick={() => setView("personas")}
+      >
+        <Users size={12} /> 人设池
+      </button>
+      <button
+        className={view === "skills" ? "active" : ""}
+        onClick={() => setView("skills")}
+      >
+        <Fish size={12} /> 技能库
+      </button>
+    </div>
+  );
+
+  if (view === "skills") {
+    return (
+      <div>
+        {tabs}
+        <SkillsLibrary snapshot={snapshot} notify={notify} onRefresh={onRefresh} />
+      </div>
+    );
+  }
+
   return (
     <div>
+      {tabs}
       <div className="toolbar">
         <div className="toolbar-left">
           <span className="chip accent">{pools.length} 个人设池</span>
