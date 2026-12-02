@@ -235,86 +235,42 @@ export function Assistant({
             <div
               key={conversation.id}
               className={`assistant-conv${conversation.id === active?.id ? " active" : ""}`}
+              onClick={() => setActive(conversation.id)}
+            >
+              <div>
+                <strong>{conversation.title || "新对话"}</strong>
+                <span>
+                  {conversation.messages.length} 条 · {timeAgo(new Date(conversation.updatedAt).toISOString())}
+                </span>
               </div>
-            </div>
-            <div className="field" style={{ marginTop: 8, marginBottom: 0 }}>
-              <label>API Key（仅内存）</label>
-              <input
-                className="input"
-                type="password"
-                placeholder="sk-..."
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") saveSetup();
+              <button
+                className="icon-btn"
+                title="删除对话"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  deleteConversation(conversation.id);
                 }}
-              />
-            </div>
-            <div className="row" style={{ marginTop: 10, flexWrap: "wrap" }}>
-              <button className="btn primary sm" onClick={saveSetup} disabled={setupBusy}>
-                {setupBusy ? "测试中…" : "保存并测试"}
+              >
+                <Trash2 size={11} />
               </button>
-              <button className="btn ghost sm" onClick={onOpenSettings}>
-                打开完整设置
-              </button>
-              {testNote && <span className="hint">{testNote}</span>}
             </div>
-          </div>
+          ))}
         </div>
-      )}
+        <div className="assistant-conv-foot">
+          <span className={`dot ${ready ? "ok" : ""}`} />
+          <span>{ready ? status?.model || "已就绪" : "待配置模型"}</span>
+          <button className="icon-btn" onClick={clear} title="清空当前对话">
+            <RotateCcw size={11} />
+          </button>
+        </div>
+      </aside>
 
-      <div className="assistant-body">
-        <aside className="assistant-side">
-          <div className="panel assistant-side-card">
-            <h4>
-              <Bot size={12} /> AI 任务
-              <span className="count">{activeTasks.length} 运行中</span>
-            </h4>
-            {activeTasks.length === 0 && recentTasks.length === 0 && (
-              <div className="assistant-side-empty">
-                还没有派发任务。点「派发下一条待办」，或直接让助理执行某条待办。
-              </div>
-            )}
-            {[...activeTasks, ...recentTasks].map((task) => (
-              <div className="assistant-task-item" key={task.id}>
-                <div className="assistant-task-top">
-                  <span className={`assistant-task-stage ${task.stage}`}>
-                    {TASK_STAGE_LABEL[task.stage] ?? task.stage}
-                  </span>
-                  <span>{task.project}</span>
-                  <span style={{ marginLeft: "auto" }}>{timeAgo(task.updatedAt)}</span>
-                </div>
-                <div className="assistant-task-content">{task.content}</div>
-                <div className="assistant-task-meta">
-                  {task.agent ? `执行 Agent：${task.agent}` : "执行 Agent：待选择"}
-                  <br />
-                  {task.message}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="panel assistant-side-card">
-            <h4>
-              <Sparkles size={12} /> 最近动作
-              <span className="count">{recentActions.length}</span>
-            </h4>
-            {recentActions.length === 0 ? (
-              <div className="assistant-side-empty">
-                助理执行的管理动作会同步显示在这里，包括成功与失败原因。
-              </div>
-            ) : (
-              recentActions.map((action, index) => (
-                <div className="assistant-action-row" key={`${action.tool}-${index}`}>
-                  <span className={`dot${action.ok ? "" : " fail"}`} />
-                  <span>
-                    <strong>{action.tool}</strong>
-                    <br />
-                    {action.summary}
-                  </span>
-                </div>
-              ))
-            )}
+      <section className="panel assistant-chat">
+        <div className="assistant-chat-head">
+          <div>
+            <h3>{active?.title || "新对话"}</h3>
+            <span>
+              {modeInfo.label} · {status?.model || "未配置模型"} · {summary.projects} 个项目
           </div>
 
           <div className="panel assistant-side-card">
