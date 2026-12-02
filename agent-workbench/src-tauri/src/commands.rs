@@ -833,6 +833,104 @@ pub async fn assistant_chat(
     crate::assistant::chat(&messages, &config, &context).await
 }
 
+fn manager_context() -> String {
+    let mut out = String::new();
+    let projects_list = projects::load_projects();
+    out.push_str("项目（id | 名称 | 路径 | 契约 Agent）：\n");
+    for p in projects_list.iter().take(30) {
+        out.push_str(&format!(
+            "- {} | {} | {} | {}\n",
+            p.id,
+            p.name,
+            p.path,
+            p.agents.join(",")
+        ));
+    }
+    let all = ledger::load_entries();
+    let todo_list = todos::build(&all);
+    out.push_str("\n待办（id | 项目 | 状态 | 监督 | 内容）：\n");
+    for t in todo_list.iter().take(40) {
+        out.push_str(&format!(
+            "- {} | {} | {} | {} | {}\n",
+            t.id,
+            t.project,
+            t.status,
+            t.supervised,
+            t.content.replace('\n', " ")
+        ));
+    }
+    out.push_str("\n已安装 Agent：\n");
+    for a in detection::detect_all_cached().iter().filter(|a| a.installed).take(40) {
+        out.push_str(&format!(
+            "- {} | {} | {}\n",
+            a.id,
+            a.name,
+            injector::instructions_for(&a.id).join(",")
+        ));
+    }
+    out.push_str("\n人设池：\n");
+    for p in personas::list_pools() {
+        let files: Vec<String> = p.files.iter().map(|f| f.name.clone()).collect();
+        out.push_str(&format!(
+            "- {} | {} | agents={} | files={}\n",
+            p.id,
+            p.name,
+            p.agents.join(","),
+            files.join(",")
+        ));
+    }
+    out.push_str("\n最近 Agent 会话（Agent | 项目 | cwd）：\n");
+    for s in sessions::scan().iter().take(15) {
+        out.push_str(&format!("- {} | {} | {}\n", s.agent, s.project, s.cwd));
+    }
+    out
+}
+
+fn manager_parse(text: &str) -> (String, Vec<serde_json::Value>) {
+    let cleaned = text
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    if let (Some(start), Some(end)) = (cleaned.find('{'), cleaned.rfind('}')) {
+        if start < end {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned[start..=end]) {
+                let reply = value
+                    .get("reply")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let actions = value
+                    .get("actions")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                return (reply, actions);
+            }
+        }
+    }
+    (text.trim().to_string(), Vec::new())
+}
+
+fn manager_arg(args: &serde_json::Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn manager_project(args: &serde_json::Value) -> Result<Project, String> {
+    let key = manager_arg(args, "project_id")
+        .or_else(|| manager_arg(args, "project"))
+        .ok_or("缺少 project/project_id；请先调用 list_projects")?;
+    let list = projects::load_projects();
+    list.iter()
+        .find(|p| p.id == key || p.name == key)
+        .cloned()
+        .ok_or_else(|| format!("找不到项目「{key}」；请先调用 list_projects 获取准确 id"))
+}
+
 #[tauri::command]
 pub async fn suggest_commit_message(project_id: String) -> Result<String, String> {
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
