@@ -401,27 +401,26 @@ pub fn inject(
 pub fn refresh_existing(project: &Project) -> usize {
     let mut updated = 0;
     for id in &project.agents {
-        let Some(t) = target(id) else {
-            continue;
-        };
-        let file = target_path(&project.path, &t);
-        let Ok(existing) = fs::read_to_string(&file) else {
-            continue;
-        };
-        let Some(idx) = existing.find(MARKER_PREFIX) else {
-            continue;
-        };
-        let prefix = existing[..idx].trim_end();
-        let block = contract_block(&project.name, &t);
-        let next = if prefix.is_empty() {
-            block
-        } else {
-            format!("{prefix}\n\n{block}")
-        };
-        if next != existing {
-            let _ = backup(project, &file);
-            if fs::write(&file, next).is_ok() {
-                updated += 1;
+        for t in &targets(id) {
+            let file = target_path(&project.path, t);
+            let Ok(existing) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let Some(idx) = existing.find(MARKER_PREFIX) else {
+                continue;
+            };
+            let prefix = existing[..idx].trim_end();
+            let block = contract_block(&project.name, t);
+            let next = if prefix.is_empty() {
+                block
+            } else {
+                format!("{prefix}\n\n{block}")
+            };
+            if next != existing {
+                let _ = backup(project, &file);
+                if fs::write(&file, next).is_ok() {
+                    updated += 1;
+                }
             }
         }
     }
@@ -431,32 +430,40 @@ pub fn refresh_existing(project: &Project) -> usize {
 /// Remove the injected contract section (from marker to EOF) for one target file.
 /// Returns the instruction path that was cleaned so the caller can detach all agents sharing it.
 pub fn remove_contract(project: &Project, agent_id: &str) -> Result<(InjectionRecord, String), String> {
-    let t = target(agent_id).ok_or("未知 Agent")?;
-    let file = target_path(&project.path, &t);
-    if !file.exists() {
-        return Err("目标指令文件不存在".into());
+    let list = targets(agent_id);
+    if list.is_empty() {
+        return Err("未知 Agent".into());
     }
-    let existing = fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let Some(idx) = existing.find(MARKER_PREFIX) else {
-        return Err("文件中没有 Log Trace 契约标记，已放弃自动删除".into());
-    };
-    let _ = backup(project, &file);
-    let before = existing[..idx].trim_end().to_string();
-    if before.is_empty() {
-        fs::remove_file(&file).map_err(|e| format!("删除文件失败：{e}"))?;
-    } else {
-        fs::write(&file, format!("{before}\n")).map_err(|e| format!("写入失败：{e}"))?;
+    let mut last: Option<InjectionRecord> = None;
+    for t in &list {
+        let file = target_path(&project.path, t);
+        if !file.exists() {
+            continue;
+        }
+        let existing = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        let Some(idx) = existing.find(MARKER_PREFIX) else {
+            continue;
+        };
+        let _ = backup(project, &file);
+        let before = existing[..idx].trim_end().to_string();
+        if before.is_empty() {
+            fs::remove_file(&file).map_err(|e| format!("删除文件失败：{e}"))?;
+        } else {
+            fs::write(&file, format!("{before}\n")).map_err(|e| format!("写入失败：{e}"))?;
+        }
+        let rec = InjectionRecord {
+            agent_id: t.id.clone(),
+            agent_name: t.name.clone(),
+            file: file.to_string_lossy().into_owned(),
+            action: "removed".into(),
+            detail: "已移除记账契约段落（保留原有内容）".into(),
+            timestamp: paths::now_iso(),
+        };
+        append_record(&rec);
+        last = Some(rec);
     }
-    let rec = InjectionRecord {
-        agent_id: t.id.clone(),
-        agent_name: t.name.clone(),
-        file: file.to_string_lossy().into_owned(),
-        action: "removed".into(),
-        detail: "已移除记账契约段落（保留原有内容）".into(),
-        timestamp: paths::now_iso(),
-    };
-    append_record(&rec);
-    Ok((rec, t.instruction))
+    last.map(|rec| (rec, list[0].instruction.clone()))
+        .ok_or_else(|| "目标指令文件不存在或没有契约标记，已放弃自动删除".into())
 }
 
 pub fn cleanup_backups(keep: usize) -> crate::models::CleanupResult {
