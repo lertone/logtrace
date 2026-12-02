@@ -11,6 +11,7 @@ import {
   Settings2,
   ShieldCheck,
   Trash2,
+  Unlock,
 } from "lucide-react";
 import type {
   AclStatus,
@@ -23,6 +24,7 @@ import type {
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { shortPath } from "../lib/format";
+import { useAssistant } from "../lib/assistant-store";
 
 function fmtSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -97,6 +99,7 @@ export function Settings({
   const [apiKey, setApiKey] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
   const dialog = useDialog();
+  const { refreshStatus: refreshAssistantStatus } = useAssistant();
 
   const loadInfo = async () => {
     try {
@@ -135,6 +138,7 @@ export function Settings({
       await refresh();
       await loadInfo();
       api.assistantStatus().then(setAssistant).catch(() => {});
+      await refreshAssistantStatus();
     } catch (e) {
       notify("error", errText(e));
     } finally {
@@ -240,6 +244,7 @@ export function Settings({
       if (clear) {
         const status = await api.assistantSetKey(null);
         setAssistant(status);
+        await refreshAssistantStatus();
         notify("ok", "已清除内存中的 API Key");
         return;
       }
@@ -252,6 +257,7 @@ export function Settings({
         setApiKey("");
       }
       setAssistant(status);
+      await refreshAssistantStatus();
       notify(
         "ok",
         status.keyPresent
@@ -326,6 +332,26 @@ export function Settings({
     setAclBusy(true);
     try {
       notify("ok", await api.hardenDataAcl());
+      setAcl(await api.aclStatus());
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setAclBusy(false);
+    }
+  };
+
+  const relaxAcl = async () => {
+    const ok = await dialog.confirm({
+      title: "解除数据目录 ACL 加固",
+      message:
+        "解除后 ~/.agent-ledger 会恢复从父目录继承权限，并移除显式授权。不会删除任何数据，但同一台电脑上的其他 Windows 账号可能重新看到账本。",
+      confirmText: "解除加固",
+      danger: true,
+    });
+    if (!ok) return;
+    setAclBusy(true);
+    try {
+      notify("ok", await api.relaxDataAcl());
       setAcl(await api.aclStatus());
     } catch (e) {
       notify("error", errText(e));
@@ -535,15 +561,21 @@ export function Settings({
               单独设置 Windows 文件夹权限：断开从父目录继承的权限，只保留当前用户的完全控制。
               它防的是「同一台电脑上的其他 Windows 账号」偷看或改写账本、待办与 Git 守卫；
               不加密文件，也不会影响项目目录、Git 或 Agent。单人自用电脑可以不加固；共用电脑、
-              多人共用账号或放在公共机器上时建议开启。底层使用系统的 icacls，失败时会原样保留权限。
+              多人共用账号或放在公共机器上时建议开启。底层使用系统的 icacls，失败时会原样保留权限；
+              需要还原时点「解除加固」，会恢复继承并移除显式授权。
             </p>
             <p className="mono small muted" style={{ lineHeight: 1.6, wordBreak: "break-all" }}>
               {acl?.detail}
             </p>
           </div>
-          <button className="btn" onClick={hardenAcl} disabled={aclBusy}>
-            <Lock size={12} /> {aclBusy ? "加固中…" : "加固数据目录 ACL"}
-          </button>
+          <div className="row" style={{ gap: 8 }}>
+            <button className="btn" onClick={hardenAcl} disabled={aclBusy}>
+              <Lock size={12} /> {aclBusy ? "处理中…" : "加固数据目录 ACL"}
+            </button>
+            <button className="btn ghost" onClick={relaxAcl} disabled={aclBusy}>
+              <Unlock size={12} /> 解除加固
+            </button>
+          </div>
         </div>
       </div>
 

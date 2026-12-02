@@ -667,6 +667,10 @@ pub fn cleanup_dev_artifacts() -> DevCleanupResult {
     }
     let targets = [
         ("src-tauri/target/debug", "Debug 编译缓存"),
+        (
+            "src-tauri/target/release/build",
+            "Release 旧构建脚本缓存（保留 exe）",
+        ),
         ("node_modules/.vite", "Vite 依赖缓存"),
         ("dist", "前端构建产物（可重新生成）"),
     ];
@@ -711,8 +715,35 @@ pub fn cleanup_dev_artifacts() -> DevCleanupResult {
             }
         }
     }
+    // 旧备份也纳入同一枚火箭：保留最近 N 份（设置里的备份保留数），
+    // 其余删除。账本/注入备份与编译缓存一起释放，避免两处各点一次。
+    let keep = ledger::load_config().backup_keep.clamp(1, 50) as usize;
+    let backup_dir = paths::backups_dir();
+    if backup_dir.exists() {
+        let before = dir_size(&backup_dir);
+        let cleaned = injector::cleanup_backups(keep);
+        if cleaned.removed > 0 {
+            result.removed += 1;
+            result.freed += cleaned.freed;
+            result.items.push(DevCleanupItem {
+                label: format!("旧备份（保留最近 {keep} 份）"),
+                path: backup_dir.to_string_lossy().into_owned(),
+                size: cleaned.freed,
+                removed: true,
+                note: format!("删除 {} 个旧备份文件", cleaned.removed),
+            });
+        } else {
+            result.items.push(DevCleanupItem {
+                label: format!("旧备份（保留最近 {keep} 份）"),
+                path: backup_dir.to_string_lossy().into_owned(),
+                size: before,
+                removed: false,
+                note: "没有超过保留数量的旧备份".into(),
+            });
+        }
+    }
     if result.removed == 0 {
-        result.notes.push("没有可清理的缓存（或文件正被占用）".into());
+        result.notes.push("没有可清理的缓存或旧备份（或文件正被占用）".into());
     }
     result
 }
@@ -731,6 +762,11 @@ pub fn acl_status() -> crate::models::AclStatus {
 #[tauri::command]
 pub fn harden_data_acl() -> Result<String, String> {
     security::harden_data_acl()
+}
+
+#[tauri::command]
+pub fn relax_data_acl() -> Result<String, String> {
+    security::relax_data_acl()
 }
 
 #[tauri::command]

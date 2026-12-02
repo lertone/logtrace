@@ -704,3 +704,25 @@ pub fn harden_data_acl() -> Result<String, String> {
         Err("非 Windows 平台，未实现 ACL 加固".into())
     }
 }
+
+/// Undo the optional ACL hardening: restore inheritance from the parent folder
+/// and drop the explicit ACE added by `harden_data_acl`.
+pub fn relax_data_acl() -> Result<String, String> {
+    let dir = paths::ledger_home();
+    if !dir.exists() {
+        return Ok("数据目录尚未创建，无需解除".into());
+    }
+    #[cfg(windows)]
+    {
+        let path = dir.to_string_lossy().into_owned();
+        run_icacls(&[&path, "/inheritance:e"])?;
+        let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+        let grant = format!("{user}:(OI)(CI)F");
+        let _ = run_icacls(&[&path, "/remove:g", &grant]);
+        Ok("已恢复目录继承并移除显式授权，数据目录回到默认 ACL".into())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("非 Windows 平台，未实现 ACL 解除".into())
+    }
+}
