@@ -100,6 +100,7 @@ export const api = {
   deletePersonaPool: (poolId: string) => invoke<void>("delete_persona_pool", { poolId }),
   assignPersonaPool: (agentId: string, poolId: string | null) =>
     invoke<PersonaPoolView[]>("assign_persona_pool", { agentId, poolId }),
+  syncPersonaProjects: () => invoke<number>("sync_persona_projects"),
   readPoolPersona: (poolId: string, name: string) =>
     invoke<string>("read_pool_persona", { poolId, name }),
   savePoolPersona: (poolId: string, name: string, content: string, base?: string) =>

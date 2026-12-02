@@ -225,6 +225,19 @@ fn split_persona_files(files: Vec<PersonaFile>, agent_id: Option<&str>) -> (Vec<
     (shared, own)
 }
 
+/// All agent ids that are currently assigned to any persona pool.
+pub fn assigned_agents() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for pool in load_pools_config().pools {
+        for agent in pool.agents {
+            if !out.contains(&agent) {
+                out.push(agent);
+            }
+        }
+    }
+    out
+}
+
 /// Universal contract: only shared files. Each agent finds its own memory file.
 pub fn links() -> Vec<PersonaLink> {
     load_pools_config()

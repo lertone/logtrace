@@ -15,7 +15,7 @@ mod sessions;
 mod todos;
 mod watcher;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -47,7 +47,8 @@ pub fn run() {
                 let _ = widget.set_always_on_top(true);
                 let _ = widget.show();
             }
-            std::thread::spawn(|| {
+            let startup_handle = app.handle().clone();
+            std::thread::spawn(move || {
                 // Existing Git projects: make sure the two deterministic checks
                 // are installed before any Agent commits. Hooks back up and
                 // chain existing hooks, so this is non-destructive.
@@ -59,6 +60,11 @@ pub fn run() {
                         injector::refresh_existing(&project);
                     }
                 }
+                // Persona-assigned Agents may work in projects the user hasn't
+                // registered yet (Qoder/OpenCode create new folders often).
+                // Sync recent session cwds so the persona contract really exists.
+                commands::sync_persona_projects();
+                let _ = startup_handle.emit("ledger-changed", ());
             });
             std::thread::spawn(|| loop {
                 std::thread::sleep(std::time::Duration::from_secs(30));
@@ -114,6 +120,7 @@ pub fn run() {
             commands::rename_persona_pool,
             commands::delete_persona_pool,
             commands::assign_persona_pool,
+            commands::sync_persona_projects,
             commands::read_pool_persona,
             commands::save_pool_persona,
             commands::delete_pool_persona,

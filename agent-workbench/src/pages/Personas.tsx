@@ -139,9 +139,11 @@ function FloatAgent({
 export function Personas({
   snapshot,
   notify,
+  onRefresh,
 }: {
   snapshot: Snapshot;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
+  onRefresh: () => Promise<void>;
 }) {
   const [pools, setPools] = useState<PersonaPoolView[]>([]);
   const [poolId, setPoolId] = useState("");
@@ -155,6 +157,7 @@ export function Personas({
   const [draggingAgent, setDraggingAgent] = useState<string | null>(null);
   const [ghost, setGhost] = useState<{ id: string; x: number; y: number } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
   const dialog = useDialog();
 
   const installed = useMemo(
@@ -321,6 +324,25 @@ export function Personas({
     window.addEventListener("pointerup", onUp);
   };
 
+  const syncProjects = async () => {
+    setSyncing(true);
+    try {
+      const added = await api.syncPersonaProjects();
+      notify(
+        added > 0 ? "ok" : "info",
+        added > 0
+          ? `已把共享人设同步到 ${added} 个 Agent 最近项目，并写入契约全文`
+          : "没有新的 Agent 项目需要同步",
+      );
+      await loadPools();
+      await onRefresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const newPool = async () => {
     const value = await dialog.prompt({
       title: "新建人设池",
@@ -459,6 +481,9 @@ export function Personas({
         <div className="toolbar-right">
           <button className="btn sm" onClick={() => loadPools()}>
             <RefreshCw size={12} /> 刷新
+          </button>
+          <button className="btn sm" onClick={syncProjects} disabled={syncing}>
+            <RefreshCw size={12} /> {syncing ? "同步中…" : "同步到最近项目"}
           </button>
           <button className="btn primary" onClick={newPool}>
             <FolderPlus size={14} /> 新建人设池

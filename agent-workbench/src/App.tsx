@@ -272,7 +272,9 @@ export default function App() {
           {page === "agents" && (
             <Agents snapshot={snapshot} refresh={refresh} notify={notify} />
           )}
-          {page === "personas" && <Personas snapshot={snapshot} notify={notify} />}
+          {page === "personas" && (
+            <Personas snapshot={snapshot} notify={notify} onRefresh={refresh} />
+          )}
           {page === "assistant" && (
             <Assistant
               snapshot={snapshot}

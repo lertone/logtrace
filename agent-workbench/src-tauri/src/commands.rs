@@ -976,14 +976,80 @@ pub fn delete_persona_pool(pool_id: String) -> Result<(), String> {
     Ok(())
 }
 
+fn sync_agent_persona_projects(agent_id: &str, limit: usize) -> Vec<String> {
+    let sessions = sessions::scan();
+    let mut seen: Vec<String> = Vec::new();
+    let mut added: Vec<String> = Vec::new();
+    for session in sessions.iter().filter(|s| s.agent_id == agent_id) {
+        if added.len() >= limit {
+            break;
+        }
+        let cwd = session.cwd.trim();
+        if cwd.is_empty() || !Path::new(cwd).is_dir() {
+            continue;
+        }
+        let key = cwd.replace('/', "\\").to_lowercase();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key.clone());
+        let project = {
+            let list = projects::load_projects();
+            match list
+                .into_iter()
+                .find(|p| p.path.replace('/', "\\").to_lowercase() == key)
+            {
+                Some(p) => p,
+                None => match projects::add_project(cwd) {
+                    Ok(p) => p,
+                    Err(_) => continue,
+                },
+            }
+        };
+        if projects::is_container_blocked(&project) {
+            continue;
+        }
+        if injector::inject(&project, &[agent_id.to_string()], true).is_err() {
+            continue;
+        }
+        let mut all = projects::load_projects();
+        if let Some(p) = all.iter_mut().find(|p| p.id == project.id) {
+            if !p.agents.iter().any(|id| id == agent_id) {
+                p.agents.push(agent_id.to_string());
+            }
+        }
+        let _ = projects::save_projects(&all);
+        added.push(project.name);
+    }
+    added
+}
+
 #[tauri::command]
 pub fn assign_persona_pool(
     agent_id: String,
     pool_id: Option<String>,
 ) -> Vec<crate::models::PersonaPoolView> {
     let views = personas::assign_agent(&agent_id, pool_id.as_deref());
+    if pool_id.is_some() {
+        // Make the pool actually reach an agent that hasn't been registered in
+        // Log Trace yet: register its recent session working directories and
+        // inject the contract (including the persona text) right away.
+        sync_agent_persona_projects(&agent_id, 5);
+    }
     refresh_all_contracts();
     views
+}
+
+/// Re-sync every assigned agent to its recent projects, for projects created
+/// after the drag-to-pool action.
+#[tauri::command]
+pub fn sync_persona_projects() -> usize {
+    let mut added = 0usize;
+    for agent_id in personas::assigned_agents() {
+        added += sync_agent_persona_projects(&agent_id, 5).len();
+    }
+    refresh_all_contracts();
+    added
 }
 
 #[tauri::command]
