@@ -271,48 +271,51 @@ export function Assistant({
             <h3>{active?.title || "新对话"}</h3>
             <span>
               {modeInfo.label} · {status?.model || "未配置模型"} · {summary.projects} 个项目
+            </span>
           </div>
-
-          <div className="panel assistant-side-card">
-            <h4>
-              <ChevronRight size={12} /> 最近记录
-              <span className="count">{summary.today} 今日</span>
-            </h4>
-            {recentEntries.length === 0 ? (
-              <div className="assistant-side-empty">账本里还没有记录。</div>
-            ) : (
-              recentEntries.map((entry) => (
-                <div className="assistant-action-row" key={entry.id}>
-                  <span className="dot" />
-                  <span>
-                    <strong>{entry.project}</strong> · {timeAgo(entry.timestamp)}
-                    <br />
-                    {entry.summary || entry.message || entry.kind}
-                  </span>
-                </div>
-              ))
-            )}
+          <div className="row">
+            <div className="seg mode-seg" title={modeInfo.desc}>
+              {MODES.map((item) => (
+                <button
+                  key={item.id}
+                  className={mode === item.id ? "active" : ""}
+                  onClick={() => setMode(item.id)}
+                  title={item.desc}
+                >
+                  {item.id === "read" ? (
+                    <Shield size={11} />
+                  ) : item.id === "manage" ? (
+                    <Bot size={11} />
+                  ) : (
+                    <Sparkles size={11} />
+                  )}
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <button className="icon-btn" onClick={refreshStatus} title="刷新状态">
+              <RefreshCw size={12} />
+            </button>
+            <button className="icon-btn" onClick={onOpenSettings} title="设置">
+              <Settings2 size={12} />
+            </button>
           </div>
-        </aside>
+        </div>
 
-        <div className="panel assistant-chat">
-          <div className="assistant-messages" ref={scrollRef}>
+        <div className="assistant-messages" ref={scrollRef}>
           {messages.length === 0 && (
             <div className="assistant-welcome">
               <Sparkles size={26} />
-              <h3>你可以直接问工作台里的事</h3>
+              <h3>直接说你要做什么</h3>
               <p>
-                例如：「我这周哪个项目推进最快？」「帮我把待办拆成今天能做完的三步」
-                「总结一下最近 20 条账本，给出下一步建议」。
+                可以查项目、建待办、分配人设和技能；切到「执行」还能启动项目 Agent。
               </p>
               <div className="assistant-hints">
-                <button
-                  onClick={() => setInput("总结最近的账本记录，并给我下一步建议")}
-                >
-                  总结账本并给建议
-                </button>
                 <button onClick={() => setInput("列出当前进行中的任务和未完成待办")}>
                   当前任务盘点
+                </button>
+                <button onClick={() => setInput("总结最近的账本记录，并给我下一步建议")}>
+                  总结账本并给建议
                 </button>
                 <button onClick={() => setInput("帮我把最紧急的待办拆成具体执行步骤")}>
                   拆解最紧急待办
