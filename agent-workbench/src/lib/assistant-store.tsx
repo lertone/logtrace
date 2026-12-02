@@ -254,34 +254,72 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   }, [active, patch, ready, request, sending]);
 
   const newChat = useCallback(() => {
+    const conv = newConversation();
+    setConversations((list) => [...list, conv]);
+    setActiveId(conv.id);
+    setInput("");
+  }, []);
+
+  const deleteConversation = useCallback(
+    (id: string) => {
+      setConversations((list) => {
+        const next = list.filter((c) => c.id !== id);
+        return next.length > 0 ? next : [newConversation()];
+      });
+    },
+    [],
   );
 
-  const clear = useCallback(() => setMessages([]), []);
+  const clear = useCallback(() => {
+    if (!active) return;
+    patch(active.id, (c) => ({
+      ...c,
+      messages: [],
+      title: "新对话",
+      updatedAt: Date.now(),
+    }));
+  }, [active, patch]);
+
+  const setMode = useCallback((value: AssistantMode) => {
+    setModeState(value);
+  }, []);
 
   const value = useMemo(
     () => ({
       status,
       ready,
+      conversations,
+      activeId: active?.id ?? "",
       messages,
       input,
       sending,
-      managerMode,
-      setManagerMode,
+      mode,
+      setMode,
+      setActive: setActiveId,
+      newConversation: newChat,
+      deleteConversation,
       setInput,
       send,
+      regenerate,
       refreshStatus,
       clear,
     }),
     [
       status,
       ready,
+      conversations,
+      active?.id,
       messages,
       input,
       sending,
-      managerMode,
+      mode,
+      setMode,
+      newChat,
+      deleteConversation,
+      send,
+      regenerate,
       refreshStatus,
       clear,
-      send,
     ],
   );
 
