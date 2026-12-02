@@ -10,13 +10,10 @@ import {
 } from "recharts";
 import {
   Copy,
-  GitCommitHorizontal,
   Github,
   History,
   LineChart as LineIcon,
   RefreshCw,
-  Download,
-  Trash2,
 } from "lucide-react";
 import type { GitCommit, GithubRepoData, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
@@ -42,56 +39,43 @@ function ChartTip({ active, payload }: any) {
   );
 }
 
+function CommitTip({ active, payload }: any) {
+  if (!active || !payload || payload.length === 0) return null;
+  const commit = payload[0].payload.commit as GitCommit;
+  if (!commit) return null;
+  return (
+    <div className="tooltip-card">
+      <strong>{commit.subject}</strong>
+      <span>
+        {commit.short} · {commit.author}
+      </span>
+      <br />
+      <span>{commit.date}</span>
+    </div>
+  );
+}
+
 export function Progress({
   snapshot,
   selectedProjectId,
   onSelectProject,
   onOpenPath,
-  refresh,
   notify,
-  onDeleteEntry,
 }: {
   snapshot: Snapshot;
   selectedProjectId: string;
   onSelectProject: (id: string) => void;
   onOpenPath: (path: string) => void;
-  refresh: () => Promise<void>;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
-  onDeleteEntry: (id: string) => void;
 }) {
   const [metric, setMetric] = useState<"records" | "versions">("records");
   const [commits, setCommits] = useState<GitCommit[]>([]);
   const [loadingCommits, setLoadingCommits] = useState(false);
-  const [importing, setImporting] = useState(false);
   const [ghData, setGhData] = useState<GithubRepoData | null>(null);
   const [ghLoading, setGhLoading] = useState(false);
 
   const project =
     snapshot.projects.find((p) => p.id === selectedProjectId) ?? snapshot.projects[0];
-
-  useEffect(() => {
-    setCommits([]);
-    setGhData(null);
-  }, [project?.id]);
-
-  const importHistory = async () => {
-    if (!project) return;
-    setImporting(true);
-    try {
-      const count = await api.importGitHistory(project.id, 200);
-      notify(
-        count > 0 ? "ok" : "info",
-        count > 0
-          ? `已导入 ${count} 条 Git 历史到账本与折线`
-          : "Git 历史已全部在账本中，没有新增",
-      );
-      await refresh();
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setImporting(false);
-    }
-  };
 
   const loadGithub = async () => {
     if (!project) return;
@@ -123,23 +107,29 @@ export function Progress({
   );
 
   const data = useMemo(() => {
-    const source = metric === "versions" ? versionEntries : projectEntries;
-    return source.map((e, i) => ({
+    if (metric === "versions") {
+      return [...commits]
+        .reverse()
+        .map((commit, i) => ({
+          ts: commit.date,
+          label: commit.short,
+          count: i + 1,
+          commit,
+        }));
+    }
+    return projectEntries.map((e, i) => ({
       ts: e.timestamp,
-      label:
-        metric === "versions"
-          ? e.versionTag
-          : `${fmtDate(e.timestamp)} ${fmtTime(e.timestamp)}`,
+      label: `${fmtDate(e.timestamp)} ${fmtTime(e.timestamp)}`,
       count: i + 1,
       entry: e,
     }));
-  }, [metric, projectEntries, versionEntries]);
+  }, [metric, projectEntries, commits]);
 
   const loadCommits = async () => {
     if (!project) return;
     setLoadingCommits(true);
     try {
-      const list = await api.commits(project.id, 20);
+      const list = await api.commits(project.id, 200);
       setCommits(list);
       if (list.length === 0) notify("info", "该仓库还没有 Git 提交记录");
     } catch (e) {
@@ -148,6 +138,17 @@ export function Progress({
       setLoadingCommits(false);
     }
   };
+
+  useEffect(() => {
+    setCommits([]);
+    setGhData(null);
+    if (project?.isGit) {
+      api
+        .commits(project.id, 200)
+        .then(setCommits)
+        .catch(() => {});
+    }
+  }, [project?.id]);
 
   const copyRestore = async (hash: string) => {
     if (!project) return;
@@ -196,8 +197,8 @@ export function Progress({
             <h3>{project.name} · 累积进度</h3>
             <p>
               {metric === "records"
-                ? "纵轴为累计有效记录数（不含注入事件），由 Agent 真实工作驱动"
-                : "纵轴为版本节点序号，仅保留带 Git commit 的节点"}
+                ? "按任务汇总的累计记录（不含逐文件变更与注入事件）"
+                : "版本节点完全来自 Git 提交，一个 commit 一个节点"}
             </p>
           </div>
           <div className="chart-tools">
@@ -221,8 +222,8 @@ export function Progress({
         {data.length === 0 ? (
           <div className="chart-empty">
             {metric === "versions"
-              ? "还没有带版本号的节点。让 Agent 在写账本时附带 git short hash。"
-              : "还没有账本记录。注入契约后，让 Agent 完成一次真实改动。"}
+              ? "没有 Git 提交节点。版本节点只来自 Git，请先让 Agent 完成一次 commit。"
+              : "还没有账本记录。注入契约后，让 Agent 完成一次真实任务并写一条汇总。"}
           </div>
         ) : (
           <ResponsiveContainer width="100%" height={318}>
@@ -248,7 +249,10 @@ export function Progress({
                 tickLine={false}
                 width={44}
               />
-              <Tooltip content={<ChartTip />} cursor={{ stroke: "#3a455a", strokeWidth: 1 }} />
+              <Tooltip
+                content={metric === "versions" ? <CommitTip /> : <ChartTip />}
+                cursor={{ stroke: "#3a455a", strokeWidth: 1 }}
+              />
               <Area
                 type="monotone"
                 dataKey="count"

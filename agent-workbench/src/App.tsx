@@ -255,9 +255,7 @@ export default function App() {
               selectedProjectId={selectedProject}
               onSelectProject={setSelectedProject}
               onOpenPath={openPath}
-              refresh={refresh}
               notify={notify}
-              onDeleteEntry={deleteEntry}
             />
           )}
           {page === "todos" && (
