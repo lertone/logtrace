@@ -211,6 +211,16 @@ export function Assistant({
     }
   };
 
+  const copyMessage = async (text: string) => {
+    const ok = await copyText(text);
+    notify(ok ? "ok" : "error", ok ? "已复制" : "复制失败");
+  };
+
+  const lastAssistantIndex = messages
+    .map((m) => m.role)
+    .lastIndexOf("assistant");
+  const modeInfo = MODES.find((m) => m.id === mode) ?? MODES[1];
+
   return (
     <div className="assistant-page">
       <div className="assistant-head panel">
