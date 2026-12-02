@@ -15,11 +15,11 @@ export function AssistantDock({ onOpen }: { onOpen: () => void }) {
         : "待填 Key";
 
   return (
-    <button className="assistant-dock" onClick={onOpen} title="打开 AI 助理（对话会持续保留）">
+    <button className="assistant-dock" onClick={onOpen} title="打开 AI 助手（对话会持续保留）">
       <div className="assistant-dock-head">
         <span className={`dot ${ready ? "ok" : "warn"}`} />
         <Sparkles size={12} />
-        <strong>AI 助理</strong>
+        <strong>AI 助手</strong>
         <span className="assistant-dock-state">{state}</span>
         <ArrowUpRight size={12} className="right" />
       </div>

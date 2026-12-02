@@ -22,16 +22,16 @@ import { api, errText } from "./lib/api";
 import type { ProjectView, Snapshot } from "./lib/types";
 
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
-  overview: { title: "项目总览", subtitle: "所有 Agent 项目的账本、进度与下一步" },
-  sessions: { title: "Agent 会话", subtitle: "自动扫描不同 Agent 的本地任务会话" },
-  progress: { title: "进度折线", subtitle: "按时间累积的记录、Git 历史与 GitHub 交叉验证" },
-  todos: { title: "待办事项", subtitle: "未开始 / 进行中 / 已完成，支持 Agent 回写状态" },
-  approvals: { title: "审批闸门", subtitle: "阈值引擎判定后的提交建议与受控执行" },
-  agents: { title: "Agent 检测", subtitle: "本机 Agent 平台发现、指令目标与权限层" },
-  personas: { title: "人设记忆", subtitle: "公共人设池：拖动 Agent 分配长期记忆与附件" },
-  assistant: { title: "AI 助理", subtitle: "基于本地账本、待办与项目状态的工作台助理" },
-  projects: { title: "项目与注入", subtitle: "项目白名单、记账契约、人设与安全守卫" },
-  settings: { title: "设置", subtitle: "阈值、守卫、备份、GitHub 与版本信息" },
+  overview: { title: "总览", subtitle: "项目、待办与今天的进展" },
+  sessions: { title: "Agent 会话", subtitle: "扫描本机 Agent 的最近任务" },
+  progress: { title: "进度", subtitle: "任务记录与 Git 版本节点" },
+  todos: { title: "待办", subtitle: "执行、派发与任务级人设" },
+  approvals: { title: "审批", subtitle: "提交建议与受控执行" },
+  agents: { title: "Agent 检测", subtitle: "本机 Agent 与指令目标" },
+  personas: { title: "人设与技能", subtitle: "人设池与技能库" },
+  assistant: { title: "AI 助手", subtitle: "对话、管理项目与执行任务" },
+  projects: { title: "项目", subtitle: "契约、注入与安全守卫" },
+  settings: { title: "设置", subtitle: "模型、GitHub、备份与版本" },
 };
 
 export default function App() {
@@ -207,13 +207,7 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <Sidebar
-        page={page}
-        snapshot={snapshot}
-        onNavigate={setPage}
-        onRefresh={refresh}
-        onCleanup={() => setCleanupOpen(true)}
-      />
+      <Sidebar page={page} snapshot={snapshot} onNavigate={setPage} />
       <div className="main">
         <TopBar
           title={meta.title}
@@ -280,7 +274,6 @@ export default function App() {
               snapshot={snapshot}
               notify={notify}
               onOpenSettings={() => setPage("settings")}
-              onQuickCapture={() => setQuickOpen(true)}
               onRefresh={refresh}
             />
           )}
@@ -295,7 +288,12 @@ export default function App() {
             />
           )}
           {page === "settings" && (
-            <Settings snapshot={snapshot} refresh={refresh} notify={notify} />
+            <Settings
+              snapshot={snapshot}
+              refresh={refresh}
+              notify={notify}
+              onCleanup={() => setCleanupOpen(true)}
+            />
           )}
         </div>
       </div>

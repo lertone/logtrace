@@ -19,7 +19,6 @@ import {
   ShieldOff,
   ShieldX,
   Trash2,
-  UserRound,
 } from "lucide-react";
 import type {
   DetectedAgent,
@@ -929,12 +928,6 @@ export function Projects({
             <div className="row">
               <button
                 className="btn ghost sm"
-                onClick={() => setContractFor(snapshot.projects[0]?.name ?? "示例项目")}
-              >
-                <Eye size={12} /> 契约模板
-              </button>
-              <button
-                className="btn ghost sm"
                 onClick={() => onOpenPath(snapshot.ledgerPath.replace(/[\\/][^\\/]+$/, ""))}
               >
                 打开目录
@@ -1047,28 +1040,20 @@ export function Projects({
       </div>
 
       <div className="section-head">
-        <h2>人设与记忆</h2>
+        <h2>记账契约</h2>
         <button
           className="btn ghost sm"
           onClick={() => setContractFor(snapshot.projects[0]?.name ?? "示例项目")}
         >
-          <BookOpen size={12} /> 查看契约
+          <BookOpen size={12} /> 查看契约内容
         </button>
       </div>
       <div className="panel">
-        <div className="panel-body">
-          <div className="row" style={{ gap: 10, alignItems: "flex-start" }}>
-            <UserRound size={16} style={{ color: "var(--text-3)", marginTop: 2 }} />
-            <div>
-              <div style={{ fontSize: 12.5, marginBottom: 4 }}>
-                共享目录 <span className="mono muted">~/.agent-ledger/personas/</span>
-              </div>
-              <p className="muted small" style={{ lineHeight: 1.7 }}>
-                将 <span className="mono">PERSONA.md</span> 或 <span className="mono">SOUL.md</span>{" "}
-                放入该目录，注入的记账契约会提示每个 Agent 从此处读取人设与长期记忆。第一版只做「一份文件，多处可读」。
-              </p>
-            </div>
-          </div>
+        <div className="panel-body muted small" style={{ lineHeight: 1.7 }}>
+          契约是写入项目 <span className="mono">AGENTS.md</span> /{" "}
+          <span className="mono">CLAUDE.md</span> /{" "}
+          <span className="mono">.trae/rules</span> 的记账规则；人设和技能在「人设与技能」页管理，
+          注入时会自动合并进契约。
         </div>
       </div>
 
