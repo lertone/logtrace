@@ -214,6 +214,37 @@ pub struct TodoView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ManagerAction {
+    pub tool: String,
+    pub summary: String,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerReply {
+    pub reply: String,
+    pub actions: Vec<ManagerAction>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantTaskView {
+    pub id: String,
+    pub todo_id: String,
+    pub project: String,
+    pub content: String,
+    /// Agent that actually received the task (empty while planning).
+    pub agent: String,
+    /// "planning" | "launching" | "running" | "waiting" | "done" | "failed" | "timeout"
+    pub stage: String,
+    pub message: String,
+    pub started_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct TodoState {
     pub status: String,
     pub content: String,

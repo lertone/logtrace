@@ -5,10 +5,10 @@ use crate::github;
 use crate::injector;
 use crate::ledger;
 use crate::models::{
-    ActionResult, AgentSession, AppInfo, CleanupResult, Config, DevCleanupItem, DevCleanupResult,
-    DiscoveredProject, GithubConfigView, GithubRepoData, GitCommit, GuardResult,
-    HookInstallResult, InjectionRecord, LedgerEntry, PersonaFile, Project, ProposalState,
-    ScanReport, Snapshot, Stats,
+    ActionResult, AgentSession, AppInfo, AssistantTaskView, CleanupResult, Config,
+    DevCleanupItem, DevCleanupResult, DiscoveredProject, GithubConfigView, GithubRepoData,
+    GitCommit, GuardResult, HookInstallResult, InjectionRecord, LedgerEntry, ManagerAction,
+    ManagerReply, PersonaFile, Project, ProposalState, ScanReport, Snapshot, Stats,
 };
 use crate::personas;
 use crate::projects;
@@ -19,6 +19,7 @@ use crate::paths;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Manager};
 
 #[cfg(windows)]
