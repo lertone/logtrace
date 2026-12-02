@@ -4671,3 +4671,103 @@ body.widget-body::before {
   display: block;
   font-size: 9.5px;
   color: var(--text-3);
+  margin-top: 2px;
+}
+
+.assistant-conv .icon-btn {
+  opacity: 0;
+}
+
+.assistant-conv:hover .icon-btn {
+  opacity: 1;
+}
+
+.assistant-conv-foot {
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.assistant-conv-foot .icon-btn {
+  margin-left: auto;
+}
+
+.assistant-chat-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.assistant-chat-head > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.assistant-chat-head h3 {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-chat-head span {
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.mode-seg {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.mode-seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.mode-seg button.active {
+  color: var(--text);
+  background: var(--bg-elev);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+.assistant-bubble-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.assistant-elapsed {
+  font-size: 9px;
+  color: var(--text-3);
+}
+
+.assistant-bubble-content {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.assistant-bubble.error .assistant-bubble-content {
+  color: var(--danger);
+}
+
+.assistant-think {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  padding: 6px 8px;
