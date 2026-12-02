@@ -338,3 +338,51 @@ export function SkillsLibrary({
                 <div className="field">
                   <label>一句话描述</label>
                   <input
+                    className="input"
+                    placeholder="给 Agent 看的技能索引说明"
+                    value={draft.description}
+                    onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label>分配给 Agent</label>
+                  <div className="skill-agent-row">
+                    {installed.map((agent) => {
+                      const active = draft.agents.includes(agent.id);
+                      return (
+                        <button
+                          key={agent.id}
+                          className={`skill-agent-chip${active ? " active" : ""}`}
+                          onClick={() => toggleAgent(agent.id)}
+                          title={draft.id ? "切换分配" : "先保存技能"}
+                        >
+                          <AgentIcon id={agent.id} name={agent.name} size={16} />
+                          {agent.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="field">
+                  <label>SKILL.md 内容</label>
+                  <textarea
+                    className="textarea persona-textarea skill-textarea"
+                    value={draft.content}
+                    onChange={(e) => setDraft({ ...draft, content: e.target.value })}
+                  />
+                </div>
+                {draft.path && (
+                  <div className="hint mono" style={{ marginTop: 8 }}>
+                    {draft.path}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="muted small">选择一条鱼，或新建技能。</div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
