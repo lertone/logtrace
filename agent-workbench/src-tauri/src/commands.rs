@@ -535,8 +535,32 @@ fn run_todo_inner(
         .as_deref()
         .map(|brief| format!("\nAI 助理拆解（供参考，不必逐字复述）：\n{brief}\n"))
         .unwrap_or_default();
+    let task_persona = crate::task_personas::get(&todo_id);
+    let task_block = if task_persona.content.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n任务人设（仅本次任务，优先于项目通用偏好，但不得违反共享身份）：\n{}\n",
+            task_persona.content
+        )
+    };
+    let task_skills = crate::skills::by_ids(&task_persona.skill_ids);
+    let skill_block = if task_skills.is_empty() {
+        String::new()
+    } else {
+        let mut out = String::from("\n本任务技能（必须按 SKILL.md 执行）：\n");
+        for skill in task_skills {
+            out.push_str(&format!(
+                "\n<skill name=\"{}\" path=\"{}\">\n{}\n</skill>\n",
+                skill.name,
+                skill.path,
+                crate::skills::excerpt(&skill.content, 4000)
+            ));
+        }
+        out
+    };
     let prompt = format!(
-        "执行 Log Trace 待办：{}\n\n项目：{}\n工作目录：{}\n{brief_block}\n完成标准：完成待办描述的工作，检查改动，按{contract_hint}向 ~/.agent-ledger/ledger.jsonl 追加一条本次任务的汇总记录，并追加 todo_update 把 todo:{} 标记为 done。不要自行 commit / push。\n\n注意：这是按任务执行的一次记录，不要按文件改动逐条记录；完成后必须回写 todo_update done，Log Trace 才会结束这条待办。",
+        "执行 Log Trace 待办：{}\n\n项目：{}\n工作目录：{}\n{brief_block}{task_block}{skill_block}\n完成标准：完成待办描述的工作，检查改动，按{contract_hint}向 ~/.agent-ledger/ledger.jsonl 追加一条本次任务的汇总记录，并追加 todo_update 把 todo:{} 标记为 done。不要自行 commit / push。\n\n注意：这是按任务执行的一次记录，不要按文件改动逐条记录；完成后必须回写 todo_update done，Log Trace 才会结束这条待办。",
         todo.content.replace('\n', " "),
         project.name,
         project.path,
