@@ -331,8 +331,57 @@ export function Progress({
                 ? "按任务汇总的累计记录（不含逐文件变更与注入事件）"
                 : "版本节点完全来自 Git 提交，一个 commit 一个节点"}
             </p>
+            <span className="chart-shortcut-hint">
+              滚轮缩放 · Shift+滚轮或拖拽平移 · ←/→ 平移 · +/- 缩放 · 0 恢复默认
+            </span>
           </div>
           <div className="chart-tools">
+            <div className="chart-zoom">
+              <button
+                className="chart-icon-btn"
+                title="缩小：显示更多点"
+                onClick={() => zoomBy(1.5)}
+                disabled={data.length === 0 || range.size >= data.length}
+              >
+                <ZoomOut size={13} />
+              </button>
+              <button
+                className="chart-icon-btn"
+                title="放大：显示更少点"
+                onClick={() => zoomBy(0.67)}
+                disabled={range.size <= 5}
+              >
+                <ZoomIn size={13} />
+              </button>
+              <button
+                className="chart-icon-btn"
+                title="向左看更早的进度"
+                onClick={() => panBy(-1)}
+                disabled={range.start <= 0}
+              >
+                <ChevronLeft size={13} />
+              </button>
+              <button
+                className="chart-icon-btn"
+                title="向右看更新的进度"
+                onClick={() => panBy(1)}
+                disabled={range.start + range.size >= data.length}
+              >
+                <ChevronRight size={13} />
+              </button>
+              <button
+                className="chart-icon-btn"
+                title="恢复默认：最近 30 个点"
+                onClick={resetWindow}
+              >
+                <RotateCcw size={13} />
+              </button>
+              <span className="chart-range">
+                {data.length
+                  ? `${range.start + 1}-${Math.min(range.start + range.size, data.length)} / ${data.length}`
+                  : "0"}
+              </span>
+            </div>
             <div className="seg">
               <button
                 className={metric === "records" ? "active" : ""}
@@ -350,15 +399,26 @@ export function Progress({
           </div>
         </div>
 
-        {data.length === 0 ? (
+        {visibleData.length === 0 ? (
           <div className="chart-empty">
             {metric === "versions"
               ? "没有 Git 提交节点。版本节点只来自 Git，请先让 Agent 完成一次 commit。"
               : "还没有账本记录。注入契约后，让 Agent 完成一次真实任务并写一条汇总。"}
           </div>
         ) : (
+          <div
+            className="chart-interactive"
+            ref={chartRef}
+            tabIndex={0}
+            onKeyDown={onKeyDown}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            title="滚轮缩放 · Shift+滚轮或拖拽平移 · ←/→ 平移 · +/- 缩放 · 0 恢复默认"
+          >
           <ResponsiveContainer width="100%" height={318}>
-            <AreaChart data={data} margin={{ top: 18, right: 16, left: -18, bottom: 4 }}>
+            <AreaChart data={visibleData} margin={{ top: 18, right: 16, left: -18, bottom: 4 }}>
               <defs>
                 <linearGradient id="progress-fill" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="#6ea8fe" stopOpacity={0.28} />
