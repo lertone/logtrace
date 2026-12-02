@@ -247,12 +247,73 @@ p {
 }
 
 .sidebar-footer {
-  margin-top: auto;
+  margin-top: 10px;
   padding-top: 16px;
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.assistant-dock {
+  margin-top: auto;
+  width: 100%;
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: 11px;
+  border: 1px solid rgba(139, 124, 255, 0.24);
+  background: linear-gradient(160deg, rgba(139, 124, 255, 0.1), rgba(110, 168, 254, 0.04));
+  color: var(--text);
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+
+.assistant-dock:hover {
+  border-color: rgba(139, 124, 255, 0.5);
+  transform: translateY(-1px);
+}
+
+.assistant-dock-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+.assistant-dock-head strong {
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.assistant-dock-state {
+  margin-left: auto;
+  font-size: 9.5px;
+  color: var(--text-3);
+}
+
+.assistant-dock p {
+  margin: 6px 0 0;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--text-3);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.assistant-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  margin-top: 10px;
+  font-size: 10.5px;
+}
+
+.assistant-actions .hint {
+  margin-left: auto;
 }
 
 .ledger-path {
@@ -2001,10 +2062,10 @@ body.widget-body::before {
   gap: 9px;
   padding: 11px 12px;
   border-radius: 15px;
-  background: linear-gradient(180deg, rgba(20, 25, 35, 0.96), rgba(12, 15, 21, 0.97));
-  border: 1px solid #2b3444;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(14px);
+  background: linear-gradient(180deg, rgba(20, 25, 35, 0.82), rgba(12, 15, 21, 0.88));
+  border: 1px solid rgba(94, 112, 140, 0.38);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(18px) saturate(1.15);
   overflow: hidden;
 }
 
@@ -3120,7 +3181,14 @@ body.widget-body::before {
   gap: 10px;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+}
+
+.widget-tall .widget-card::-webkit-scrollbar,
+.widget-mini-mode .widget-card::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 .widget-tall .widget-head {
@@ -3130,7 +3198,7 @@ body.widget-body::before {
 .widget-mini-mode .widget-card {
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
+  scrollbar-width: none;
   gap: 8px;
 }
 
@@ -3150,29 +3218,6 @@ body.widget-body::before {
 
 .widget-mini-mode .widget-chart svg {
   height: 74px;
-}
-
-.widget-opacity-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 10px;
-  color: var(--text-3);
-  flex-shrink: 0;
-}
-
-.widget-opacity-row input[type="range"] {
-  flex: 1;
-  accent-color: var(--accent);
-  height: 3px;
-}
-
-.widget-opacity-row em {
-  font-style: normal;
-  font-family: var(--mono);
-  font-size: 9.5px;
-  width: 32px;
-  text-align: right;
 }
 
 .widget-composer {
