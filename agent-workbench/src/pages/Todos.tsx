@@ -123,9 +123,15 @@ export function Todos({
   };
 
   const run = async (todo: TodoView) => {
+    let agentPreview = "读取中…";
+    try {
+      agentPreview = await api.previewTodoAgent(todo.id);
+    } catch {
+      agentPreview = "无法预览";
+    }
     const ok = await dialog.confirm({
       title: "立即执行待办",
-      message: `自动寻找这个项目原来的 Agent：优先用该项目最近会话的 Agent，其次注入契约的 Agent、项目标记和正在运行的 Agent。\n\n${todo.content}\n\nCLI Agent 会以非交互方式执行；只有它按契约写入 todo_update done，待办才会结束。IDE Agent 会打开项目并复制任务，不会仅凭退出就判定完成。继续？`,
+      message: `将使用：${agentPreview}\n\n优先使用项目登记的原 Agent，避免误用其他项目残留的 Claude Code 会话。\n\n${todo.content}\n\nCLI Agent 会以非交互方式执行；只有它按契约写入 todo_update done，待办才会结束。IDE Agent 会打开项目并复制任务，不会仅凭退出就判定完成。继续？`,
       confirmText: "开始执行",
     });
     if (!ok) return;
@@ -353,11 +359,12 @@ export function Todos({
           开始处理时追加 <span className="mono">todo_update · doing</span>，完成时追加{" "}
           <span className="mono">todo_update · done</span>。如果你手动改过状态，以你的状态为准。
           <br />
-          点「执行」时：优先使用这个项目最近会话对应的原 Agent，其次是注入契约的 Agent、项目标记、
-          正在运行的 Agent 和 CLI Agent；CLI Agent 以 `-p` / `exec` / `run` 等非交互参数执行，
-          只有它按契约写入
+          点「执行」时：项目登记了 Agent 就只用项目原 Agent，不会因为目录里残留过 Claude Code
+          会话而误选；没有登记时才按最近会话、项目标记、正在运行的 Agent 和 CLI Agent 推断。
+          CLI Agent 以 `-p` / `exec` / `run` 等非交互参数执行，只有它按契约写入
           <span className="mono"> todo_update · done </span> 待办才会结束，不会仅凭退出码判定完成。
-          点「AI 派发」时，助理会先拆解任务，再派给同一个原 Agent，并持续监督到账本出现 done。
+          点「AI 派发」时，助理会在后台拆解任务、派给同一个原 Agent 并持续监督，你可以继续在
+          AI 助理里对话，左侧任务面板会同步阶段与实际执行 Agent。
         </div>
       </div>
     </div>
