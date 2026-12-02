@@ -222,110 +222,19 @@ export function Assistant({
   const modeInfo = MODES.find((m) => m.id === mode) ?? MODES[1];
 
   return (
-    <div className="assistant-page">
-      <div className="assistant-head panel">
-        <div className="assistant-head-main">
-          <div className="assistant-avatar">
-            <Sparkles size={17} />
-          </div>
-          <div>
-            <strong>Log Trace AI 助理</strong>
-            <span>
-              {status?.detail ?? "读取中…"} · 模型 {status?.model || "未配置"}
-            </span>
-          </div>
-        </div>
-        <div className="assistant-head-stats">
-          <span>{summary.projects} 个项目</span>
-          <span>{summary.openTodos} 条待办</span>
-          <span>今日 {summary.today} 条记录</span>
-          <button className="btn ghost sm" onClick={refreshStatus}>
-            <RefreshCw size={11} /> 状态
-          </button>
-          <button className="btn ghost sm" onClick={onOpenSettings}>
-            <Settings2 size={11} /> 设置
+    <div className="assistant-shell">
+      <aside className="panel assistant-conv-panel">
+        <div className="assistant-conv-head">
+          <strong>对话</strong>
+          <button className="icon-btn" onClick={newConversation} title="新对话">
+            <Plus size={14} />
           </button>
         </div>
-      </div>
-
-      <div className="assistant-actions panel">
-        <button
-          className={`btn sm ${managerMode ? "ok" : "ghost"}`}
-          onClick={() => setManagerMode(!managerMode)}
-          title="开启后，助理可以查询并管理项目、待办、Agent 和人设池，并派发/监督任务"
-        >
-          <Bot size={12} /> 管理者模式：{managerMode ? "开" : "关"}
-        </button>
-        <button className="btn ghost sm" onClick={dispatchNext} disabled={acting}>
-          <Sparkles size={12} /> 派发下一条待办
-        </button>
-        <button className="btn ghost sm" onClick={onQuickCapture}>
-          <ListTodo size={12} /> 新建待办
-        </button>
-        <button className="btn ghost sm" onClick={cleanBackups} disabled={acting}>
-          <Trash2 size={12} /> 清理旧备份
-        </button>
-        <button className="btn ghost sm" onClick={clear}>
-          <RefreshCw size={12} /> 清空对话
-        </button>
-        <span className="hint">
-          助理在后台拆解并派发给项目原 Agent，监督到 todo_update done；执行期间你仍可继续对话，
-          左侧会同步任务阶段与实际 Agent。
-        </span>
-      </div>
-
-      {!ready && (
-        <div className="panel assistant-setup assistant-setup-form">
-          <div className="assistant-setup-icon">
-            <Bot size={20} />
-          </div>
-          <div style={{ flex: 1, minWidth: 260 }}>
-            <strong>AI 助理还没有就绪</strong>
-            <p>
-              在这里填一次即可：选一个预设或手填任意 OpenAI 兼容接口，填模型名和 API Key，然后点
-              「保存并测试」。密钥只保存在内存，不落盘；重启后需要重新输入。
-            </p>
-            <div className="row" style={{ flexWrap: "wrap", marginBottom: 8 }}>
-              <select
-                className="select"
-                defaultValue=""
-                onChange={(e) => {
-                  const preset = QUICK_PRESETS[Number(e.target.value)];
-                  if (preset) {
-                    setDraft({
-                      ...draft,
-                      assistantBaseUrl: preset.base,
-                      assistantModel: preset.model,
-                    });
-                  }
-                }}
-              >
-                <option value="">选择供应商预设…</option>
-                {QUICK_PRESETS.map((preset, index) => (
-                  <option key={preset.name} value={index}>
-                    {preset.name} · {preset.model}
-                  </option>
-                ))}
-              </select>
-              <span className="hint">更多供应商在「设置 → API 助理模型」</span>
-            </div>
-            <div className="config-grid">
-              <div className="field" style={{ marginBottom: 0 }}>
-                <label>Base URL</label>
-                <input
-                  className="input"
-                  value={draft.assistantBaseUrl}
-                  onChange={(e) => setDraft({ ...draft, assistantBaseUrl: e.target.value })}
-                />
-              </div>
-              <div className="field" style={{ marginBottom: 0 }}>
-                <label>模型名</label>
-                <input
-                  className="input"
-                  placeholder="gpt-4o-mini / deepseek-chat / …"
-                  value={draft.assistantModel}
-                  onChange={(e) => setDraft({ ...draft, assistantModel: e.target.value })}
-                />
+        <div className="assistant-conv-list">
+          {conversations.map((conversation) => (
+            <div
+              key={conversation.id}
+              className={`assistant-conv${conversation.id === active?.id ? " active" : ""}`}
               </div>
             </div>
             <div className="field" style={{ marginTop: 8, marginBottom: 0 }}>
