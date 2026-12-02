@@ -448,25 +448,63 @@ export function Assistant({
           {messages.map((message, index) => (
             <div
               key={`${message.role}-${index}`}
-              className={`assistant-bubble ${message.role}`}
+              className={`assistant-bubble ${message.role}${message.error ? " error" : ""}`}
             >
-              <span className="assistant-bubble-role">
-                {message.role === "user" ? "你" : "AI 助理"}
-              </span>
-              <div>{message.content}</div>
-              {message.actions && message.actions.length > 0 && (
-                <div className="assistant-action-log">
-                  {message.actions.map((action, actionIndex) => (
-                    <span
-                      key={`${action.tool}-${actionIndex}`}
-                      className={`chip ${action.ok ? "ok" : "warn"}`}
-                      title={action.summary}
-                    >
-                      {action.tool}：{action.summary.slice(0, 70)}
-                    </span>
-                  ))}
-                </div>
+              <div className="assistant-bubble-head">
+                <span className="assistant-bubble-role">
+                  {message.role === "user" ? "你" : "AI 助理"}
+                </span>
+                {message.elapsedMs ? (
+                  <span className="assistant-elapsed">
+                    {(message.elapsedMs / 1000).toFixed(1)}s
+                  </span>
+                ) : null}
+              </div>
+              <div className="assistant-bubble-content">{message.content}</div>
+              {((message.thinking?.length ?? 0) > 0 ||
+                (message.actions?.length ?? 0) > 0) && (
+                <details className="assistant-think">
+                  <summary>
+                    <Brain size={11} /> 思考过程 ·{" "}
+                    {(message.thinking?.length ?? 0) + (message.actions?.length ?? 0)} 步
+                    <ChevronDown size={11} />
+                  </summary>
+                  <div className="assistant-think-steps">
+                    {message.thinking?.map((step, stepIndex) => (
+                      <div className="assistant-think-line" key={`think-${stepIndex}`}>
+                        {step}
+                      </div>
+                    ))}
+                    {message.actions?.map((action, actionIndex) => (
+                      <div
+                        className="assistant-think-step"
+                        key={`${action.tool}-${actionIndex}`}
+                      >
+                        <span className={`dot${action.ok ? "" : " fail"}`} />
+                        <strong>{action.tool}</strong>
+                        <span>{action.summary}</span>
+                      </div>
+                    ))}
+                  </div>
+                </details>
               )}
+              <div className="assistant-msg-actions">
+                <button
+                  className="mini-btn"
+                  onClick={() => copyMessage(message.content)}
+                >
+                  <Copy size={11} /> 复制
+                </button>
+                {message.role === "assistant" && index === lastAssistantIndex && (
+                  <button
+                    className="mini-btn"
+                    onClick={regenerate}
+                    disabled={sending || !ready}
+                  >
+                    <RotateCcw size={11} /> 重新生成
+                  </button>
+                )}
+              </div>
             </div>
           ))}
           {sending && (
