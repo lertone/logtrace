@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   Bot,
+  ChevronRight,
   CornerDownLeft,
   ListTodo,
   RefreshCw,
@@ -9,8 +11,19 @@ import {
   Trash2,
 } from "lucide-react";
 import { api, errText } from "../lib/api";
-import type { Config, Snapshot } from "../lib/types";
+import type { AssistantTask, Config, Snapshot } from "../lib/types";
 import { useAssistant } from "../lib/assistant-store";
+import { timeAgo } from "../lib/format";
+
+const TASK_STAGE_LABEL: Record<string, string> = {
+  planning: "拆解中",
+  launching: "启动中",
+  running: "执行中",
+  waiting: "等待粘贴",
+  done: "已完成",
+  failed: "失败",
+  timeout: "超时",
+};
 
 const QUICK_PRESETS = [
   { name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
@@ -83,6 +96,7 @@ export function Assistant({
   const [setupBusy, setSetupBusy] = useState(false);
   const [testNote, setTestNote] = useState("");
   const [acting, setActing] = useState(false);
+  const [tasks, setTasks] = useState<AssistantTask[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -97,6 +111,26 @@ export function Assistant({
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, sending]);
 
+  useEffect(() => {
+    let alive = true;
+    const loadTasks = async () => {
+      try {
+        const list = await api.listAssistantTasks();
+        if (alive) setTasks(list);
+      } catch {
+        // Task panel is best-effort.
+      }
+    };
+    loadTasks();
+    const timer = window.setInterval(loadTasks, 3000);
+    const unlisten = listen("assistant-task-changed", loadTasks);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
   const summary = useMemo(
     () => ({
       projects: snapshot.projects.length,
@@ -107,6 +141,37 @@ export function Assistant({
       }).length,
     }),
     [snapshot],
+  );
+
+  const activeTasks = useMemo(
+    () =>
+      tasks.filter((t) =>
+        ["planning", "launching", "running", "waiting"].includes(t.stage),
+      ),
+    [tasks],
+  );
+  const recentTasks = useMemo(
+    () =>
+      tasks
+        .filter((t) => !["planning", "launching", "running", "waiting"].includes(t.stage))
+        .slice(0, 3),
+    [tasks],
+  );
+  const recentActions = useMemo(
+    () =>
+      messages
+        .flatMap((m) => m.actions ?? [])
+        .slice(-7)
+        .reverse(),
+    [messages],
+  );
+  const recentEntries = useMemo(
+    () =>
+      snapshot.entries
+        .filter((e) => e.kind !== "injection")
+        .slice(-5)
+        .reverse(),
+    [snapshot.entries],
   );
 
   const send = async () => {
@@ -230,7 +295,8 @@ export function Assistant({
           <RefreshCw size={12} /> 清空对话
         </button>
         <span className="hint">
-          助理可以直接拆解待办、派发给项目原 Agent，并监督到账本 todo_update done。
+          助理在后台拆解并派发给项目原 Agent，监督到 todo_update done；执行期间你仍可继续对话，
+          左侧会同步任务阶段与实际 Agent。
         </span>
       </div>
 
@@ -472,6 +538,7 @@ export function Assistant({
           >
             <CornerDownLeft size={13} /> {sending ? "思考中…" : "发送"}
           </button>
+        </div>
         </div>
       </div>
     </div>

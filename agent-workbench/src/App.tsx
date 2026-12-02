@@ -223,7 +223,7 @@ export default function App() {
           onQuickCapture={() => setQuickOpen(true)}
           captureDisabled={snapshot.projects.length === 0}
         />
-        <div className="content">
+        <div className={`content${page === "assistant" ? " content-fixed" : ""}`}>
           {error && (
             <div className="error-banner">
               <span>刷新失败：{error}</span>

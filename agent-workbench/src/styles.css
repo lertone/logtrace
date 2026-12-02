@@ -3989,7 +3989,7 @@ body.widget-body::before {
   flex: 1;
   display: flex;
   flex-direction: column;
-  min-height: 480px;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -4121,6 +4121,7 @@ body.widget-body::before {
   gap: 10px;
   align-items: flex-end;
   background: var(--bg-elev);
+  flex-shrink: 0;
 }
 
 .assistant-composer textarea {
@@ -4146,6 +4147,21 @@ body.widget-body::before {
 .assistant-presets .chip:hover {
   border-color: var(--accent);
   color: var(--text);
+}
+
+@media (max-width: 1180px) {
+  .assistant-body {
+    grid-template-columns: 236px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 980px) {
+  .assistant-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .assistant-side {
+    max-height: 190px;
+  }
 }
 
 /* ---------- persona pools ---------- */
