@@ -498,7 +498,7 @@ fn run_todo_inner(
     todo_id: String,
     agent_id: Option<String>,
     ai_brief: Option<String>,
-) -> Result<String, String> {
+) -> Result<RunTodoOutcome, String> {
     let entries = ledger::load_entries();
     let todo = todos::build(&entries)
         .into_iter()
@@ -513,63 +513,13 @@ fn run_todo_inner(
         return Err("项目目录不存在".into());
     }
 
-    // Choose the executor. The project's own Agent wins over a global default:
-    // explicit choice -> most recent session for this working directory ->
-    // injected/project agents -> project markers -> running agents -> fallbacks.
-    // There is intentionally no hard-coded "Trae CN first" rule.
-    let agents = detection::detect_all_cached();
-    let mut candidates: Vec<String> = Vec::new();
-    let mut push = |id: String| {
-        if !id.is_empty() && id != "__universal__" && !candidates.contains(&id) {
-            candidates.push(id);
-        }
-    };
-    if let Some(id) = agent_id {
-        push(id);
-    }
-    if let Some(id) = recent_project_agent(&project.path) {
-        push(id);
-    }
-    for id in &project.agents {
-        push(id.clone());
-    }
-    for id in detection::project_hints(&project.path) {
-        push(id);
-    }
-    for id in detection::running_agent_ids() {
-        push(id);
-    }
-    for id in [
-        "trae-cn",
-        "trae",
-        "cursor",
-        "windsurf",
-        "qoder-cn",
-        "qoder",
-        "codebuddy",
-        "codex",
-        "claude-code",
-        "gemini-cli",
-        "opencode",
-        "aider",
-    ] {
-        push(id.to_string());
-    }
-
-    let chosen = candidates.iter().find_map(|id| {
-        let agent = agents.iter().find(|a| &a.id == id && a.installed)?;
-        let can_cli = agent.command.is_some();
-        let can_gui = detection::find_launcher(id).is_some();
-        if can_cli || can_gui {
-            Some(agent)
-        } else {
-            None
-        }
-    });
+    // The project's declared Agent always wins; a stray recent Claude Code
+    // session must never hijack another project.
+    let chosen = choose_todo_agent(&project, agent_id);
 
     let mut contract_files: Vec<String> = Vec::new();
     for id in &project.agents {
-        if let Some(file) = injector::instruction_for(id) {
+        for file in injector::instructions_for(id) {
             if !contract_files.contains(&file) {
                 contract_files.push(file);
             }
@@ -610,10 +560,14 @@ fn run_todo_inner(
             .spawn();
         copy_file_to_clipboard(&prompt_file);
         let _ = todos::update(&todo_id, "doing", None);
-        return Ok(format!(
-            "未检测到可启动的 Agent，已打开项目目录并把任务复制到剪贴板（也保存在 {}）",
-            prompt_file.to_string_lossy()
-        ));
+        return Ok(RunTodoOutcome {
+            message: format!(
+                "未检测到可启动的项目 Agent，已打开项目目录并把任务复制到剪贴板（也保存在 {}）",
+                prompt_file.to_string_lossy()
+            ),
+            agent: String::new(),
+            mode: "folder",
+        });
     };
 
     if let Some(exe) = &agent.command {
@@ -664,15 +618,19 @@ fn run_todo_inner(
         cmd.spawn()
             .map_err(|e| format!("启动 Agent 终端失败：{e}"))?;
         let _ = todos::update(&todo_id, "doing", None);
-        return Ok(match invocation {
-            Some(_) => format!(
-                "已启动 {} 的非交互任务。它按契约写入 todo_update done 后待办才会结束，不再仅凭退出码判定完成。",
-                agent.name
-            ),
-            None => format!(
-                "已启动 {}。该 Agent 没有可用的非交互参数，任务已复制到剪贴板，请粘贴发送；完成情况以账本为准。",
-                agent.name
-            ),
+        return Ok(RunTodoOutcome {
+            message: match invocation {
+                Some(_) => format!(
+                    "已启动 {} 的非交互任务。它按契约写入 todo_update done 后待办才会结束，不再仅凭退出码判定完成。",
+                    agent.name
+                ),
+                None => format!(
+                    "已启动 {}。该 Agent 没有可用的非交互参数，任务已复制到剪贴板，请粘贴发送；完成情况以账本为准。",
+                    agent.name
+                ),
+            },
+            agent: agent.name.clone(),
+            mode: "cli",
         });
     }
 
@@ -696,20 +654,20 @@ fn run_todo_inner(
     }
     copy_file_to_clipboard(&prompt_file);
     let _ = todos::update(&todo_id, "doing", None);
-    Ok(format!(
-        "已在 {} 打开项目并把任务复制到剪贴板；到对话框粘贴发送即可。Agent 按契约回写 todo done 后会自动结束（任务文件：{}）",
-        agent.name,
-        prompt_file.to_string_lossy()
-    ))
+    Ok(RunTodoOutcome {
+        message: format!(
+            "已在 {} 打开项目并把任务复制到剪贴板；到对话框粘贴发送即可。Agent 按契约回写 todo done 后会自动结束（任务文件：{}）",
+            agent.name,
+            prompt_file.to_string_lossy()
+        ),
+        agent: agent.name.clone(),
+        mode: "gui",
+    })
 }
 
-/// AI assistant takes a todo, asks the configured model for a short execution
-/// brief, dispatches it to the project's own Agent, and supervises completion.
-#[tauri::command]
-pub async fn assistant_dispatch_todo(
-    app: tauri::AppHandle,
-    todo_id: String,
-) -> Result<String, String> {
+/// Start an AI dispatch in the background: the chat stays usable while the
+/// model writes the brief, the Agent launches, and supervision polls the ledger.
+fn spawn_assistant_dispatch(app: tauri::AppHandle, todo_id: String) -> Result<String, String> {
     let entries = ledger::load_entries();
     let todo = todos::build(&entries)
         .into_iter()
