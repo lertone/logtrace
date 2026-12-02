@@ -266,94 +266,54 @@ export function Progress({
 
       <div className="section-head">
         <h2>
-          <History size={15} /> 版本节点 <span className="count">{versionEntries.length}</span>
+          <History size={15} /> 版本节点 <span className="count">{commits.length}</span>
         </h2>
         <div className="row">
-          <span className="hint">账本节点 ↔ Git commit 映射，可复制恢复命令</span>
-          <button className="btn sm" onClick={importHistory} disabled={importing}>
-            <Download size={12} /> {importing ? "导入中…" : "导入 Git 历史"}
+          <span className="hint">版本节点只来自 Git 提交；账本 summary 匹配 hash 时显示在下方</span>
+          <button className="btn sm" onClick={loadCommits} disabled={loadingCommits}>
+            {loadingCommits ? "读取中…" : "刷新 Git 提交"}
           </button>
         </div>
       </div>
 
       <div className="panel">
-        {versionEntries.length === 0 ? (
+        {!project.isGit ? (
           <div className="panel-body muted small">
-            暂无版本节点。记录里的 <span className="mono">version_tag</span> 会在这里自动关联 Git
-            提交。
+            该项目不是 Git 仓库，没有版本节点。初始化 Git 并提交后会自动出现。
+          </div>
+        ) : commits.length === 0 ? (
+          <div className="panel-body muted small">
+            还没有 Git 提交。完成一次 commit 后，这里会自动出现版本节点。
           </div>
         ) : (
           <div className="version-list">
-            {[...versionEntries].reverse().map((e) => (
-              <div className="version-row" key={e.id}>
-                <span className="version-tag" title={e.versionTag}>
-                  {e.versionTag}
-                </span>
-                <div className="version-main">
-                  <strong>{e.summary || e.message}</strong>
-                  <span>
-                    {e.agent || "未知 Agent"} · {fmtDateTime(e.timestamp)}
-                    {e.changeScale ? ` · +${e.changeScale.lines} 行 / ${e.changeScale.files} 文件` : ""}
+            {commits.map((c) => {
+              const mapped = versionEntries.find(
+                (e) => e.versionTag === c.short || e.versionTag === c.hash,
+              );
+              return (
+                <div className="version-row" key={c.hash}>
+                  <span className="version-tag" title={c.hash}>
+                    {c.short}
                   </span>
+                  <div className="version-main">
+                    <strong>{mapped?.summary || c.subject}</strong>
+                    <span>
+                      {c.author} · {c.date}
+                      {mapped?.changeScale
+                        ? ` · +${mapped.changeScale.lines} 行 / ${mapped.changeScale.files} 文件`
+                        : ""}
+                    </span>
+                  </div>
+                  <button className="btn ghost sm" onClick={() => copyRestore(c.short)}>
+                    <Copy size={12} /> 恢复命令
+                  </button>
                 </div>
-                <button className="btn ghost sm" onClick={() => copyRestore(e.versionTag)}>
-                  <Copy size={12} /> 恢复命令
-                </button>
-                <button
-                  className="btn ghost sm"
-                  onClick={() => onDeleteEntry(e.id)}
-                  title="删除该账本节点（先备份）"
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
-
-      {project.isGit && (
-        <>
-          <div className="section-head">
-            <h2>
-              <GitCommitHorizontal size={15} /> Git 提交映射
-            </h2>
-            <div className="row">
-              <span className="hint">只读展示，不在此执行回滚</span>
-              <button className="btn sm" onClick={loadCommits} disabled={loadingCommits}>
-                {loadingCommits ? "读取中…" : "读取最近提交"}
-              </button>
-            </div>
-          </div>
-          <div className="panel">
-            {commits.length === 0 ? (
-              <div className="panel-body muted small">
-                点击「读取最近提交」从本机 Git 拉取 <span className="mono">{project.branch || "HEAD"}</span>{" "}
-                的提交记录，与账本节点交叉验证。
-              </div>
-            ) : (
-              <div className="version-list">
-                {commits.map((c) => (
-                  <div className="version-row" key={c.hash}>
-                    <span className="version-tag" title={c.hash}>
-                      {c.short}
-                    </span>
-                    <div className="version-main">
-                      <strong>{c.subject}</strong>
-                      <span>
-                        {c.author} · {c.date}
-                      </span>
-                    </div>
-                    <button className="btn ghost sm" onClick={() => copyRestore(c.short)}>
-                      <Copy size={12} /> checkout
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </>
-      )}
 
       {project.remote.includes("github.com") && (
         <>
