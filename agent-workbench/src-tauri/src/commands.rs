@@ -8,7 +8,8 @@ use crate::models::{
     ActionResult, AgentSession, AppInfo, AssistantTaskView, CleanupResult, Config,
     DevCleanupItem, DevCleanupResult, DiscoveredProject, GithubConfigView, GithubRepoData,
     GitCommit, GuardResult, HookInstallResult, InjectionRecord, LedgerEntry, ManagerAction,
-    ManagerReply, PersonaFile, Project, ProposalState, ScanReport, Snapshot, Stats,
+    ManagerReply, PersonaFile, Project, ProposalState, ScanReport, SkillView, Snapshot, Stats,
+    TaskPersona,
 };
 use crate::personas;
 use crate::projects;
@@ -1549,6 +1550,54 @@ pub fn sync_persona_projects() -> usize {
     }
     refresh_all_contracts();
     added
+}
+
+#[tauri::command]
+pub fn list_skills() -> Vec<SkillView> {
+    crate::skills::list()
+}
+
+#[tauri::command]
+pub fn read_skill(id: String) -> Result<SkillView, String> {
+    crate::skills::get(&id).ok_or("技能不存在".into())
+}
+
+#[tauri::command]
+pub fn save_skill(skill: SkillView) -> Result<SkillView, String> {
+    let saved = crate::skills::save(skill)?;
+    refresh_all_contracts();
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn delete_skill(id: String) -> Result<(), String> {
+    crate::skills::delete(&id)?;
+    refresh_all_contracts();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn assign_skill_agent(
+    id: String,
+    agent_id: String,
+    attached: bool,
+) -> Result<SkillView, String> {
+    let saved = crate::skills::assign(&id, &agent_id, attached)?;
+    refresh_all_contracts();
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn get_task_persona(todo_id: String) -> TaskPersona {
+    crate::task_personas::get(&todo_id)
+}
+
+#[tauri::command]
+pub fn save_task_persona(
+    todo_id: String,
+    persona: TaskPersona,
+) -> Result<TaskPersona, String> {
+    crate::task_personas::save(&todo_id, persona)
 }
 
 #[tauri::command]
