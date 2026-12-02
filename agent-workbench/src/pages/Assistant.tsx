@@ -408,19 +408,150 @@ export function Assistant({
                 send();
               }
             }}
-            placeholder="问点什么，或让助理整理账本 / 待办 / 项目状态…（Enter 发送，Shift+Enter 换行）"
+            placeholder="说你要做什么…（Enter 发送，Shift+Enter 换行）"
             disabled={sending}
           />
           <button
             className="btn primary"
-            onClick={send}
+            onClick={() => send()}
             disabled={!ready || sending || !input.trim()}
           >
-            <CornerDownLeft size={13} /> {sending ? "思考中…" : "发送"}
+            <CornerDownLeft size={13} /> {sending ? "处理中…" : "发送"}
           </button>
         </div>
+      </section>
+
+      <aside className="assistant-context">
+        <div className="panel assistant-side-card">
+          <h4>
+            <Bot size={12} /> AI 任务
+            <span className="count">{activeTasks.length} 运行中</span>
+          </h4>
+          {activeTasks.length === 0 && recentTasks.length === 0 && (
+            <div className="assistant-side-empty">暂无任务。可以派发一条待办。</div>
+          )}
+          {[...activeTasks, ...recentTasks].map((task) => (
+            <div className="assistant-task-item" key={task.id}>
+              <div className="assistant-task-top">
+                <span className={`assistant-task-stage ${task.stage}`}>
+                  {TASK_STAGE_LABEL[task.stage] ?? task.stage}
+                </span>
+                <span>{task.project}</span>
+                <span style={{ marginLeft: "auto" }}>{timeAgo(task.updatedAt)}</span>
+              </div>
+              <div className="assistant-task-content">{task.content}</div>
+              <div className="assistant-task-meta">
+                {task.agent ? `执行：${task.agent}` : "执行：待选择"}
+                <br />
+                {task.message}
+              </div>
+            </div>
+          ))}
+          <button
+            className="btn sm"
+            style={{ marginTop: 10, width: "100%" }}
+            onClick={dispatchNext}
+            disabled={dispatching || mode !== "execute"}
+            title={
+              mode === "execute"
+                ? "派发下一条未完成待办"
+                : "切换到执行权限后才能派发"
+            }
+          >
+            <Sparkles size={12} /> {dispatching ? "派发中…" : "派发下一条待办"}
+          </button>
         </div>
-      </div>
+
+        <div className="panel assistant-side-card">
+          <h4>
+            <Brain size={12} /> 最近动作
+            <span className="count">{recentActions.length}</span>
+          </h4>
+          {recentActions.length === 0 ? (
+            <div className="assistant-side-empty">工具调用会显示在这里。</div>
+          ) : (
+            recentActions.map((action, index) => (
+              <div className="assistant-action-row" key={`${action.tool}-${index}`}>
+                <span className={`dot${action.ok ? "" : " fail"}`} />
+                <span>
+                  <strong>{action.tool}</strong>
+                  <br />
+                  {action.summary}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="panel assistant-side-card">
+          <h4>
+            <Shield size={12} /> 权限
+            <span className="count">{modeInfo.label}</span>
+          </h4>
+          <div className="assistant-side-empty">
+            当前：{modeInfo.desc}。
+            <br />
+            不能删项目、读密钥、push 或执行任意 shell；这些仍由你在工作台操作。
+          </div>
+          {!ready && (
+            <div className="assistant-setup-inline">
+              <select
+                className="select"
+                defaultValue=""
+                onChange={(e) => {
+                  const preset = QUICK_PRESETS[Number(e.target.value)];
+                  if (preset) {
+                    setDraft({
+                      ...draft,
+                      assistantBaseUrl: preset.base,
+                      assistantModel: preset.model,
+                    });
+                  }
+                }}
+              >
+                <option value="">选择供应商预设…</option>
+                {QUICK_PRESETS.map((preset, index) => (
+                  <option key={preset.name} value={index}>
+                    {preset.name} · {preset.model}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="input"
+                placeholder="Base URL"
+                value={draft.assistantBaseUrl}
+                onChange={(e) =>
+                  setDraft({ ...draft, assistantBaseUrl: e.target.value })
+                }
+              />
+              <input
+                className="input"
+                placeholder="模型名"
+                value={draft.assistantModel}
+                onChange={(e) => setDraft({ ...draft, assistantModel: e.target.value })}
+              />
+              <input
+                className="input"
+                type="password"
+                placeholder="API Key（仅内存）"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveSetup();
+                }}
+              />
+              <button
+                className="btn primary sm"
+                onClick={saveSetup}
+                disabled={setupBusy}
+              >
+                {setupBusy ? "测试中…" : "保存并测试"}
+              </button>
+              {testNote && <span className="hint">{testNote}</span>}
+            </div>
+          )}
+        </div>
+      </aside>
     </div>
   );
 }
