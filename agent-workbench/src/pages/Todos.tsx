@@ -5,9 +5,9 @@ import {
   Circle,
   ListTodo,
   Pencil,
-  Play,
   Rocket,
   RotateCcw,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -125,13 +125,26 @@ export function Todos({
   const run = async (todo: TodoView) => {
     const ok = await dialog.confirm({
       title: "立即执行待办",
-      message: `自动使用这个项目原本的 Agent：优先正在运行的 IDE/桌面 Agent（例如 Trae CN），其次项目标记、最近会话和 CLI Agent。\n\n${todo.content}\n\nCLI Agent 会以非交互方式执行；只有它按契约写入 todo_update done，待办才会结束。IDE Agent 会打开项目并复制任务，不会仅凭退出就判定完成。继续？`,
+      message: `自动寻找这个项目原来的 Agent：优先用该项目最近会话的 Agent，其次注入契约的 Agent、项目标记和正在运行的 Agent。\n\n${todo.content}\n\nCLI Agent 会以非交互方式执行；只有它按契约写入 todo_update done，待办才会结束。IDE Agent 会打开项目并复制任务，不会仅凭退出就判定完成。继续？`,
       confirmText: "开始执行",
     });
     if (!ok) return;
     setBusy(todo.id);
     try {
       const message = await api.runTodo(todo.id);
+      notify("ok", message);
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const dispatch = async (todo: TodoView) => {
+    setBusy(todo.id);
+    try {
+      const message = await api.assistantDispatchTodo(todo.id);
       notify("ok", message);
       await refresh();
     } catch (e) {
@@ -259,6 +272,7 @@ export function Todos({
                   <span className="chip muted">{todo.project}</span>
                   <span className={`todo-status ${todo.status}`}>{STATUS_LABEL[todo.status]}</span>
                   {todo.source === "agent" && <span className="chip violet">Agent 更新</span>}
+                  {todo.supervised && <span className="chip violet">AI 监督中</span>}
                   <span title={fmtDateTime(todo.createdAt)}>创建于 {timeAgo(todo.createdAt)}</span>
                   {todo.updatedAt !== todo.createdAt && (
                     <span>· 更新 {timeAgo(todo.updatedAt)}</span>
@@ -275,13 +289,14 @@ export function Todos({
                 >
                   <Rocket size={12} /> 执行
                 </button>
-                {todo.status === "open" && (
+                {todo.status !== "done" && (
                   <button
-                    className="btn sm"
-                    onClick={() => setStatus(todo, "doing")}
+                    className="btn ghost sm"
+                    onClick={() => dispatch(todo)}
                     disabled={busy === todo.id}
+                    title="AI 助理拆解任务、派发给项目原 Agent，并监督到 todo_update done"
                   >
-                    <Play size={12} /> 开始
+                    <Sparkles size={12} /> AI 派发
                   </button>
                 )}
                 {todo.status === "doing" && (
@@ -338,10 +353,11 @@ export function Todos({
           开始处理时追加 <span className="mono">todo_update · doing</span>，完成时追加{" "}
           <span className="mono">todo_update · done</span>。如果你手动改过状态，以你的状态为准。
           <br />
-          点「执行」时：优先使用正在运行的 IDE/桌面 Agent（例如 Trae CN），其次是项目标记、最近会话
-          和 CLI Agent；CLI Agent 以 `-p` / `exec` / `run` 等非交互参数执行，只有它按契约写入
-          <span className="mono"> todo_update · done </span> 待办才会结束，不会仅凭退出码判定完成；
-          IDE Agent 会打开项目并把任务复制到剪贴板，避免用脚本瞎点 UI。
+          点「执行」时：优先使用这个项目最近会话对应的原 Agent，其次是注入契约的 Agent、项目标记、
+          正在运行的 Agent 和 CLI Agent；CLI Agent 以 `-p` / `exec` / `run` 等非交互参数执行，
+          只有它按契约写入
+          <span className="mono"> todo_update · done </span> 待办才会结束，不会仅凭退出码判定完成。
+          点「AI 派发」时，助理会先拆解任务，再派给同一个原 Agent，并持续监督到账本出现 done。
         </div>
       </div>
     </div>

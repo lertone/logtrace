@@ -19,6 +19,19 @@ fn save_states(states: &HashMap<String, TodoState>) -> Result<(), String> {
     fs::write(paths::todos_state_file(), json).map_err(|e| format!("保存待办状态失败：{e}"))
 }
 
+fn state_is_newer(state_time: &str, todo_time: &str) -> bool {
+    // Agents write RFC3339 UTC ("...Z") while the workbench writes local time
+    // ("...+08:00"). Comparing those as raw strings makes a local "doing"
+    // state beat an agent's later "done" write. Compare real instants instead.
+    match (
+        chrono::DateTime::parse_from_rfc3339(state_time),
+        chrono::DateTime::parse_from_rfc3339(todo_time),
+    ) {
+        (Ok(state), Ok(todo)) => state >= todo,
+        _ => state_time >= todo_time,
+    }
+}
+
 pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
     let mut todos: Vec<TodoView> = Vec::new();
 
@@ -36,6 +49,7 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
                 } else {
                     "agent".into()
                 },
+                supervised: false,
             });
         } else if entry.kind == "todo_update" && !entry.todo_id.is_empty() && valid(&entry.status) {
             if let Some(t) = todos.iter_mut().find(|t| t.id == entry.todo_id) {
@@ -52,9 +66,12 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
             // The newest write wins. This lets an Agent's `todo_update done`
             // beat the local "doing" state we wrote when launching it, while
             // still allowing the user to reopen or re-mark a todo afterwards.
-            let state_is_newer = state.updated_at >= todo.updated_at;
-            if valid(&state.status) && state_is_newer {
-                todo.status = state.status.clone();
+            let state_is_newer = state_is_newer(&state.updated_at, &todo.updated_at);
+            if state_is_newer {
+                if valid(&state.status) {
+                    todo.status = state.status.clone();
+                    todo.supervised = state.supervised && state.status != "done";
+                }
             }
             if !state.content.trim().is_empty() {
                 todo.content = state.content.clone();
@@ -87,9 +104,29 @@ pub fn update(id: &str, status: &str, content: Option<String>) -> Result<(), Str
     let entry = states.entry(id.to_string()).or_default();
     entry.status = status.to_string();
     entry.updated_at = paths::now_iso();
+    if status != "doing" {
+        entry.supervised = false;
+    }
     if let Some(text) = content {
         entry.content = text;
     }
+    save_states(&states)
+}
+
+/// Mark a todo as dispatched by the AI assistant. The flag is surfaced in the UI
+/// while the agent works and is cleared when the todo reaches done/open.
+pub fn set_supervised(id: &str, supervised: bool) -> Result<(), String> {
+    let mut states = load_states();
+    let entry = states.entry(id.to_string()).or_default();
+    if supervised {
+        if entry.status.is_empty() {
+            entry.status = "doing".into();
+        }
+        entry.updated_at = paths::now_iso();
+    }
+    // When clearing after an Agent's "done", do NOT bump updated_at: the state
+    // still says "doing" and a newer state timestamp would override the Agent.
+    entry.supervised = supervised;
     save_states(&states)
 }
 
