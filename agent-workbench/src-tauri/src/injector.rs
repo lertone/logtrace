@@ -309,6 +309,63 @@ fn backup(project: &Project, file: &Path) -> Option<String> {
     Some(target.to_string_lossy().into_owned())
 }
 
+fn inject_one(project: &Project, t: &Target, force: bool) -> Result<InjectionRecord, String> {
+    let file = target_path(&project.path, t);
+    let existing = fs::read_to_string(&file).unwrap_or_default();
+    let marker_pos = existing.find(MARKER_PREFIX);
+    let has_current = existing.contains(MARKER_CURRENT);
+
+    if has_current && !force {
+        let rec = InjectionRecord {
+            agent_id: t.id.clone(),
+            agent_name: t.name.clone(),
+            file: file.to_string_lossy().into_owned(),
+            action: "skipped".into(),
+            detail: "已存在记账契约，跳过（可用强制刷新）".into(),
+            timestamp: paths::now_iso(),
+        };
+        append_record(&rec);
+        return Ok(rec);
+    }
+
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let backup_path = backup(project, &file);
+    let block = contract_block(&project.name, t);
+
+    let mut content = match marker_pos {
+        Some(idx) => format!("{}{}", existing[..idx].trim_end(), "\n\n"),
+        None if existing.trim().is_empty() => String::new(),
+        None => format!("{}\n\n", existing.trim_end()),
+    };
+    content.push_str(&block);
+
+    let mut f = fs::File::create(&file).map_err(|e| format!("写入失败：{e}"))?;
+    f.write_all(content.as_bytes())
+        .map_err(|e| format!("写入失败：{e}"))?;
+
+    let action = if marker_pos.is_some() {
+        "updated"
+    } else if !existing.is_empty() {
+        "appended"
+    } else {
+        "created"
+    };
+    let rec = InjectionRecord {
+        agent_id: t.id.clone(),
+        agent_name: t.name.clone(),
+        file: file.to_string_lossy().into_owned(),
+        action: action.into(),
+        detail: backup_path
+            .map(|b| format!("已备份原文件至 {b}"))
+            .unwrap_or_else(|| "新建文件".into()),
+        timestamp: paths::now_iso(),
+    };
+    append_record(&rec);
+    Ok(rec)
+}
+
 pub fn inject(
     project: &Project,
     agent_ids: &[String],
@@ -319,7 +376,8 @@ pub fn inject(
     }
     let mut out = Vec::new();
     for id in agent_ids {
-        let Some(t) = target(id) else {
+        let list = targets(id);
+        if list.is_empty() {
             out.push(InjectionRecord {
                 agent_id: id.clone(),
                 agent_name: id.clone(),
@@ -329,62 +387,10 @@ pub fn inject(
                 timestamp: paths::now_iso(),
             });
             continue;
-        };
-        let file = target_path(&project.path, &t);
-        let existing = fs::read_to_string(&file).unwrap_or_default();
-        let marker_pos = existing.find(MARKER_PREFIX);
-        let has_current = existing.contains(MARKER_CURRENT);
-
-        if has_current && !force {
-            let rec = InjectionRecord {
-                agent_id: t.id.clone(),
-                agent_name: t.name.clone(),
-                file: file.to_string_lossy().into_owned(),
-                action: "skipped".into(),
-                detail: "已存在 v2 记账契约，跳过".into(),
-                timestamp: paths::now_iso(),
-            };
-            append_record(&rec);
-            out.push(rec);
-            continue;
         }
-
-        if let Some(parent) = file.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+        for t in &list {
+            out.push(inject_one(project, t, force)?);
         }
-        let backup_path = backup(project, &file);
-        let block = contract_block(&project.name, &t);
-
-        let mut content = match marker_pos {
-            Some(idx) => format!("{}{}", existing[..idx].trim_end(), "\n\n"),
-            None if existing.trim().is_empty() => String::new(),
-            None => format!("{}\n\n", existing.trim_end()),
-        };
-        content.push_str(&block);
-
-        let mut f = fs::File::create(&file).map_err(|e| format!("写入失败：{e}"))?;
-        f.write_all(content.as_bytes())
-            .map_err(|e| format!("写入失败：{e}"))?;
-
-        let action = if marker_pos.is_some() {
-            "updated"
-        } else if !existing.is_empty() {
-            "appended"
-        } else {
-            "created"
-        };
-        let rec = InjectionRecord {
-            agent_id: t.id.clone(),
-            agent_name: t.name.clone(),
-            file: file.to_string_lossy().into_owned(),
-            action: action.into(),
-            detail: backup_path
-                .map(|b| format!("已备份原文件至 {b}"))
-                .unwrap_or_else(|| "新建文件".into()),
-            timestamp: paths::now_iso(),
-        };
-        append_record(&rec);
-        out.push(rec);
     }
     Ok(out)
 }
