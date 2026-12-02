@@ -341,6 +341,63 @@ fn copy_file_to_clipboard(path: &Path) {
     let _ = cmd.status();
 }
 
+struct RunTodoOutcome {
+    message: String,
+    agent: String,
+    /// "cli" | "gui" | "folder"
+    mode: &'static str,
+}
+
+fn assistant_task_registry() -> &'static Mutex<Vec<AssistantTaskView>> {
+    static TASKS: OnceLock<Mutex<Vec<AssistantTaskView>>> = OnceLock::new();
+    TASKS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn assistant_task_upsert(app: &tauri::AppHandle, task: AssistantTaskView) {
+    if let Ok(mut list) = assistant_task_registry().lock() {
+        if let Some(existing) = list.iter_mut().find(|t| t.id == task.id) {
+            *existing = task;
+        } else {
+            if list.len() >= 30 {
+                list.remove(0);
+            }
+            list.push(task);
+        }
+    }
+    let _ = app.emit("assistant-task-changed", ());
+}
+
+fn assistant_task_update(
+    app: &tauri::AppHandle,
+    task_id: &str,
+    stage: &str,
+    agent: Option<&str>,
+    message: &str,
+) {
+    if let Ok(mut list) = assistant_task_registry().lock() {
+        if let Some(task) = list.iter_mut().find(|t| t.id == task_id) {
+            task.stage = stage.to_string();
+            if let Some(agent) = agent {
+                task.agent = agent.to_string();
+            }
+            task.message = message.chars().take(160).collect();
+            task.updated_at = paths::now_iso();
+        }
+    }
+    let _ = app.emit("assistant-task-changed", ());
+}
+
+/// Live view of AI-dispatched tasks, used by the assistant side panel.
+#[tauri::command]
+pub fn list_assistant_tasks() -> Vec<AssistantTaskView> {
+    let mut list = assistant_task_registry()
+        .lock()
+        .map(|list| list.clone())
+        .unwrap_or_default();
+    list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    list
+}
+
 fn noninteractive_invocation(agent_id: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
     match agent_id {
         "claude-code" => Some((&["-p"] as &[&str], &[] as &[&str])),
@@ -352,9 +409,88 @@ fn noninteractive_invocation(agent_id: &str) -> Option<(&'static [&'static str],
     }
 }
 
+/// Resolve the Agent that would execute this project's todo, without launching.
+fn choose_todo_agent(
+    project: &Project,
+    agent_id: Option<String>,
+) -> Option<crate::models::DetectedAgent> {
+    fn push_candidate(candidates: &mut Vec<String>, id: String) {
+        if !id.is_empty() && id != "__universal__" && !candidates.contains(&id) {
+            candidates.push(id);
+        }
+    }
+    let agents = detection::detect_all_cached();
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(id) = agent_id {
+        push_candidate(&mut candidates, id);
+    }
+    for id in &project.agents {
+        push_candidate(&mut candidates, id.clone());
+    }
+    let project_has_agent = !candidates.is_empty();
+    if !project_has_agent {
+        if let Some(id) = recent_project_agent(&project.path) {
+            push_candidate(&mut candidates, id);
+        }
+        for id in detection::project_hints(&project.path) {
+            push_candidate(&mut candidates, id);
+        }
+        for id in detection::running_agent_ids() {
+            push_candidate(&mut candidates, id);
+        }
+        for id in [
+            "trae-cn",
+            "trae",
+            "cursor",
+            "windsurf",
+            "qoder-cn",
+            "qoder",
+            "codebuddy",
+            "codex",
+            "claude-code",
+            "gemini-cli",
+            "opencode",
+            "aider",
+        ] {
+            push_candidate(&mut candidates, id.to_string());
+        }
+    }
+    candidates.iter().find_map(|id| {
+        let agent = agents.iter().find(|a| &a.id == id && a.installed)?;
+        let can_cli = agent.command.is_some();
+        let can_gui = detection::find_launcher(id).is_some();
+        if can_cli || can_gui {
+            Some(agent.clone())
+        } else {
+            None
+        }
+    })
+}
+
+#[tauri::command]
+pub fn preview_todo_agent(todo_id: String) -> Result<String, String> {
+    let entries = ledger::load_entries();
+    let todo = todos::build(&entries)
+        .into_iter()
+        .find(|t| t.id == todo_id)
+        .ok_or("待办不存在")?;
+    let project = projects::load_projects()
+        .into_iter()
+        .find(|p| p.name == todo.project)
+        .ok_or("待办对应的项目未登记")?;
+    Ok(match choose_todo_agent(&project, None) {
+        Some(agent) => format!(
+            "{}（{}）",
+            agent.name,
+            if agent.command.is_some() { "CLI" } else { "IDE" }
+        ),
+        None => "未检测到可启动的项目 Agent".to_string(),
+    })
+}
+
 #[tauri::command]
 pub fn run_todo(todo_id: String, agent_id: Option<String>) -> Result<String, String> {
-    run_todo_inner(todo_id, agent_id, None)
+    run_todo_inner(todo_id, agent_id, None).map(|outcome| outcome.message)
 }
 
 /// Shared launcher used by the plain "执行" button and by AI dispatch.
