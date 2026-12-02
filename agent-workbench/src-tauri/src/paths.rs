@@ -58,6 +58,14 @@ pub fn github_config_file() -> PathBuf {
     ledger_home().join("github.json")
 }
 
+pub fn skills_dir() -> PathBuf {
+    ledger_home().join("skills")
+}
+
+pub fn task_personas_file() -> PathBuf {
+    ledger_home().join("task-personas.json")
+}
+
 pub fn personas_assets_dir() -> PathBuf {
     personas_dir().join("assets")
 }
@@ -91,6 +99,7 @@ pub fn ensure_dirs() -> io::Result<()> {
         hooks_dir(),
         personas_dir(),
         personas_assets_dir(),
+        skills_dir(),
         security_dir(),
         inbox_dir(),
     ] {

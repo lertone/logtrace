@@ -224,7 +224,31 @@ pub struct ManagerAction {
 #[serde(rename_all = "camelCase")]
 pub struct ManagerReply {
     pub reply: String,
+    #[serde(default)]
+    pub thinking: Vec<String>,
     pub actions: Vec<ManagerAction>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Comma separated "when to use" hints shown in the contract index.
+    pub triggers: String,
+    /// Agent ids that should see this skill in their project contract.
+    pub agents: Vec<String>,
+    pub content: String,
+    pub path: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPersona {
+    pub content: String,
+    pub skill_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
