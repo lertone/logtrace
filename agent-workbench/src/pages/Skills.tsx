@@ -98,3 +98,123 @@ function FloatSkill({
   }, [index, total]);
 
   return (
+    <button
+      ref={ref}
+      className={`agent-float skill-float${selected ? " selected" : ""}`}
+      onClick={onSelect}
+      title={`${skill.name} · 点击编辑并分配给 Agent`}
+    >
+      <span ref={iconRef} className="float-icon skill-fish">
+        <Fish size={26} />
+      </span>
+      <span>{skill.name}</span>
+    </button>
+  );
+}
+
+export function SkillsLibrary({
+  snapshot,
+  notify,
+  onRefresh,
+}: {
+  snapshot: Snapshot;
+  notify: (kind: "ok" | "error" | "info", message: string) => void;
+  onRefresh: () => Promise<void>;
+}) {
+  const [skills, setSkills] = useState<SkillView[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [draft, setDraft] = useState<SkillView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const dialog = useDialog();
+
+  const load = async (prefer?: string) => {
+    try {
+      const list = await api.listSkills();
+      setSkills(list);
+      const next =
+        list.find((s) => s.id === (prefer ?? selectedId)) ?? list[0] ?? null;
+      setSelectedId(next?.id ?? "");
+      setDraft(next ? { ...next } : null);
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const create = () => {
+    setSelectedId("");
+    setDraft({
+      id: "",
+      name: "新技能",
+      description: "",
+      triggers: "",
+      agents: [],
+      content: SKILL_TEMPLATE,
+      path: "",
+      updatedAt: "",
+    });
+  };
+
+  const save = async () => {
+    if (!draft) return;
+    if (!draft.name.trim()) {
+      notify("info", "技能名称不能为空");
+      return;
+    }
+    setBusy(true);
+    try {
+      const saved = await api.saveSkill(draft);
+      notify("ok", `已保存技能「${saved.name}」`);
+      await load(saved.id);
+      await onRefresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!draft?.id) return;
+    const ok = await dialog.confirm({
+      title: "删除技能",
+      message: `删除「${draft.name}」？目录会移动到 backups，不会永久删除。`,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteSkill(draft.id);
+      notify("ok", "技能已删除");
+      await load();
+      await onRefresh();
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const toggleAgent = async (agentId: string) => {
+    if (!draft?.id) {
+      notify("info", "先保存技能，再分配给 Agent");
+      return;
+    }
+    const attached = !draft.agents.includes(agentId);
+    try {
+      const saved = await api.assignSkillAgent(draft.id, agentId, attached);
+      setDraft({ ...saved });
+      setSkills((list) => list.map((s) => (s.id === saved.id ? saved : s)));
+      await onRefresh();
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const installed = snapshot.agents.filter((a) => a.installed && a.id !== "__universal__");
+
+  return (
+    <div>
+      <div className="toolbar">
