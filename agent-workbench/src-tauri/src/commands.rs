@@ -791,21 +791,40 @@ fn start_todo_supervisor(
             match todo {
                 Some(t) if t.status == "done" => {
                     let _ = todos::set_supervised(&todo_id, false);
+                    assistant_task_update(
+                        &app,
+                        &task_id,
+                        "done",
+                        Some(&agent),
+                        "已按契约回写 todo_update done",
+                    );
                     let _ = app.emit(
                         "todo-supervised-done",
                         serde_json::json!({
                             "id": todo_id,
                             "project": project_name,
-                            "content": content
+                            "content": content,
+                            "agent": agent
                         }),
                     );
                     return;
                 }
-                None => return,
+                None => {
+                    let _ = todos::set_supervised(&todo_id, false);
+                    assistant_task_update(&app, &task_id, "failed", None, "待办已被删除");
+                    return;
+                }
                 _ => {}
             }
         }
         let _ = todos::set_supervised(&todo_id, false);
+        assistant_task_update(
+            &app,
+            &task_id,
+            "timeout",
+            None,
+            "24 小时内没有收到 todo_update done",
+        );
     });
 }
 
