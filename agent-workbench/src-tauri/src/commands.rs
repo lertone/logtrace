@@ -679,35 +679,107 @@ fn spawn_assistant_dispatch(app: tauri::AppHandle, todo_id: String) -> Result<St
         .ok_or("待办对应的项目未登记")?;
     ensure_project_allowed(&project)?;
 
-    let config = ledger::load_config();
-    let context = format!(
-        "项目：{}\n工作目录：{}\n待办：{}\n",
-        project.name, project.path, todo.content
+    let task_id = format!(
+        "task-{}-{}",
+        chrono::Local::now().format("%Y%m%d%H%M%S%3f"),
+        todo_id
     );
-    let ask = format!(
-        "请为下面这条待办写一份简洁执行简报（最多 6 行），包含：目标、具体步骤、验收标准、完成后必须回写 todo_update done。不要寒暄，不要输出代码块。\n\n待办：{}",
-        todo.content
+    let now = paths::now_iso();
+    assistant_task_upsert(
+        &app,
+        AssistantTaskView {
+            id: task_id.clone(),
+            todo_id: todo_id.clone(),
+            project: project.name.clone(),
+            content: todo.content.clone(),
+            agent: String::new(),
+            stage: "planning".into(),
+            message: "AI 正在拆解任务…".into(),
+            started_at: now.clone(),
+            updated_at: now,
+        },
     );
-    let ask_messages = vec![crate::models::AssistantMessage {
-        role: "user".into(),
-        content: ask,
-    }];
-    let brief = match crate::assistant::chat(&ask_messages, &config, &context).await {
-        Ok(text) => text.chars().take(800).collect::<String>(),
-        Err(_) => "1. 阅读项目契约与当前待办；\n2. 在项目目录内完成待办描述的工作；\n3. 自测并检查改动；\n4. 按契约追加一条本次任务汇总记录，并写 todo_update done。".to_string(),
-    };
 
-    let message = run_todo_inner(todo_id.clone(), None, Some(brief))?;
-    let _ = todos::set_supervised(&todo_id, true);
-    start_todo_supervisor(app, todo_id.clone(), project.name.clone(), todo.content.clone());
-    Ok(format!("AI 助理已拆解并派发：{message}"))
+    let app_bg = app.clone();
+    let task_id_bg = task_id.clone();
+    let todo_id_bg = todo_id.clone();
+    let project_name = project.name.clone();
+    let project_path = project.path.clone();
+    let todo_content = todo.content.clone();
+    tauri::async_runtime::spawn(async move {
+        let config = ledger::load_config();
+        let context = format!(
+            "项目：{}\n工作目录：{}\n待办：{}\n",
+            project_name, project_path, todo_content
+        );
+        let ask = format!(
+            "请为下面这条待办写一份简洁执行简报（最多 6 行），包含：目标、具体步骤、验收标准、完成后必须回写 todo_update done。不要寒暄，不要输出代码块。\n\n待办：{}",
+            todo_content
+        );
+        let ask_messages = vec![crate::models::AssistantMessage {
+            role: "user".into(),
+            content: ask,
+        }];
+        let brief = match crate::assistant::chat(&ask_messages, &config, &context).await {
+            Ok(text) => text.chars().take(800).collect::<String>(),
+            Err(_) => "1. 阅读项目契约与当前待办；\n2. 在项目目录内完成待办描述的工作；\n3. 自测并检查改动；\n4. 按契约追加一条本次任务汇总记录，并写 todo_update done。".to_string(),
+        };
+        assistant_task_update(
+            &app_bg,
+            &task_id_bg,
+            "launching",
+            None,
+            "正在选择项目原 Agent…",
+        );
+        match run_todo_inner(todo_id_bg.clone(), None, Some(brief)) {
+            Ok(outcome) => {
+                let stage = if outcome.mode == "cli" { "running" } else { "waiting" };
+                assistant_task_update(
+                    &app_bg,
+                    &task_id_bg,
+                    stage,
+                    Some(&outcome.agent),
+                    &outcome.message,
+                );
+                let _ = todos::set_supervised(&todo_id_bg, true);
+                start_todo_supervisor(
+                    app_bg,
+                    task_id_bg,
+                    todo_id_bg,
+                    project_name,
+                    todo_content,
+                    outcome.agent,
+                );
+            }
+            Err(err) => {
+                assistant_task_update(&app_bg, &task_id_bg, "failed", None, &err);
+            }
+        }
+    });
+
+    Ok(format!(
+        "AI 已接手：正在拆解「{}」。左侧任务面板会同步阶段、实际执行 Agent 和监督结果，你现在可以继续对话。",
+        todo.content.chars().take(40).collect::<String>()
+    ))
+}
+
+/// AI assistant takes a todo, asks the configured model for a short execution
+/// brief, dispatches it to the project's own Agent, and supervises completion.
+#[tauri::command]
+pub async fn assistant_dispatch_todo(
+    app: tauri::AppHandle,
+    todo_id: String,
+) -> Result<String, String> {
+    spawn_assistant_dispatch(app, todo_id)
 }
 
 fn start_todo_supervisor(
     app: tauri::AppHandle,
+    task_id: String,
     todo_id: String,
     project_name: String,
     content: String,
+    agent: String,
 ) {
     std::thread::spawn(move || {
         // Poll for up to 24 hours. Completion is still decided only by the
