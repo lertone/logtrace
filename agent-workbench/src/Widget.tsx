@@ -152,10 +152,6 @@ export function Widget() {
   const [flash, setFlash] = useState("");
   const [showTasks, setShowTasks] = useState(true);
   const [agentFilter, setAgentFilter] = useState("all");
-  const [opacity, setOpacity] = useState(() => {
-    const stored = Number(localStorage.getItem("logtrace.widget.opacity") ?? "100");
-    return Number.isFinite(stored) && stored >= 25 && stored <= 100 ? stored : 100;
-  });
   const [pinned, setPinned] = useState(false);
   const [mini, setMini] = useState(
     () => localStorage.getItem("logtrace.widget.mini") === "1",
@@ -186,11 +182,8 @@ export function Widget() {
 
   useEffect(() => {
     const stored = Number(localStorage.getItem("logtrace.widget.opacity") ?? "100");
-    if (Number.isFinite(stored) && stored >= 25 && stored <= 100) {
-      setOpacity(stored);
-    } else {
-      setOpacity(100);
-      localStorage.setItem("logtrace.widget.opacity", "100");
+    if (!Number.isFinite(stored) || stored < 25 || stored > 100) {
+      localStorage.removeItem("logtrace.widget.opacity");
     }
   }, []);
 
@@ -419,16 +412,8 @@ export function Widget() {
     }
   };
 
-  const changeOpacity = (value: number) => {
-    setOpacity(value);
-    localStorage.setItem("logtrace.widget.opacity", String(value));
-  };
-
   return (
-    <div
-      className={`widget-shell ${mini ? "widget-mini-mode" : "widget-tall"}`}
-      style={{ opacity: opacity / 100 }}
-    >
+    <div className={`widget-shell ${mini ? "widget-mini-mode" : "widget-tall"}`}>
       <div className="widget-card">
         <header
           className={`widget-head${pinned ? " pinned" : ""}`}
@@ -478,21 +463,6 @@ export function Widget() {
             </button>
           </div>
         </header>
-
-        {!mini && (
-          <div className="widget-opacity-row">
-            <span>透明度</span>
-            <input
-              type="range"
-              min={25}
-              max={100}
-              step={5}
-              value={opacity}
-              onChange={(e) => changeOpacity(Number(e.target.value))}
-            />
-            <em>{opacity}%</em>
-          </div>
-        )}
 
         {!mini && (
           <div className="widget-stats">
@@ -627,6 +597,7 @@ export function Widget() {
                     <span>
                       {todo.project}
                       {todo.status === "doing" ? " · 进行中" : ""}
+                      {todo.supervised ? " · AI 监督" : ""}
                     </span>
                   </div>
                   <div className="widget-todo-actions">
@@ -716,9 +687,8 @@ export function Widget() {
                       <div className="widget-task-actions">
                         <button
                           className="labeled"
-                          title="把这个工作目录登记为项目"
+                          title="把这个工作目录登记为项目；没有工作目录时会让你选择具体目录"
                           onClick={() => registerTask(s)}
-                          disabled={!s.cwd}
                         >
                           <ListPlus size={11} /> 登记
                         </button>

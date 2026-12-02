@@ -1062,18 +1062,57 @@ fn apply_widget_pin(app: &tauri::AppHandle, enabled: bool) -> Result<(), String>
     let win = app
         .get_webview_window("widget")
         .ok_or("桌面组件窗口未初始化")?;
-    // Pin keeps the widget on top and locks dragging; it no longer turns on
-    // click-through, so the pin button itself stays clickable to unpin.
-    if !enabled {
+    // Pinned = always on top + the body becomes click-through so the user can
+    // operate apps behind it. The top bar stays interactive: a small monitor
+    // re-enables hit testing only while the cursor is over that hot zone.
+    let _ = win.set_always_on_top(true);
+    WIDGET_PINNED.store(enabled, std::sync::atomic::Ordering::SeqCst);
+    if enabled {
+        let _ = win.set_ignore_cursor_events(true);
+        start_pin_monitor(app.clone());
+    } else {
         let _ = win.set_ignore_cursor_events(false);
     }
-    let _ = win.set_always_on_top(true);
-    WIDGET_PINNED.store(enabled, std::sync::atomic::Ordering::Relaxed);
     let _ = win.emit("widget-pin-changed", enabled);
     Ok(())
 }
 
 static WIDGET_PINNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WIDGET_PIN_MONITOR: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn start_pin_monitor(app: tauri::AppHandle) {
+    use std::sync::atomic::Ordering;
+    if WIDGET_PIN_MONITOR.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        while WIDGET_PINNED.load(Ordering::SeqCst) {
+            if let Some(win) = app.get_webview_window("widget") {
+                let scale = win.scale_factor().unwrap_or(1.0);
+                if let (Ok(cursor), Ok(pos), Ok(size)) = (
+                    win.cursor_position(),
+                    win.outer_position(),
+                    win.outer_size(),
+                ) {
+                    let in_x = cursor.x >= pos.x as f64
+                        && cursor.x <= (pos.x + size.width as i32) as f64;
+                    let in_y = cursor.y >= pos.y as f64
+                        && cursor.y <= (pos.y + size.height as i32) as f64;
+                    // Only the header (56 logical px) stays clickable.
+                    let hot =
+                        in_x && in_y && cursor.y <= pos.y as f64 + 56.0 * scale;
+                    let _ = win.set_ignore_cursor_events(!hot);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+        if let Some(win) = app.get_webview_window("widget") {
+            let _ = win.set_ignore_cursor_events(false);
+        }
+        WIDGET_PIN_MONITOR.store(false, Ordering::SeqCst);
+    });
+}
 
 /// Global hotkey (Ctrl+Alt+L) is kept as an extra escape hatch.
 pub fn toggle_widget_pin(app: &tauri::AppHandle) {
