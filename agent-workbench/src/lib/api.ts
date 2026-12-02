@@ -7,7 +7,10 @@ import type {
   AppInfo,
   AssistantStatus,
   AssistantChatMessage,
+  AssistantMode,
   AssistantTask,
+  SkillView,
+  TaskPersona,
   CleanupResult,
   Config,
   DetectedAgent,
@@ -84,9 +87,19 @@ export const api = {
     invoke<AssistantStatus>("assistant_set_key", { key }),
   assistantChat: (messages: AssistantChatMessage[]) =>
     invoke<string>("assistant_chat", { messages }),
-  assistantManage: (messages: AssistantChatMessage[]) =>
-    invoke<ManagerReply>("assistant_manage", { messages }),
+  assistantManage: (messages: AssistantChatMessage[], mode: AssistantMode) =>
+    invoke<ManagerReply>("assistant_manage", { messages, mode }),
   listAssistantTasks: () => invoke<AssistantTask[]>("list_assistant_tasks"),
+  listSkills: () => invoke<SkillView[]>("list_skills"),
+  readSkill: (id: string) => invoke<SkillView>("read_skill", { id }),
+  saveSkill: (skill: SkillView) => invoke<SkillView>("save_skill", { skill }),
+  deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),
+  assignSkillAgent: (id: string, agentId: string, attached: boolean) =>
+    invoke<SkillView>("assign_skill_agent", { id, agentId, attached }),
+  getTaskPersona: (todoId: string) =>
+    invoke<TaskPersona>("get_task_persona", { todoId }),
+  saveTaskPersona: (todoId: string, persona: TaskPersona) =>
+    invoke<TaskPersona>("save_task_persona", { todoId, persona }),
   suggestCommitMessage: (projectId: string) =>
     invoke<string>("suggest_commit_message", { projectId }),
   importGitHistory: (projectId: string, limit = 100) =>

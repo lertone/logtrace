@@ -145,14 +145,44 @@ export interface ManagerAction {
 
 export interface ManagerReply {
   reply: string;
+  thinking: string[];
   actions: ManagerAction[];
 }
 
 export interface AssistantChatMessage {
   role: "user" | "assistant";
   content: string;
+  thinking?: string[];
   actions?: ManagerAction[];
+  elapsedMs?: number;
+  error?: boolean;
 }
+
+export interface AssistantConversation {
+  id: string;
+  title: string;
+  messages: AssistantChatMessage[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SkillView {
+  id: string;
+  name: string;
+  description: string;
+  triggers: string;
+  agents: string[];
+  content: string;
+  path: string;
+  updatedAt: string;
+}
+
+export interface TaskPersona {
+  content: string;
+  skillIds: string[];
+}
+
+export type AssistantMode = "read" | "manage" | "execute";
 
 export interface AssistantTask {
   id: string;
