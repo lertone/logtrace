@@ -171,13 +171,12 @@ fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String
         .unwrap_or_else(|| format!("{project_name}.todos.md"));
     let persona = persona_section(agent_id);
     let skill_index = skills_section(agent_id);
-    let generated = paths::now_iso();
     format!(
         r#"{MARKER_CURRENT}
 ## Agent Ledger 记账契约（自动记录 · v3）
 
 > 本小节由 Log Trace 注入，为 `{project_name}` 项目建立记录契约；请保留标记行。
-> 生成时间：{generated}。如果界面显示的人设池与本文件不一致，请重新打开本文件或让用户点「同步人设到最近项目」。
+> 如果界面显示的人设池与本文件不一致，请重新打开本文件或让用户点「同步人设到最近项目」。
 
 **会话开始时**
 
