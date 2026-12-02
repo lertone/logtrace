@@ -1317,6 +1317,142 @@ fn manager_execute(
                 result.removed, result.freed
             ))
         }
+        "list_skills" => {
+            let list = crate::skills::list();
+            Ok(list
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{} | {} | agents={} | {}",
+                        s.id, s.name, s.agents.join(","), s.description
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "list_entries" => {
+            let entries = ledger::load_entries();
+            Ok(entries
+                .iter()
+                .rev()
+                .filter(|e| e.kind != "injection" && e.kind != "workspace_change")
+                .take(20)
+                .map(|e| {
+                    format!(
+                        "{} | {} | {} | {}",
+                        e.project, e.kind, e.agent, e.summary.replace('\n', " ")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "read_skill" => {
+            let id = manager_arg(args, "skill_id")
+                .or_else(|| manager_arg(args, "id"))
+                .ok_or("缺少 skill_id；请先调用 list_skills")?;
+            let skill = crate::skills::get(&id).ok_or("技能不存在")?;
+            Ok(format!(
+                "{}（{}）\n{}\n\n{}",
+                skill.name,
+                skill.id,
+                skill.description,
+                crate::skills::excerpt(&skill.content, 3000)
+            ))
+        }
+        "get_task_persona" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
+            let persona = crate::task_personas::get(&todo_id);
+            Ok(format!(
+                "任务人设：{}\n技能：{}",
+                if persona.content.is_empty() {
+                    "（空）"
+                } else {
+                    &persona.content
+                },
+                persona.skill_ids.join(",")
+            ))
+        }
+        "save_task_persona" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
+            let content = manager_arg(args, "content").unwrap_or_default();
+            let skill_ids = args
+                .get("skill_ids")
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let saved = crate::task_personas::save(
+                &todo_id,
+                TaskPersona {
+                    content,
+                    skill_ids,
+                },
+            )?;
+            Ok(format!(
+                "已保存 todo:{todo_id} 的任务人设与 {} 个技能",
+                saved.skill_ids.len()
+            ))
+        }
+        "attach_skill_to_todo" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
+            let skill_id = manager_arg(args, "skill_id").ok_or("缺少 skill_id")?;
+            let mut persona = crate::task_personas::get(&todo_id);
+            if !persona.skill_ids.contains(&skill_id) {
+                persona.skill_ids.push(skill_id.clone());
+            }
+            crate::task_personas::save(&todo_id, persona)?;
+            Ok(format!("已把技能 {skill_id} 附加到 todo:{todo_id}"))
+        }
+        "run_todo" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
+            let agent_id = manager_arg(args, "agent_id");
+            let outcome = run_todo_inner(
+                todo_id.clone(),
+                agent_id,
+                Some("由 AI 管理者直接执行；完成后必须回写 todo_update done。".into()),
+            )?;
+            Ok(outcome.message)
+        }
+        "delete_todo" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
+            delete_todo(todo_id.clone())?;
+            crate::task_personas::remove(&todo_id);
+            Ok(format!("已删除 todo:{todo_id}（账本先备份）"))
+        }
+        "update_project_brief" => {
+            let project = manager_project(args)?;
+            let content = manager_arg(args, "content").ok_or("缺少 content")?;
+            save_project_brief(project.id, content)?;
+            Ok(format!("已更新项目「{}」的 Inbox 简报", project.name))
+        }
+        "create_project" => {
+            let path = manager_arg(args, "path").ok_or("缺少项目目录 path")?;
+            let project = projects::add_project(&path)?;
+            let _ = injector::inject(&project, &project.agents, false);
+            Ok(format!("已登记项目「{}」（{}）", project.name, project.id))
+        }
+        "set_project_agent" => {
+            let project = manager_project(args)?;
+            let agent_id = manager_arg(args, "agent_id").ok_or("缺少 agent_id")?;
+            let mut all = projects::load_projects();
+            if let Some(item) = all.iter_mut().find(|p| p.id == project.id) {
+                item.agents = vec![agent_id.clone()];
+            }
+            projects::save_projects(&all)?;
+            refresh_all_contracts();
+            Ok(format!(
+                "已把项目「{}」的执行 Agent 设为 {agent_id}",
+                project.name
+            ))
+        }
+        "preview_todo_agent" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
+            preview_todo_agent(todo_id)
+        }
         other => Err(format!("未知工具「{other}」；可用工具见系统提示")),
     }
 }
