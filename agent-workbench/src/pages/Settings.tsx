@@ -20,12 +20,13 @@ import type {
   AppInfo,
   AssistantStatus,
   Config,
+  GatewayStatus,
   GithubConfigView,
   Snapshot,
 } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
-import { shortPath } from "../lib/format";
+import { shortPath, copyText } from "../lib/format";
 import { useAssistant } from "../lib/assistant-store";
 
 function fmtSize(bytes: number): string {
@@ -183,6 +184,8 @@ export function Settings({
   const [assistant, setAssistant] = useState<AssistantStatus | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
+  const [gateway, setGateway] = useState<GatewayStatus | null>(null);
+  const [gatewayBusy, setGatewayBusy] = useState(false);
   const dialog = useDialog();
   const { refreshStatus: refreshAssistantStatus } = useAssistant();
 
@@ -209,11 +212,32 @@ export function Settings({
     loadGithub();
     api.aclStatus().then(setAcl).catch(() => {});
     api.assistantStatus().then(setAssistant).catch(() => {});
+    api.gatewayStatus().then(setGateway).catch(() => {});
   }, []);
 
   useEffect(() => {
     setDraft(snapshot.config);
   }, [snapshot.config]);
+
+  const saveGateway = async () => {
+    setGatewayBusy(true);
+    try {
+      const saved = await api.updateConfig(draft);
+      setDraft(saved);
+      const status = await api.gatewayRestart();
+      setGateway(status);
+      notify(
+        status.running ? "ok" : "info",
+        status.running
+          ? `网关已监听 127.0.0.1:${status.port}`
+          : "网关已关闭",
+      );
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setGatewayBusy(false);
+    }
+  };
 
   const saveConfig = async () => {
     setSaving(true);
@@ -605,6 +629,106 @@ export function Settings({
                 启用
               </label>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="section-head">
+        <h2>
+          <Cloud size={15} /> 用量网关
+        </h2>
+        <span className="hint">
+          本机 Agent 统一计量；默认开启，换电脑也随应用启动
+        </span>
+      </div>
+      <div className="panel" style={{ marginBottom: 18 }}>
+        <div className="panel-body" style={{ paddingTop: 12 }}>
+          <div className="switch-row">
+            <div>
+              <strong style={{ fontSize: 12.5 }}>本机网关</strong>
+              <div className="muted small" style={{ marginTop: 3, lineHeight: 1.7 }}>
+                {gateway?.detail || "读取中…"} 今日 {gateway?.requestsToday ?? 0} 次请求 ·{" "}
+                {gateway?.tokensToday ?? 0} tok
+              </div>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={draft.gatewayEnabled}
+                onChange={(e) =>
+                  setDraft({ ...draft, gatewayEnabled: e.target.checked })
+                }
+              />
+              启用
+            </label>
+          </div>
+          <div className="config-grid" style={{ marginTop: 10 }}>
+            <div className="field">
+              <label>端口</label>
+              <input
+                className="input"
+                type="number"
+                value={draft.gatewayPort}
+                onChange={(e) =>
+                  setDraft({ ...draft, gatewayPort: Number(e.target.value) || 8787 })
+                }
+              />
+            </div>
+            <div className="field">
+              <label>OpenAI 上游</label>
+              <input
+                className="input"
+                value={draft.gatewayOpenaiUpstream}
+                onChange={(e) =>
+                  setDraft({ ...draft, gatewayOpenaiUpstream: e.target.value })
+                }
+                placeholder="https://api.openai.com"
+              />
+            </div>
+            <div className="field">
+              <label>Anthropic 上游</label>
+              <input
+                className="input"
+                value={draft.gatewayAnthropicUpstream}
+                onChange={(e) =>
+                  setDraft({ ...draft, gatewayAnthropicUpstream: e.target.value })
+                }
+                placeholder="https://api.anthropic.com"
+              />
+            </div>
+          </div>
+          <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
+            <button className="btn primary sm" onClick={saveGateway} disabled={gatewayBusy}>
+              {gatewayBusy ? "重启中…" : "保存并重启网关"}
+            </button>
+            {gateway?.running && (
+              <>
+                <button
+                  className="btn ghost sm"
+                  onClick={async () => {
+                    const ok = await copyText(gateway.openaiBase);
+                    notify(ok ? "ok" : "error", ok ? "已复制 OpenAI 网关地址" : "复制失败");
+                  }}
+                >
+                  复制 OpenAI 地址
+                </button>
+                <button
+                  className="btn ghost sm"
+                  onClick={async () => {
+                    const ok = await copyText(gateway.anthropicBase);
+                    notify(ok ? "ok" : "error", ok ? "已复制 Anthropic 网关地址" : "复制失败");
+                  }}
+                >
+                  复制 Anthropic 地址
+                </button>
+              </>
+            )}
+          </div>
+          <div className="muted small" style={{ marginTop: 10, lineHeight: 1.8 }}>
+            其它应用把 Base URL 填成 <span className="mono">{gateway?.openaiBase || "http://127.0.0.1:8787/v1"}</span>{" "}
+            或 <span className="mono">{gateway?.anthropicBase || "http://127.0.0.1:8787"}</span> 即可；
+            想按项目归属，用 <span className="mono">/p/&lt;项目&gt;/v1</span> 前缀。Log Trace
+            启动的 CLI 会自动带项目前缀，不需要手填。
           </div>
         </div>
       </div>
