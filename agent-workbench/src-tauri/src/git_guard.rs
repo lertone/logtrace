@@ -322,6 +322,7 @@ pub fn execute_proposal(
     proposal: &ProposalView,
     config: &Config,
     message_override: Option<String>,
+    automatic: bool,
 ) -> Result<ActionResult, String> {
     if proposal.decision == "block" {
         return Err(format!(
@@ -339,29 +340,74 @@ pub fn execute_proposal(
         ));
     }
 
-    let scoped: Vec<&str> = proposal
-        .file_list
-        .iter()
-        .filter(|f| std::path::Path::new(&project.path).join(f).exists())
-        .map(|f| f.as_str())
-        .collect();
-    if scoped.is_empty() {
-        git(&project.path, &["add", "-A"]).map_err(|e| format!("暂存变更失败：{e}"))?;
-    } else {
-        let mut args: Vec<&str> = vec!["add", "-A", "--"];
-        args.extend(scoped.iter().copied());
-        git(&project.path, &args).map_err(|e| format!("暂存变更失败：{e}"))?;
+    // Refuse to mix in changes the user already staged for something else.
+    let before_staged = staged_files(&project.path);
+    if !before_staged.is_empty() {
+        return Err(
+            "暂存区已有其他改动。请先提交或取消暂存，再审批这条建议，避免把无关文件混进提交。"
+                .into(),
+        );
     }
+    let base = std::path::Path::new(&project.path);
+    let mut scoped: Vec<&str> = Vec::new();
+    for raw in &proposal.file_list {
+        let relative = raw.trim().replace('/', std::path::MAIN_SEPARATOR_STR);
+        if relative.is_empty() || relative.starts_with('-') {
+            return Err(format!("提交建议包含非法路径：{raw}"));
+        }
+        let target = base.join(&relative);
+        let canonical_base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+        let canonical_target = match std::fs::canonicalize(&target) {
+            Ok(path) => path,
+            // Deleted files cannot be canonicalized; validate their parent.
+            Err(_) => {
+                let parent = target.parent().unwrap_or(base);
+                let name = target.file_name().map(|n| n.to_owned());
+                match (std::fs::canonicalize(parent), name) {
+                    (Ok(parent), Some(name)) => parent.join(name),
+                    _ => target.clone(),
+                }
+            }
+        };
+        if !canonical_target.starts_with(&canonical_base) {
+            return Err(format!("提交建议路径越出项目目录：{raw}"));
+        }
+        scoped.push(raw.trim());
+    }
+    if scoped.is_empty() {
+        return Err("提交建议没有文件列表，已拒绝暂存（不会退回 git add -A）。".into());
+    }
+    let mut args: Vec<&str> = vec!["add", "-A", "--"];
+    args.extend(scoped.iter().copied());
+    git(&project.path, &args).map_err(|e| format!("暂存变更失败：{e}"))?;
     let files = staged_files(&project.path);
     if files.is_empty() {
         return Err("暂存区没有可提交的变更。".into());
     }
     let scale = staged_scale(&project.path);
-    if scale.lines > config.split_above_lines || scale.files > config.split_above_files {
+    let actual = ledger::threshold_decision(scale.lines, scale.files, config);
+    if actual == "block" {
+        let _ = git(&project.path, &["reset", "-q"]);
         return Err(format!(
             "实际暂存规模 {} 行 / {} 文件，超过拆分阈值（{} 行 / {} 文件），已阻断。",
             scale.lines, scale.files, config.split_above_lines, config.split_above_files
         ));
+    }
+    if automatic && actual != "auto" {
+        let _ = git(&project.path, &["reset", "-q"]);
+        let note = format!(
+            "实际规模 {} 行 / {} 文件，超出自动阈值，已转为人工确认",
+            scale.lines, scale.files
+        );
+        let _ = ledger::set_proposal_state(
+            &proposal.id,
+            ProposalState {
+                status: "pending".into(),
+                note: note.clone(),
+                ..Default::default()
+            },
+        );
+        return Err(note);
     }
 
     let report = crate::security::scan_staged(&project.path, &project.name);
