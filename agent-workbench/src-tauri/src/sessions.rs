@@ -399,9 +399,122 @@ fn scan_workbuddy(out: &mut Vec<AgentSession>, dir: PathBuf, agent_id: &str, age
     }
 }
 
+fn read_head(path: &Path, bytes: u64) -> String {
+    let Ok(file) = File::open(path) else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    let _ = file.take(bytes).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn read_tail(path: &Path, bytes: u64) -> String {
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return String::new();
+    };
+    let start = meta.len().saturating_sub(bytes);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    let _ = file.read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    if start == 0 {
+        return text;
+    }
+    // Drop the first line: the byte offset may land in the middle of a UTF-8
+    // character or a JSON line.
+    text.split_once('\n')
+        .map(|(_, rest)| rest.to_string())
+        .unwrap_or_default()
+}
+
+/// Codex records cumulative thread usage in `token_usage_record` lines. We
+/// only read the file head (for cwd) and tail (for the last cumulative total),
+/// so a 50 MB rollout does not get parsed line by line.
+fn codex_usage_map() -> HashMap<String, (String, i64)> {
+    let mut map: HashMap<String, (String, i64)> = HashMap::new();
+    let dir = paths::home().join(".codex").join("sessions");
+    for file in newest_files(&dir, "jsonl", 48) {
+        // session_meta includes the full base instructions and routinely
+        // exceeds 12 KB; read enough to keep that first JSON line complete.
+        let head = read_head(&file, 128 * 1024);
+        let mut cwd = String::new();
+        let mut ids: Vec<String> = Vec::new();
+        for line in head.lines() {
+            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            if v.get("type").and_then(|x| x.as_str()) != Some("session_meta") {
+                continue;
+            }
+            let payload = v.get("payload").cloned().unwrap_or_default();
+            if let Some(c) = payload.get("cwd").and_then(|x| x.as_str()) {
+                cwd = c.to_string();
+            }
+            for key in ["session_id", "id"] {
+                if let Some(id) = payload.get(key).and_then(|x| x.as_str()) {
+                    if !id.is_empty() && !ids.iter().any(|x| x == id) {
+                        ids.push(id.to_string());
+                    }
+                }
+            }
+            break;
+        }
+        if ids.is_empty() {
+            continue;
+        }
+        let tail = read_tail(&file, 512 * 1024);
+        let mut total = 0i64;
+        let mut usage_ids: Vec<String> = Vec::new();
+        for line in tail.lines() {
+            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            if v.get("type").and_then(|x| x.as_str()) != Some("token_usage_record") {
+                continue;
+            }
+            let Some(payload) = v.get("payload") else { continue };
+            let usage = payload
+                .get("thread_token_usage")
+                .or_else(|| payload.get("turn_token_usage"))
+                .or_else(|| payload.get("usage"));
+            if let Some(usage) = usage {
+                total = usage
+                    .get("total_tokens")
+                    .and_then(|x| x.as_i64())
+                    .unwrap_or_else(|| {
+                        usage.get("input_tokens").and_then(|x| x.as_i64()).unwrap_or(0)
+                            + usage.get("output_tokens").and_then(|x| x.as_i64()).unwrap_or(0)
+                    });
+            }
+            for key in ["thread_id", "session_id"] {
+                if let Some(id) = payload.get(key).and_then(|x| x.as_str()) {
+                    if !id.is_empty() && !usage_ids.iter().any(|x| x == id) {
+                        usage_ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+        for id in ids.iter().chain(usage_ids.iter()) {
+            map.entry(id.clone())
+                .and_modify(|(known_cwd, known_total)| {
+                    if total > *known_total {
+                        *known_total = total;
+                    }
+                    if known_cwd.is_empty() {
+                        *known_cwd = cwd.clone();
+                    }
+                })
+                .or_insert_with(|| (cwd.clone(), total));
+        }
+    }
+    map
+}
+
 fn scan_codex(out: &mut Vec<AgentSession>) {
     let path = paths::home().join(".codex").join("session_index.jsonl");
     let Ok(file) = File::open(&path) else { return };
+    let usage = codex_usage_map();
     let reader = BufReader::new(file.take(2 * 1024 * 1024));
     for line in reader.lines().flatten().take(400) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
