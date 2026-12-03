@@ -3016,7 +3016,98 @@ pub fn decide_proposal(
 }
 
 #[tauri::command]
-pub fn run_secret_scan(project_id: String) -> Result<ScanReport, String> {
+pub fn send_proposal_to_agent(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    proposal_id: String,
+    requirement: Option<String>,
+) -> Result<ActionResult, String> {
+    require_main_window(&window)?;
+    let config = ledger::load_config();
+    let projects_list = projects::load_projects();
+    let entries = ledger::load_entries();
+    let proposals = ledger::build_proposals(&projects_list, &entries, &config);
+    let proposal = proposals
+        .iter()
+        .find(|p| p.id == proposal_id)
+        .ok_or("提交建议不存在")?;
+    let project = projects_list
+        .iter()
+        .find(|p| p.path == proposal.project_path)
+        .or_else(|| projects_list.iter().find(|p| p.name == proposal.project))
+        .ok_or("未找到该建议对应的已登记项目")?
+        .clone();
+    ensure_project_allowed(&project)?;
+
+    let request = requirement.unwrap_or_default().trim().to_string();
+    let requirement_text = if request.is_empty() {
+        format!(
+            "这次改动 {} 行 / {} 文件，超过拆分阈值（{} 行 / {} 文件）。请按功能或目录拆成多个单一意图的小提交，每次不超过 {} 行、{} 文件；不要 push。",
+            proposal.lines,
+            proposal.files,
+            config.split_above_lines,
+            config.split_above_files,
+            config.split_above_lines,
+            config.split_above_files
+        )
+    } else {
+        format!(
+            "{request}\n当前拆分阈值：{} 行 / {} 文件；如超过请先拆分再提交。",
+            config.split_above_lines, config.split_above_files
+        )
+    };
+    let content = format!(
+        "处理提交建议「{}」：{}。要求：{} 完成后回写 todo done；不要自行 push。",
+        proposal.message, proposal.summary, requirement_text
+    );
+    let todo_entry = ledger::append_quick_note(&project.name, "todo", &content)?;
+    ledger::set_proposal_state(
+        &proposal.id,
+        ProposalState {
+            status: "split".into(),
+            decided_at: paths::now_iso(),
+            commit_hash: String::new(),
+            note: format!("已交给项目 Agent 处理：{requirement_text}"),
+        },
+    )?;
+
+    let todo_id = todo_entry.id.clone();
+    let outcome = run_todo_inner(todo_id.clone(), None, Some(requirement_text))?;
+    watch_project_result(
+        app.clone(),
+        todo_id.clone(),
+        outcome.project_path.clone(),
+        outcome.project_name.clone(),
+    );
+    if let Some(marker) = outcome.exit_marker.clone() {
+        watch_manual_todo_exit(
+            app,
+            todo_id.clone(),
+            marker,
+            outcome.project_path.clone(),
+            outcome.project_name.clone(),
+        );
+    }
+    Ok(ActionResult {
+        ok: true,
+        message: format!(
+            "已创建待办 todo:{todo_id} 并交给「{}」处理。完成后待办会自动结束；新的提交建议会回到审批列表。",
+            if outcome.agent.is_empty() {
+                "项目 Agent"
+            } else {
+                &outcome.agent
+            }
+        ),
+        commit_hash: String::new(),
+    })
+}
+
+#[tauri::command]
+pub fn run_secret_scan(
+    window: tauri::WebviewWindow,
+    project_id: String,
+) -> Result<ScanReport, String> {
+    require_main_window(&window)?;
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
     ensure_project_allowed(&project)?;
     if !git_guard::is_git(&project.path) {
@@ -3026,14 +3117,22 @@ pub fn run_secret_scan(project_id: String) -> Result<ScanReport, String> {
 }
 
 #[tauri::command]
-pub fn install_guard(project_id: String) -> Result<GuardResult, String> {
+pub fn install_guard(
+    window: tauri::WebviewWindow,
+    project_id: String,
+) -> Result<GuardResult, String> {
+    require_main_window(&window)?;
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
     ensure_project_allowed(&project)?;
     security::install_precommit_hook(&project)
 }
 
 #[tauri::command]
-pub fn push_project(project_id: String) -> Result<ActionResult, String> {
+pub fn push_project(
+    window: tauri::WebviewWindow,
+    project_id: String,
+) -> Result<ActionResult, String> {
+    require_main_window(&window)?;
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
     ensure_project_allowed(&project)?;
     git_guard::push_project(&project)
@@ -3221,21 +3320,46 @@ pub fn get_commits(project_id: String, limit: usize) -> Result<Vec<GitCommit>, S
 
 #[tauri::command]
 pub fn open_path(path: String) -> Result<(), String> {
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Err("不支持网络路径".into());
+    }
     let p = Path::new(&path);
     if !p.exists() {
         return Err("路径不存在".into());
     }
+    let canonical = fs::canonicalize(p).map_err(|_| "路径不存在")?;
+    let ledger = paths::ledger_home();
+    // User-initiated folder open is safe for any existing local directory
+    // (session cwds often are not registered projects). Files stay restricted
+    // to registered projects / the ledger data directory.
+    let allowed = canonical.is_dir()
+        || canonical.starts_with(&ledger)
+        || projects::load_projects()
+            .iter()
+            .any(|project| canonical.starts_with(Path::new(&project.path)));
+    if !allowed {
+        return Err("只能打开本地目录、已登记项目或 Log Trace 数据目录".into());
+    }
     #[cfg(windows)]
     {
         let mut cmd = Command::new("explorer");
-        cmd.arg(&path);
+        if canonical.is_dir() {
+            cmd.arg(&canonical);
+        } else {
+            cmd.arg(format!("/select,{}", canonical.display()));
+        }
         cmd.creation_flags(0x08000000);
         cmd.spawn().map_err(|e| e.to_string())?;
     }
     #[cfg(not(windows))]
     {
         let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        Command::new(opener).arg(&path).spawn().map_err(|e| e.to_string())?;
+        let target = if canonical.is_dir() {
+            canonical.clone()
+        } else {
+            canonical.parent().unwrap_or(&canonical).to_path_buf()
+        };
+        Command::new(opener).arg(target).spawn().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
