@@ -102,8 +102,9 @@ function loadConversations(): AssistantConversation[] {
 }
 
 function loadMode(): AssistantMode {
+  // Never restore execute permission across restarts; it must be re-chosen.
   const raw = localStorage.getItem(MODE_KEY);
-  if (raw === "read" || raw === "execute" || raw === "manage") return raw;
+  if (raw === "read" || raw === "manage") return raw;
   return "manage";
 }
 
