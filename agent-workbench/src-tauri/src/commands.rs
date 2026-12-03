@@ -1962,6 +1962,138 @@ fn read_local_text(path: &str) -> Result<String, String> {
     Ok(redacted.chars().take(20000).collect())
 }
 
+fn looks_secret_path(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    name.starts_with(".env")
+        || [
+            "id_rsa",
+            "id_ed25519",
+            "id_ecdsa",
+            "credentials",
+            "github.json",
+            ".netrc",
+            ".npmrc",
+            "hosts.yml",
+            "config.json",
+        ]
+        .iter()
+        .any(|needle| name == *needle)
+        || ["token", "secret", "credential", ".pem", ".key", ".kdbx"]
+            .iter()
+            .any(|needle| name.contains(needle))
+}
+
+fn manager_write_path(raw: &str) -> Result<PathBuf, String> {
+    let mut path = PathBuf::from(raw.trim());
+    if !path.is_absolute() {
+        path = paths::home().join(path);
+    }
+    if looks_secret_path(&path) {
+        return Err("该路径可能包含凭据，已拒绝写入".into());
+    }
+    let lower = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    let home = paths::home().to_string_lossy().replace('/', "\\").to_lowercase();
+    let inside_project = projects::load_projects()
+        .iter()
+        .any(|p| lower.starts_with(&p.path.replace('/', "\\").to_lowercase()));
+    if !lower.starts_with(&home) && !inside_project {
+        return Err("只能写入用户目录或已登记项目".into());
+    }
+    Ok(path)
+}
+
+fn run_shell_command(command: &str, cwd: Option<String>) -> Result<String, String> {
+    let lower = command.to_lowercase();
+    for blocked in [
+        ".ssh",
+        "id_rsa",
+        "id_ed25519",
+        "credentials",
+        "github.json",
+        ".npmrc",
+        ".netrc",
+        "format c:",
+        "shutdown",
+        "restart-computer",
+        "remove-item -recurse c:\\",
+        "rmdir /s c:\\",
+    ] {
+        if lower.contains(blocked) {
+            return Err(format!("命令包含受保护内容「{blocked}」，已拒绝执行"));
+        }
+    }
+    let dir = cwd
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(|| projects::load_projects().first().map(|p| PathBuf::from(&p.path)))
+        .unwrap_or_else(paths::home);
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", command])
+        .current_dir(&dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let mut child = cmd.spawn().map_err(|e| format!("启动命令失败：{e}"))?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(120) {
+            let _ = child.kill();
+            return Err("命令超时（120 秒）已终止；请拆分命令或加超时参数".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    use std::io::Read;
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    let mut err = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut err);
+    }
+    let mut text = out;
+    if !err.trim().is_empty() {
+        text.push_str("\n[stderr]\n");
+        text.push_str(&err);
+    }
+    let trimmed = text.trim();
+    let body = if trimmed.is_empty() {
+        format!("命令已执行（exit {}），无输出。", status.code().unwrap_or(-1))
+    } else {
+        trimmed.to_string()
+    };
+    Ok(body.chars().take(16000).collect())
+}
+
+fn fetch_url_text(url: &str) -> Result<String, String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("只允许 http/https URL".into());
+    }
+    let mut last = String::new();
+    for exe in ["curl.exe", "curl"] {
+        let mut cmd = Command::new(exe);
+        cmd.args(["-L", "--max-time", "30", "-sS", url]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                return Ok(text.chars().take(200000).collect());
+            }
+            Ok(out) => last = String::from_utf8_lossy(&out.stderr).into_owned(),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(format!("下载失败：{last}"))
+}
+
 fn manager_context() -> String {
     let mut out = String::new();
     let projects_list = projects::load_projects();
