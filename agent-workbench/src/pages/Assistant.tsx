@@ -89,6 +89,7 @@ export function Assistant({
   const [apiKey, setApiKey] = useState("");
   const [setupBusy, setSetupBusy] = useState(false);
   const [testNote, setTestNote] = useState("");
+  const [showAllActions, setShowAllActions] = useState(false);
   const [tasks, setTasks] = useState<AssistantTask[]>([]);
   const [dispatching, setDispatching] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -147,30 +148,30 @@ export function Assistant({
       ),
     [tasks],
   );
-  const recentTasks = useMemo(
+  const openTodos = useMemo(
     () =>
-      tasks
-        .filter(
-          (t) =>
-            !["planning", "launching", "running", "waiting"].includes(t.stage),
-        )
-        .slice(0, 3),
-    [tasks],
+      snapshot.todos
+        .filter((t) => t.status !== "done")
+        .sort((a, b) => {
+          const rank = (s: string) => (s === "doing" ? 0 : s === "failed" ? 1 : 2);
+          return rank(a.status) - rank(b.status);
+        })
+        .slice(0, 8),
+    [snapshot.todos],
   );
   const recentActions = useMemo(
     () => messages.flatMap((m) => m.actions ?? []).slice(-7).reverse(),
     [messages],
   );
 
-  const dispatchNext = async () => {
-    const todo = snapshot.todos.find((t) => t.status !== "done");
-    if (!todo) {
-      notify("info", "当前没有未完成待办");
+  const dispatchTodo = async (todoId: string) => {
+    if (mode !== "execute") {
+      notify("info", "先切到「执行」权限，AI 才能启动项目 Agent");
       return;
     }
     setDispatching(true);
     try {
-      const message = await api.assistantDispatchTodo(todo.id);
+      const message = await api.assistantDispatchTodo(todoId);
       notify("ok", message);
       await onRefresh();
     } catch (e) {
@@ -178,6 +179,15 @@ export function Assistant({
     } finally {
       setDispatching(false);
     }
+  };
+
+  const dispatchNext = async () => {
+    const todo = openTodos[0];
+    if (!todo) {
+      notify("info", "当前没有未完成待办");
+      return;
+    }
+    await dispatchTodo(todo.id);
   };
 
   const saveSetup = async () => {
@@ -265,7 +275,22 @@ export function Assistant({
         </div>
       </aside>
 
-      <section className="panel assistant-chat">
+      <section
+        className="panel assistant-chat"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("application/x-logtrace-todo")) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+          }
+        }}
+        onDrop={(e) => {
+          const id = e.dataTransfer.getData("application/x-logtrace-todo");
+          if (id) {
+            e.preventDefault();
+            dispatchTodo(id);
+          }
+        }}
+      >
         <div className="assistant-chat-head">
           <div>
             <h3>{active?.title || "新对话"}</h3>
@@ -344,7 +369,7 @@ export function Assistant({
                 <details className="assistant-think">
                   <summary>
                     <Brain size={11} /> 思考过程 ·{" "}
-                    {(message.thinking?.length ?? 0) + (message.actions?.length ?? 0)} 步
+                    {(message.thinking?.length ?? 0) + (message.actions?.length ?? 0)} 步 · 点击展开
                     <ChevronDown size={11} />
                   </summary>
                   <div className="assistant-think-steps">
@@ -392,6 +417,9 @@ export function Assistant({
                 <i />
                 <i />
                 <i />
+                <span className="muted small" style={{ marginLeft: 8 }}>
+                  正在思考并调用工具…
+                </span>
               </div>
             </div>
           )}
@@ -424,41 +452,73 @@ export function Assistant({
       <aside className="assistant-context">
         <div className="panel assistant-side-card">
           <h4>
-            <Bot size={12} /> AI 任务
-            <span className="count">{activeTasks.length} 运行中</span>
+            <Bot size={12} /> 待办
+            <span className="count">{openTodos.length} 条未完成</span>
           </h4>
-          {activeTasks.length === 0 && recentTasks.length === 0 && (
-            <div className="assistant-side-empty">暂无任务。可以派发一条待办。</div>
+          {openTodos.length === 0 ? (
+            <div className="assistant-side-empty">没有未完成待办。</div>
+          ) : (
+            openTodos.map((todo) => (
+              <div
+                className={`assistant-task-item todo-drag${todo.status === "doing" ? " doing" : ""}`}
+                key={todo.id}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData("application/x-logtrace-todo", todo.id);
+                  e.dataTransfer.effectAllowed = "copy";
+                }}
+                title="拖进左侧对话，或点「执行」让 AI 拆解并派发"
+              >
+                <div className="assistant-task-top">
+                  <span className={`assistant-task-stage ${todo.status}`}>
+                    {todo.status === "doing"
+                      ? "执行中"
+                      : todo.status === "failed"
+                        ? "失败"
+                        : "未开始"}
+                  </span>
+                  <span>{todo.project}</span>
+                  <span style={{ marginLeft: "auto" }}>{timeAgo(todo.updatedAt)}</span>
+                </div>
+                <div className="assistant-task-content">{todo.content}</div>
+                <div className="assistant-task-meta">
+                  {todo.executorAgent ? `执行：${todo.executorAgent}` : "执行：项目自动选择"}
+                  <button
+                    className="mini-btn"
+                    style={{ marginLeft: 8 }}
+                    disabled={dispatching || mode !== "execute"}
+                    onClick={() => dispatchTodo(todo.id)}
+                  >
+                    <Sparkles size={10} /> 执行
+                  </button>
+                </div>
+              </div>
+            ))
           )}
-          {[...activeTasks, ...recentTasks].map((task) => (
-            <div className="assistant-task-item" key={task.id}>
-              <div className="assistant-task-top">
-                <span className={`assistant-task-stage ${task.stage}`}>
-                  {TASK_STAGE_LABEL[task.stage] ?? task.stage}
-                </span>
-                <span>{task.project}</span>
-                <span style={{ marginLeft: "auto" }}>{timeAgo(task.updatedAt)}</span>
-              </div>
-              <div className="assistant-task-content">{task.content}</div>
-              <div className="assistant-task-meta">
-                {task.agent ? `执行：${task.agent}` : "执行：待选择"}
-                <br />
-                {task.message}
-              </div>
+          {activeTasks.length > 0 && (
+            <div className="assistant-running">
+              {activeTasks.map((task) => (
+                <div className="assistant-task-meta" key={task.id}>
+                  {TASK_STAGE_LABEL[task.stage] ?? task.stage} · {task.project} · {task.agent || "选择中"}
+                </div>
+              ))}
             </div>
-          ))}
+          )}
+          <p className="muted small" style={{ lineHeight: 1.7, margin: "8px 0 0" }}>
+            拖一条待办到对话区，AI 会拆解后交给项目自己的 Agent；切到「执行」权限才能派发。
+          </p>
           <button
             className="btn sm"
             style={{ marginTop: 10, width: "100%" }}
             onClick={dispatchNext}
-            disabled={dispatching || mode !== "execute"}
+            disabled={dispatching || mode !== "execute" || openTodos.length === 0}
             title={
               mode === "execute"
-                ? "派发下一条未完成待办"
+                ? "AI 拆解后交给项目原 Agent 执行"
                 : "切换到执行权限后才能派发"
             }
           >
-            <Sparkles size={12} /> {dispatching ? "派发中…" : "派发下一条待办"}
+            <Sparkles size={12} /> {dispatching ? "派发中…" : "AI 拆解并派发下一条"}
           </button>
         </div>
 
@@ -470,7 +530,7 @@ export function Assistant({
           {recentActions.length === 0 ? (
             <div className="assistant-side-empty">工具调用会显示在这里。</div>
           ) : (
-            recentActions.map((action, index) => (
+            (showAllActions ? recentActions : recentActions.slice(0, 3)).map((action, index) => (
               <div className="assistant-action-row" key={`${action.tool}-${index}`}>
                 <span className={`dot${action.ok ? "" : " fail"}`} />
                 <span>
