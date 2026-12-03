@@ -543,11 +543,142 @@ fn copy_text_to_clipboard(text: &str) {
     let _ = cmd.status();
 }
 
+fn clipboard_task_text(todo: &TodoView, project: &Project, todo_id: &str) -> String {
+    format!(
+        "Log Trace 待办 todo:{id}\n项目：{project}\n目录：{path}\n\n任务：{content}\n\n完成后：\n1. 在项目根目录写 .logtrace/todo-{id}.json，内容 {{\"status\":\"done\",\"summary\":\"一句话结果\"}}\n2. 向 ~/.agent-ledger/ledger.jsonl 追加一行 {{\"type\":\"todo_update\",\"project\":\"{project}\",\"agent\":\"<你的名称>\",\"todo_id\":\"{id}\",\"status\":\"done\"}}\n不要 commit / push。",
+        id = todo_id,
+        project = project.name,
+        path = project.path,
+        content = todo.content.replace('\n', " "),
+    )
+}
+
+/// Agents that cannot write `~/.agent-ledger` (sandboxed IDE chats) can still
+/// write inside the project. This turns `.logtrace/todo-<id>.json` into the
+/// missing todo_update so completion does not depend on home-directory access.
+fn consume_project_result(todo_id: &str, project_path: &str, project_name: &str) -> bool {
+    // Two watchers (manual + supervisor) may race on the same result file.
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let _guard = LOCK.get_or_init(|| Mutex::new(())).lock();
+    let file = Path::new(project_path)
+        .join(".logtrace")
+        .join(format!("todo-{todo_id}.json"));
+    let Ok(raw) = fs::read_to_string(&file) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let status = value
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("done");
+    if status != "done" && status != "failed" {
+        return false;
+    }
+    let agent = value
+        .get("agent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Agent");
+    let summary = value
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let update = crate::models::LedgerEntry {
+        kind: "todo_update".into(),
+        timestamp: paths::now_iso(),
+        project: project_name.to_string(),
+        agent: agent.to_string(),
+        todo_id: todo_id.to_string(),
+        status: status.to_string(),
+        summary: summary.clone(),
+        source: "workbench".into(),
+        ..Default::default()
+    };
+    if ledger::append_entry(&update).is_err() {
+        return false;
+    }
+    if !summary.trim().is_empty() {
+        let record = crate::models::LedgerEntry {
+            kind: "agent_record".into(),
+            timestamp: paths::now_iso(),
+            project: project_name.to_string(),
+            agent: agent.to_string(),
+            summary: summary.chars().take(80).collect(),
+            source: "workbench".into(),
+            ..Default::default()
+        };
+        let _ = ledger::append_entry(&record);
+    }
+    let _ = todos::update(todo_id, if status == "done" { "done" } else { "failed" }, None);
+    let _ = fs::remove_file(&file);
+    true
+}
+
+/// Watch the project result file for GUI agents (Copilot, Doubao, IDE chats)
+/// that never get a CLI exit marker. Stops as soon as the todo is done.
+fn watch_project_result(
+    app: tauri::AppHandle,
+    todo_id: String,
+    project_path: String,
+    project_name: String,
+) {
+    std::thread::spawn(move || {
+        for _ in 0..1800 {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let entries = ledger::load_entries();
+            match todos::build(&entries).into_iter().find(|t| t.id == todo_id) {
+                Some(t) if t.status == "done" => return,
+                None => return,
+                _ => {}
+            }
+            if consume_project_result(&todo_id, &project_path, &project_name) {
+                let _ = app.emit("ledger-changed", ());
+                return;
+            }
+        }
+    });
+}
+
+fn running_children() -> &'static Mutex<HashMap<String, u32>> {
+    static RUNNING: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+    RUNNING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[tauri::command]
+pub fn stop_todo(todo_id: String) -> Result<String, String> {
+    let pid = running_children()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&todo_id))
+        .ok_or("没有找到正在运行的进程（IDE/桌面 Agent 需要在该应用里停止）")?;
+    let mut cmd = std::process::Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| format!("停止进程失败：{e}"))?;
+    let _ = todos::update(&todo_id, "failed", None);
+    Ok(if out.status.success() {
+        format!("已停止该待办的 CLI 进程（PID {pid}）；待办标记为失败，可重试。")
+    } else {
+        format!("进程可能已退出（PID {pid}）；待办已标记为失败。")
+    })
+}
+
 struct RunTodoOutcome {
     message: String,
     agent: String,
     /// "cli" | "gui" | "folder"
     mode: &'static str,
+    /// Written by the launcher script when the CLI agent exits, so AI
+    /// supervision can stop waiting instead of polling for 24 hours.
+    exit_marker: Option<String>,
+    project_path: String,
+    project_name: String,
 }
 
 fn assistant_task_registry() -> &'static Mutex<Vec<AssistantTaskView>> {
@@ -1554,7 +1685,11 @@ fn manager_is_read_tool(tool: &str) -> bool {
             | "list_entries"
             | "get_task_persona"
             | "read_skill"
+            | "read_persona_file"
             | "preview_todo_agent"
+            | "search_skills"
+            | "search_files"
+            | "read_file"
     )
 }
 
