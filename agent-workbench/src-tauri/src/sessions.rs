@@ -438,6 +438,141 @@ fn scan_opencode_db(
             cwd: directory,
             updated_at: ms_to_iso(updated.max(created)),
             message_count: counts.get(&id).copied().unwrap_or(0) as usize,
+            tokens: tokens_map.get(&id).copied().unwrap_or(0),
+        });
+    }
+}
+
+/// CodeBuddy CN stores conversation metadata (not message bodies) in a small
+/// SQLite ItemTable. WorkBuddy uses a different store (~/.workbuddy), so this
+/// keeps the two products from being merged into one list.
+/// GitHub Copilot CLI/Desktop stores sessions, turns and usage in one SQLite
+/// file. This is where the local conversation history and token totals live.
+fn scan_copilot(out: &mut Vec<AgentSession>) {
+    use rusqlite::OpenFlags;
+    let db_path = paths::home().join(".copilot").join("session-store.db");
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return;
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT session_id, COUNT(*) FROM turns GROUP BY session_id") {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
+            for row in rows.flatten() {
+                counts.insert(row.0, row.1);
+            }
+        }
+    }
+    let mut tokens_map: HashMap<String, i64> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT session_id, COALESCE(SUM(COALESCE(input_tokens,0)+COALESCE(output_tokens,0)+COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)+COALESCE(reasoning_tokens,0)),0) FROM assistant_usage_events GROUP BY session_id",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
+            for row in rows.flatten() {
+                tokens_map.insert(row.0, row.1);
+            }
+        }
+    }
+    let Ok(mut stmt) =
+        conn.prepare("SELECT id, cwd, COALESCE(summary,''), updated_at FROM sessions ORDER BY updated_at DESC LIMIT 120")
+    else {
+        return;
+    };
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    }) else {
+        return;
+    };
+    for row in rows.flatten() {
+        let (id, cwd, summary, updated_at) = row;
+        if id.is_empty() || cwd.is_empty() {
+            continue;
+        }
+        let project = Path::new(&cwd)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let message_count = counts.get(&id).copied().unwrap_or(0) as usize;
+        let tokens = tokens_map.get(&id).copied().unwrap_or(0);
+        out.push(AgentSession {
+            id,
+            agent_id: "copilot-cli".into(),
+            agent: "GitHub Copilot".into(),
+            title: if summary.trim().is_empty() {
+                "Copilot 会话".into()
+            } else {
+                summary
+            },
+            project,
+            cwd,
+            updated_at,
+            message_count,
+            source: db_path.to_string_lossy().into_owned(),
+            tokens,
+        });
+    }
+}
+
+fn scan_codebuddy_db(
+    out: &mut Vec<AgentSession>,
+    db_path: PathBuf,
+    seen_ids: &mut HashSet<String>,
+) {
+    use rusqlite::OpenFlags;
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return;
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(400));
+    let Ok(mut stmt) =
+        conn.prepare("SELECT value FROM ItemTable WHERE key LIKE 'session:%' LIMIT 200")
+    else {
+        return;
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+        return;
+    };
+    for value in rows.flatten() {
+        let Ok(v) = serde_json::from_str::<Value>(&value) else {
+            continue;
+        };
+        let cwd = v.get("cwd").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if cwd.is_empty() || !Path::new(&cwd).is_dir() {
+            continue;
+        }
+        let id = v
+            .get("conversationId")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        if id.is_empty() || !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").trim();
+        let updated = v.get("updatedAt").and_then(|x| x.as_i64()).unwrap_or(0);
+        let project = Path::new(&cwd)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.push(AgentSession {
+            id,
+            agent_id: "codebuddy".into(),
+            agent: "CodeBuddy".into(),
+            title: if title.is_empty() {
             source: db_path.to_string_lossy().into_owned(),
         });
     }
