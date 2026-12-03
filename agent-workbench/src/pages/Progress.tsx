@@ -29,7 +29,16 @@ import {
 } from "lucide-react";
 import type { GitCommit, GithubRepoData, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
-import { copyText, fmtDate, fmtDateTime, fmtTime, kindMeta, timeAgo } from "../lib/format";
+import {
+  copyText,
+  fmtDate,
+  fmtDateTime,
+  fmtTime,
+  fmtTokens,
+  kindMeta,
+  projectLabel,
+  timeAgo,
+} from "../lib/format";
 
 function ChartTip({ active, payload }: any) {
   if (!active || !payload || payload.length === 0) return null;
@@ -47,8 +56,32 @@ function ChartTip({ active, payload }: any) {
         {meta.label}
         {e.versionTag && e.versionTag !== "unversioned" ? ` · ${e.versionTag}` : ""}
       </span>
+      {e.changeScale && (
+        <>
+          <br />
+          <span>
+            改动 +{e.changeScale.lines} 行 / {e.changeScale.files} 文件
+          </span>
+        </>
+      )}
     </div>
   );
+}
+
+/// One number per task so spikes are visible: changed lines dominate, files
+/// add weight because touching many files is usually a bigger change.
+function impactOf(entry: {
+  changeScale?: { lines: number; files: number } | null;
+  filesTouched?: string[];
+}) {
+  const scale = entry.changeScale;
+  if (scale && (scale.lines > 0 || scale.files > 0)) {
+    return Math.max(1, scale.lines + scale.files * 6);
+  }
+  if (entry.filesTouched && entry.filesTouched.length > 0) {
+    return Math.max(1, entry.filesTouched.length * 6);
+  }
+  return 1;
 }
 
 function CommitTip({ active, payload }: any) {
@@ -80,11 +113,12 @@ export function Progress({
   onOpenPath: (path: string) => void;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
 }) {
-  const [metric, setMetric] = useState<"records" | "versions">("records");
+  const [metric, setMetric] = useState<"impact" | "records" | "versions">("impact");
   const [commits, setCommits] = useState<GitCommit[]>([]);
   const [loadingCommits, setLoadingCommits] = useState(false);
   const [ghData, setGhData] = useState<GithubRepoData | null>(null);
   const [ghLoading, setGhLoading] = useState(false);
+  const commitSeq = useRef(0);
 
   const project =
     snapshot.projects.find((p) => p.id === selectedProjectId) ?? snapshot.projects[0];
@@ -132,7 +166,7 @@ export function Progress({
     return projectEntries.map((e, i) => ({
       ts: e.timestamp,
       label: `${fmtDate(e.timestamp)} ${fmtTime(e.timestamp)}`,
-      count: i + 1,
+      count: metric === "impact" ? impactOf(e) : i + 1,
       entry: e,
     }));
   }, [metric, projectEntries, commits]);
@@ -258,32 +292,38 @@ export function Progress({
 
   const loadCommits = async () => {
     if (!project) return;
+    const seq = ++commitSeq.current;
     setLoadingCommits(true);
     try {
       const list = await api.commits(project.id, 200);
+      if (seq !== commitSeq.current) return;
       setCommits(list);
       if (list.length === 0) notify("info", "该仓库还没有 Git 提交记录");
     } catch (e) {
-      notify("error", errText(e));
+      if (seq === commitSeq.current) notify("error", errText(e));
     } finally {
-      setLoadingCommits(false);
+      if (seq === commitSeq.current) setLoadingCommits(false);
     }
   };
 
   useEffect(() => {
+    const seq = ++commitSeq.current;
     setCommits([]);
     setGhData(null);
     if (project?.isGit) {
       api
         .commits(project.id, 200)
-        .then(setCommits)
+        .then((list) => {
+          if (seq === commitSeq.current) setCommits(list);
+        })
         .catch(() => {});
     }
   }, [project?.id]);
 
   const copyRestore = async (hash: string) => {
     if (!project) return;
-    const cmd = `git -C "${project.path}" checkout ${hash}`;
+    const safePath = project.path.replace(/'/g, "''");
+    const cmd = `git -C '${safePath}' checkout ${hash}`;
     const ok = await copyText(cmd);
     notify(ok ? "ok" : "error", ok ? "恢复命令已复制到剪贴板" : "复制失败，请手动复制");
   };
@@ -310,12 +350,15 @@ export function Progress({
               className={`chip-btn${p.id === project.id ? " active" : ""}`}
               onClick={() => onSelectProject(p.id)}
             >
-              {p.name}
+              {p.alias || p.name}
             </button>
           ))}
         </div>
         <div className="toolbar-right">
           <span className="chip mono">{project.currentVersion || "unversioned"}</span>
+          <span className="chip violet" title={`${project.tokenSessions} 个本地会话`}>
+            {fmtTokens(project.tokens)} tok
+          </span>
           <button className="btn ghost sm" onClick={() => onOpenPath(project.path)}>
             打开目录
           </button>
@@ -325,11 +368,16 @@ export function Progress({
       <div className="chart-card">
         <div className="chart-head">
           <div>
-            <h3>{project.name} · 累积进度</h3>
+            <h3>
+              {projectLabel(snapshot.projects, project.name)} ·{" "}
+              {metric === "impact" ? "改动强度" : "累积进度"}
+            </h3>
             <p>
-              {metric === "records"
-                ? "按任务汇总的累计记录（不含逐文件变更与注入事件）"
-                : "版本节点完全来自 Git 提交，一个 commit 一个节点"}
+              {metric === "impact"
+                ? "每条任务按「改动行数 + 文件数×6」计分，峰谷就是真实改动的大小"
+                : metric === "records"
+                  ? "按任务汇总的累计记录（不含逐文件变更与注入事件）"
+                  : "版本节点完全来自 Git 提交，一个 commit 一个节点"}
             </p>
             <span className="chart-shortcut-hint">
               滚轮缩放 · Shift+滚轮或拖拽平移 · ←/→ 平移 · +/- 缩放 · 0 恢复默认
@@ -384,6 +432,12 @@ export function Progress({
             </div>
             <div className="seg">
               <button
+                className={metric === "impact" ? "active" : ""}
+                onClick={() => setMetric("impact")}
+              >
+                改动强度
+              </button>
+              <button
                 className={metric === "records" ? "active" : ""}
                 onClick={() => setMetric("records")}
               >
@@ -421,8 +475,16 @@ export function Progress({
             <AreaChart data={visibleData} margin={{ top: 18, right: 16, left: -18, bottom: 4 }}>
               <defs>
                 <linearGradient id="progress-fill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#6ea8fe" stopOpacity={0.28} />
-                  <stop offset="100%" stopColor="#6ea8fe" stopOpacity={0.01} />
+                  <stop
+                    offset="0%"
+                    stopColor={metric === "impact" ? "#f0b25a" : "#6ea8fe"}
+                    stopOpacity={0.3}
+                  />
+                  <stop
+                    offset="100%"
+                    stopColor={metric === "impact" ? "#f0b25a" : "#6ea8fe"}
+                    stopOpacity={0.01}
+                  />
                 </linearGradient>
               </defs>
               <CartesianGrid stroke="#1e2530" strokeDasharray="3 5" vertical={false} />
@@ -445,13 +507,18 @@ export function Progress({
                 cursor={{ stroke: "#3a455a", strokeWidth: 1 }}
               />
               <Area
-                type="monotone"
+                type={metric === "impact" ? "linear" : "monotone"}
                 dataKey="count"
-                stroke="#6ea8fe"
+                stroke={metric === "impact" ? "#f0b25a" : "#6ea8fe"}
                 strokeWidth={2}
                 fill="url(#progress-fill)"
-                dot={{ r: 2.6, fill: "#0a0c10", stroke: "#6ea8fe", strokeWidth: 1.6 }}
-                activeDot={{ r: 4, fill: "#6ea8fe" }}
+                dot={{
+                  r: metric === "impact" ? 3 : 2.6,
+                  fill: "#0a0c10",
+                  stroke: metric === "impact" ? "#f0b25a" : "#6ea8fe",
+                  strokeWidth: 1.6,
+                }}
+                activeDot={{ r: 4, fill: metric === "impact" ? "#f0b25a" : "#6ea8fe" }}
                 isAnimationActive={false}
               />
             </AreaChart>
