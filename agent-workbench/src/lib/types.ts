@@ -132,7 +132,28 @@ export interface Config {
   assistantEnabled: boolean;
   assistantBaseUrl: string;
   assistantModel: string;
+  gatewayEnabled: boolean;
+  gatewayPort: number;
+  gatewayOpenaiUpstream: string;
+  gatewayAnthropicUpstream: string;
   widgetMini: boolean;
+}
+
+export interface GatewayStatus {
+  running: boolean;
+  port: number;
+  openaiBase: string;
+  anthropicBase: string;
+  openaiUpstream: string;
+  anthropicUpstream: string;
+  requestsToday: number;
+  tokensToday: number;
+  detail: string;
+}
+
+export interface PtyStatus {
+  running: boolean;
+  output: string;
 }
 
 export interface AssistantStatus {
