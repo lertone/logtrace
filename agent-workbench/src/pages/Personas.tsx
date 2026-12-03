@@ -521,6 +521,11 @@ export function Personas({
           </button>
         </div>
       </div>
+      <p className="hint" style={{ margin: "0 0 10px", lineHeight: 1.7 }}>
+        分配只建立关系；已经打开的旧会话不会自动重读人设。由 Log Trace
+        启动的任务会把当前人设写进任务 prompt；你自己在豆包、Copilot
+        等界面里开的会话，需要在项目页给该 Agent 注入契约，或新开一个会话才会读到。
+      </p>
 
       <div
         className={`persona-float-zone${dropClass(TARGET_UNASSIGNED)}`}
