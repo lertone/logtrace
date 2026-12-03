@@ -5,6 +5,7 @@ import {
   LineChart,
   ListTodo,
   MessageSquare,
+  Rocket,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -70,10 +71,12 @@ export function Sidebar({
   page,
   snapshot,
   onNavigate,
+  onCleanup,
 }: {
   page: Page;
   snapshot: Snapshot;
   onNavigate: (p: Page) => void;
+  onCleanup: () => void;
 }) {
   const pending = snapshot.stats.pendingProposals;
   return (
@@ -92,42 +95,42 @@ export function Sidebar({
         </div>
       </div>
 
-      {NAV_GROUPS.map((group) => (
-        <div key={group.label}>
-          <div className="nav-label">{group.label}</div>
-          <nav className="nav">
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const badge =
-                item.id === "approvals" && pending > 0
-                  ? pending
-                  : item.id === "agents"
-                    ? snapshot.stats.installedAgents
+      <div className="sidebar-nav">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label}>
+            <div className="nav-label">{group.label}</div>
+            <nav className="nav">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const badge =
+                  item.id === "approvals" && pending > 0
+                    ? pending
                     : item.id === "todos"
                       ? snapshot.todos.filter((t) => t.status !== "done").length
                       : null;
-              return (
-                <button
-                  key={item.id}
-                  className={`nav-item${page === item.id ? " active" : ""}`}
-                  onClick={() => onNavigate(item.id)}
-                >
-                  <Icon size={16} strokeWidth={1.8} />
-                  {item.label}
-                  {badge !== null && badge > 0 && (
-                    <span className={`nav-count${item.id === "approvals" ? " hot" : ""}`}>
-                      {badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-      ))}
+                return (
+                  <button
+                    key={item.id}
+                    className={`nav-item${page === item.id ? " active" : ""}`}
+                    onClick={() => onNavigate(item.id)}
+                  >
+                    <Icon size={16} strokeWidth={1.8} />
+                    {item.label}
+                    {badge !== null && badge > 0 && (
+                      <span className={`nav-count${item.id === "approvals" ? " hot" : ""}`}>
+                        {badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        ))}
+      </div>
 
-      <div className="sidebar-spacer" />
-      <AssistantDock onOpen={() => onNavigate("assistant")} />
+      <div className="sidebar-dock">
+        <AssistantDock onOpen={() => onNavigate("assistant")} />
 
       <div className="sidebar-footer">
         <div>
@@ -145,7 +148,15 @@ export function Sidebar({
           >
             <Terminal size={12} /> 数据目录
           </button>
+          <button
+            className="mini-btn rocket"
+            onClick={onCleanup}
+            title="源码构建缓存与旧备份；安装版只清旧备份"
+          >
+            <Rocket size={12} /> 清理
+          </button>
         </div>
+      </div>
       </div>
     </aside>
   );
