@@ -56,20 +56,35 @@ export const api = {
     invoke<void>("set_widget_expanded", { expanded }),
   showMain: () => invoke<void>("show_main"),
   removeProject: (id: string) => invoke<void>("remove_project", { id }),
+  trashProject: (id: string, deleteFiles: boolean) =>
+    invoke<string>("trash_project", { id, deleteFiles }),
+  exportProjectConversations: (projectId: string) =>
+    invoke<string>("export_project_conversations", { projectId }),
   injectContract: (projectId: string, agentIds: string[], force: boolean) =>
     invoke<InjectionRecord[]>("inject_contract", { projectId, agentIds, force }),
   appendNote: (projectId: string, kind: "todo" | "quick_note", content: string) =>
     invoke<LedgerEntry>("append_note", { projectId, kind, content }),
-  updateTodo: (id: string, status: "open" | "doing" | "done", content?: string) =>
+  updateTodo: (
+    id: string,
+    status: "open" | "doing" | "done" | "failed",
+    content?: string,
+  ) =>
     invoke<void>("update_todo", { id, status, content }),
+  setProjectExecutor: (projectId: string, agentId: string | null) =>
+    invoke<void>("set_project_executor", { projectId, agentId }),
+  updateProjectLabel: (projectId: string, alias: string, note: string) =>
+    invoke<void>("update_project_label", { projectId, alias, note }),
   deleteEntry: (entryId: string) => invoke<void>("delete_entry", { entryId }),
   updateNote: (entryId: string, content: string) =>
     invoke<void>("update_note", { entryId, content }),
   deleteTodo: (id: string) => invoke<void>("delete_todo", { id }),
+  cleanupTodos: (status: "done" | "failed") =>
+    invoke<number>("cleanup_todos", { status }),
   previewTodoAgent: (todoId: string) =>
     invoke<string>("preview_todo_agent", { todoId }),
   runTodo: (todoId: string, agentId?: string) =>
     invoke<string>("run_todo", { todoId, agentId }),
+  stopTodo: (todoId: string) => invoke<string>("stop_todo", { todoId }),
   assistantDispatchTodo: (todoId: string) =>
     invoke<string>("assistant_dispatch_todo", { todoId }),
   scanSessions: () => invoke<AgentSession[]>("scan_agent_sessions"),
@@ -140,6 +155,9 @@ export const api = {
   githubCheckUpdate: () => invoke<string>("github_check_update"),
   decideProposal: (proposalId: string, action: "approve" | "reject" | "split", message?: string) =>
     invoke<ActionResult>("decide_proposal", { proposalId, action, message }),
+  rejectSupersededProposals: () => invoke<number>("reject_superseded_proposals"),
+  sendProposalToAgent: (proposalId: string, requirement?: string) =>
+    invoke<ActionResult>("send_proposal_to_agent", { proposalId, requirement }),
   scan: (projectId: string) => invoke<ScanReport>("run_secret_scan", { projectId }),
   installGuard: (projectId: string) => invoke<GuardResult>("install_guard", { projectId }),
   installClaudeGuard: () => invoke<HookInstallResult>("install_claude_guard"),
