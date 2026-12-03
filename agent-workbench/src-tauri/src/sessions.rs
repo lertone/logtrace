@@ -1020,6 +1020,141 @@ fn scan_qoder(out: &mut Vec<AgentSession>) {
         }
     }
 }
+fn decode_file_uri(raw: &str) -> String {
+    let trimmed = raw
+        .strip_prefix("file://")
+        .unwrap_or(raw)
+        .trim_start_matches('/');
+    let bytes = trimmed.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let text = String::from_utf8_lossy(&out).into_owned();
+    #[cfg(windows)]
+    {
+        text.replace('/', "\\")
+    }
+    #[cfg(not(windows))]
+    {
+        text
+    }
+}
+
+/// Trae keeps chat responses on its server, but each workspace has a local
+/// `state.vscdb` with the input history. We surface one entry per workspace
+/// using the latest user input, clearly labelled as a workspace.
+fn scan_trae(
+    out: &mut Vec<AgentSession>,
+    root: PathBuf,
+    agent_id: &str,
+    agent_name: &str,
+) {
+    let Ok(entries) = fs::read_dir(&root) else { return };
+    for entry in entries.flatten() {
+        let folder = entry.path();
+        if !folder.is_dir() {
+            continue;
+        }
+        let workspace_file = folder.join("workspace.json");
+        let Ok(workspace_text) = fs::read_to_string(&workspace_file) else {
+            continue;
+        };
+        let Ok(workspace) = serde_json::from_str::<Value>(&workspace_text) else {
+            continue;
+        };
+        let raw_path = workspace
+            .get("folder")
+            .or_else(|| workspace.get("workspace"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let cwd = decode_file_uri(raw_path);
+        if cwd.is_empty() || !Path::new(&cwd).is_dir() {
+            continue;
+        }
+        let state_db = folder.join("state.vscdb");
+        let mut title = String::new();
+        let mut count = 0usize;
+        if state_db.is_file() {
+            if let Ok(conn) = rusqlite::Connection::open_with_flags(
+                &state_db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) {
+                let _ = conn.busy_timeout(Duration::from_millis(300));
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT value FROM ItemTable WHERE key='icube-ai-agent-storage-input-history'",
+                ) {
+                    if let Ok(row) = stmt.query_row([], |r| r.get::<_, String>(0)) {
+                        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&row) {
+                            count = items.len();
+                            if let Some(last) = items.last() {
+                                if let Some(text) =
+                                    last.get("inputText").and_then(|x| x.as_str())
+                                {
+                                    title = clean_title(text);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let folder_name = Path::new(&cwd)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if title.is_empty() {
+            title = format!("{agent_name} 工作区 · {folder_name}");
+        }
+        let updated = if state_db.is_file() {
+            modified_iso(&state_db)
+        } else {
+            modified_iso(&folder)
+        };
+        out.push(AgentSession {
+            id: folder
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            agent_id: agent_id.into(),
+            agent: agent_name.into(),
+            title,
+            project: folder_name,
+            cwd,
+            updated_at: updated,
+            message_count: count,
+            source: state_db.to_string_lossy().into_owned(),
+            tokens: 0,
+        });
+    }
+}
+
+/// Trae records recently opened folders both in `workspaceStorage` and in its
+/// trust model. The trust list is the only local source for solo/temp
+/// workspaces (for example `E:\Trae-CN\temp_*`), so merge it in instead of
+/// pretending they do not exist.
+fn scan_trae_trust(
+    out: &mut Vec<AgentSession>,
+    seen: &mut HashSet<String>,
+    db_path: PathBuf,
+    agent_id: &str,
+    agent_name: &str,
+) {
+    use rusqlite::OpenFlags;
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
 
 pub fn scan() -> Vec<AgentSession> {
     if let Ok(c) = cache().lock() {
