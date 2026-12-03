@@ -16,6 +16,7 @@ mod skills;
 mod task_personas;
 mod todos;
 mod watcher;
+mod workspace_watcher;
 
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -44,6 +45,27 @@ pub fn run() {
             let _ = app.global_shortcut().register(pin_shortcut);
             let watch = watcher::start(app.handle().clone()).map_err(std::io::Error::other)?;
             app.manage(watch);
+            if ledger::load_config().watch_workspace {
+                workspace_watcher::start();
+            }
+            // Some Windows setups report a larger logical monitor than the
+            // physical work area (150% scaling), which pushes the bottom of
+            // the sidebar off-screen. Fit the main window to 90% of the work
+            // area on startup instead of trusting the config size blindly.
+            if let Some(main) = app.get_webview_window("main") {
+                if let Ok(Some(monitor)) = main.current_monitor() {
+                    let area = monitor.work_area();
+                    let scale = monitor.scale_factor().max(1.0);
+                    let avail_w = area.size.width as f64 / scale;
+                    let avail_h = area.size.height as f64 / scale;
+                    let width = (avail_w * 0.92).clamp(980.0, 1500.0);
+                    // Leave ~18% of the work area free so the fixed sidebar
+                    // dock never lands under the taskbar.
+                    let height = (avail_h * 0.82).clamp(520.0, 920.0);
+                    let _ = main.set_size(tauri::LogicalSize::new(width, height));
+                    let _ = main.set_position(tauri::LogicalPosition::new(0.0, 0.0));
+                }
+            }
             if let Some(widget) = app.get_webview_window("widget") {
                 commands::place_widget_top_right(&widget);
                 let _ = widget.set_always_on_top(true);
@@ -78,6 +100,8 @@ pub fn run() {
             commands::get_snapshot,
             commands::add_project,
             commands::remove_project,
+            commands::trash_project,
+            commands::export_project_conversations,
             commands::set_container_policy,
             commands::rescan_agents,
             commands::discover_projects,
@@ -90,15 +114,21 @@ pub fn run() {
             commands::inject_contract,
             commands::append_note,
             commands::update_todo,
+            commands::set_project_executor,
+            commands::update_project_label,
             commands::delete_entry,
             commands::update_note,
             commands::delete_todo,
+            commands::cleanup_todos,
             commands::scan_agent_sessions,
             commands::preview_todo_agent,
             commands::run_todo,
+            commands::stop_todo,
             commands::assistant_dispatch_todo,
             commands::cleanup_dev_artifacts,
             commands::decide_proposal,
+            commands::send_proposal_to_agent,
+            commands::reject_superseded_proposals,
             commands::run_secret_scan,
             commands::install_guard,
             commands::uninstall_guard,
