@@ -56,7 +56,16 @@ fn ensure_project_allowed(project: &Project) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn get_snapshot() -> Result<Snapshot, String> {
+pub async fn get_snapshot() -> Result<Snapshot, String> {
+    // Snapshot building touches git, sessions and every project. Running it on
+    // the blocking pool keeps the WebView responsive while the user creates or
+    // deletes todos.
+    tauri::async_runtime::spawn_blocking(build_snapshot)
+        .await
+        .map_err(|e| format!("读取快照失败：{e}"))?
+}
+
+fn build_snapshot() -> Result<Snapshot, String> {
     let entries_all = ledger::load_entries();
     // 逐文件的工作区变更不再作为账本记录展示。累计记录只统计真正的任务汇总、
     // 用户速记、提交结果和安全事件，避免账本被文件级事件淹没。
@@ -71,6 +80,7 @@ pub fn get_snapshot() -> Result<Snapshot, String> {
                     | "git_commit"
                     | "commit_result"
                     | "commit_proposal"
+                    | "usage_event"
             )
         })
         .cloned()
@@ -230,6 +240,20 @@ pub fn export_project_conversations(project_id: String) -> Result<String, String
     Ok(file.to_string_lossy().into_owned())
 }
 
+/// Headless entry used by `Log Trace.exe --push-project <path>`. It calls the
+/// same pre-push scan and guarded push as the workbench button, so the project
+/// guard is never bypassed from a raw terminal.
+pub fn push_project_cli(path: &str) -> Result<String, String> {
+    let target = fs::canonicalize(path).map_err(|e| format!("路径不存在：{e}"))?;
+    let project = projects::load_projects()
+        .into_iter()
+        .find(|p| fs::canonicalize(&p.path).map(|r| r == target).unwrap_or(false))
+        .ok_or("该目录未登记为 Log Trace 项目")?;
+    ensure_project_allowed(&project)?;
+    let result = git_guard::push_project(&project)?;
+    Ok(result.message)
+}
+
 #[tauri::command]
 pub fn remove_project(id: String) -> Result<(), String> {
     projects::remove_project(&id)
@@ -286,7 +310,7 @@ pub fn trash_project(id: String, delete_files: bool) -> Result<String, String> {
     projects::remove_project(&id)?;
     Ok(if moved {
         format!(
-            "已把「{}」移入系统回收站，并删除 {removed} 条账本记录（账本已备份）。可从回收站还原文件。",
+            "已把「{}」的目录移入 Windows 回收站；账本历史先备份、再删除 {removed} 条。文件可从回收站还原。",
             project.name
         )
     } else {
@@ -648,6 +672,10 @@ fn running_children() -> &'static Mutex<HashMap<String, u32>> {
 
 #[tauri::command]
 pub fn stop_todo(todo_id: String) -> Result<String, String> {
+    if crate::pty::stop(&todo_id).is_ok() {
+        let _ = todos::update(&todo_id, "failed", None);
+        return Ok("已停止 PTY 中的 CLI Agent；待办标记为失败，可重试。".into());
+    }
     let pid = running_children()
         .lock()
         .ok()
@@ -667,6 +695,36 @@ pub fn stop_todo(todo_id: String) -> Result<String, String> {
     } else {
         format!("进程可能已退出（PID {pid}）；待办已标记为失败。")
     })
+}
+
+#[tauri::command]
+pub fn gateway_status() -> crate::gateway::GatewayStatus {
+    crate::gateway::status()
+}
+
+#[tauri::command]
+pub fn gateway_restart() -> Result<crate::gateway::GatewayStatus, String> {
+    let config = ledger::load_config();
+    crate::gateway::stop();
+    if config.gateway_enabled {
+        crate::gateway::start(config.gateway_port)?;
+    }
+    Ok(crate::gateway::status())
+}
+
+#[tauri::command]
+pub fn pty_output(todo_id: String) -> crate::pty::PtyStatus {
+    crate::pty::output(&todo_id)
+}
+
+#[tauri::command]
+pub fn pty_write(todo_id: String, input: String) -> Result<(), String> {
+    crate::pty::write(&todo_id, &input)
+}
+
+#[tauri::command]
+pub fn pty_stop(todo_id: String) -> Result<(), String> {
+    crate::pty::stop(&todo_id)
 }
 
 struct RunTodoOutcome {
@@ -792,33 +850,38 @@ fn choose_todo_agent(
     for id in &project.agents {
         push_candidate(&mut candidates, id.clone());
     }
-    let project_has_agent = !candidates.is_empty();
-    if !project_has_agent {
-        if let Some(id) = recent_project_agent(&project.path) {
-            push_candidate(&mut candidates, id);
-        }
-        for id in detection::project_hints(&project.path) {
-            push_candidate(&mut candidates, id);
-        }
-        for id in detection::running_agent_ids() {
-            push_candidate(&mut candidates, id);
-        }
-        for id in [
-            "trae-cn",
-            "trae",
-            "cursor",
-            "windsurf",
-            "qoder-cn",
-            "qoder",
-            "codebuddy",
-            "codex",
-            "claude-code",
-            "gemini-cli",
-            "opencode",
-            "aider",
-        ] {
-            push_candidate(&mut candidates, id.to_string());
-        }
+    // Fallbacks are appended, not gated on "project has an agent": a declared
+    // executor can be installed-but-not-launchable (Doubao before its shortcut
+    // was detected), and that must not dead-end the todo.
+    let lower_path = project.path.to_lowercase();
+    if lower_path.contains("\\doubao\\chats\\") || lower_path.contains("/doubao/chats/") {
+        push_candidate(&mut candidates, "doubao".to_string());
+    }
+    if let Some(id) = recent_project_agent(&project.path) {
+        push_candidate(&mut candidates, id);
+    }
+    for id in detection::project_hints(&project.path) {
+        push_candidate(&mut candidates, id);
+    }
+    for id in detection::running_agent_ids() {
+        push_candidate(&mut candidates, id);
+    }
+    for id in [
+        "doubao",
+        "trae-cn",
+        "trae",
+        "cursor",
+        "windsurf",
+        "qoder-cn",
+        "qoder",
+        "codebuddy",
+        "codex",
+        "claude-code",
+        "gemini-cli",
+        "opencode",
+        "aider",
+    ] {
+        push_candidate(&mut candidates, id.to_string());
     }
     candidates.iter().find_map(|id| {
         let agent = agents.iter().find(|a| &a.id == id && a.installed)?;
@@ -1064,8 +1127,6 @@ fn run_todo_inner(
             copy_text_to_clipboard(&clipboard_text);
             format!("& '{exe}'")
         };
-        let marker = scripts.join(format!("todo-{stem}.exit"));
-        let _ = fs::remove_file(&marker);
         let marker_lit = marker.to_string_lossy().replace('\'', "''");
         let script = format!(
             "$ErrorActionPreference = 'Continue'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\nSet-Location -LiteralPath '{path}'\nWrite-Host 'Log Trace · 正在启动 {name}' -ForegroundColor Cyan\n{invoke}\n$code = if ($null -eq $LASTEXITCODE) {{ 0 }} else {{ $LASTEXITCODE }}\nSet-Content -LiteralPath '{marker}' -Value $code -Encoding ASCII\nWrite-Host \"Log Trace · Agent 已退出（exit $code）；待办是否完成以账本中的 todo_update 为准。\" -ForegroundColor DarkGray\n",
@@ -1573,6 +1634,7 @@ pub async fn assistant_chat(
                     | "git_commit"
                     | "commit_result"
                     | "commit_proposal"
+                    | "usage_event"
             )
         })
         .take(25)
@@ -1986,11 +2048,21 @@ fn manager_is_read_tool(tool: &str) -> bool {
             | "search_skills"
             | "search_files"
             | "read_file"
+            | "pty_read"
     )
 }
 
 fn manager_is_execute_tool(tool: &str) -> bool {
-    matches!(tool, "dispatch_todo" | "run_todo")
+    matches!(
+        tool,
+        "dispatch_todo"
+            | "run_todo"
+            | "run_shell"
+            | "write_file"
+            | "install_skill_from_url"
+            | "pty_write"
+            | "pty_stop"
+    )
 }
 
 /// "read" only sees state; "manage" can change todos/personas/skills but not
@@ -2460,8 +2532,10 @@ pub async fn assistant_manage(
 - cleanup_backups {{"keep":5}}
 - dispatch_todo {{"todo_id":"..."}}（后台派发并监督）
 - run_todo {{"todo_id":"...","agent_id":"可选"}}（直接启动项目 Agent）
-规则：需要 ID 时先调用 list_* 查询；每轮最多 4 个动作；不要编造 ID；不需要动作时 actions 为空；不要声称执行了未执行的动作。
+规则：需要 ID 时先调用 list_* 查询；不要编造 ID；不需要动作时 actions 为空；不要声称执行了未执行的动作。
 dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任务在后台运行，你可以继续对话」。
+执行权限下 run_shell 就是你的手：可以用 git clone、npm、python、curl 等完成任务。不要反复向用户确认常规步骤，也不要因为一次命令失败就停下，先读错误再换办法。
+凭据文件（.env、.ssh、id_rsa、token 等）禁止读取或写入；git push 由项目守卫强制人工审批，不要尝试绕过。
 技能库是 SKILL.md 指令包；任务人设只作用于指定待办，不要写进项目通用契约。
 
 本地上下文：
