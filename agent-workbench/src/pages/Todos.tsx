@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Brain,
   Check,
   CheckCircle2,
@@ -18,12 +19,13 @@ import type { SkillView, Snapshot, TodoView } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { Modal } from "../components/Modal";
-import { fmtDateTime, timeAgo } from "../lib/format";
+import { fmtDateTime, projectLabel, timeAgo } from "../lib/format";
 
 const STATUS_LABEL: Record<string, string> = {
   open: "未开始",
   doing: "进行中",
   done: "已完成",
+  failed: "执行失败",
 };
 
 function DoingDots() {
@@ -47,7 +49,9 @@ export function Todos({
   notify: (kind: "ok" | "error" | "info", message: string) => void;
   onQuickCapture: () => void;
 }) {
-  const [filter, setFilter] = useState<"all" | "open" | "doing" | "done">("all");
+  const [filter, setFilter] = useState<"all" | "open" | "doing" | "done" | "failed">(
+    "all",
+  );
   const [project, setProject] = useState("all");
   const dialog = useDialog();
   const [editing, setEditing] = useState<string>("");
@@ -58,12 +62,14 @@ export function Todos({
   const [taskSkillIds, setTaskSkillIds] = useState<string[]>([]);
   const [skillLibrary, setSkillLibrary] = useState<SkillView[]>([]);
   const [taskSaving, setTaskSaving] = useState(false);
+  const [taskLoading, setTaskLoading] = useState(false);
 
   const counts = useMemo(
     () => ({
       open: snapshot.todos.filter((t) => t.status === "open").length,
       doing: snapshot.todos.filter((t) => t.status === "doing").length,
       done: snapshot.todos.filter((t) => t.status === "done").length,
+      failed: snapshot.todos.filter((t) => t.status === "failed").length,
     }),
     [snapshot.todos],
   );
@@ -107,8 +113,38 @@ export function Todos({
   };
 
   const cycle = (todo: TodoView) => {
-    const next = todo.status === "open" ? "doing" : todo.status === "doing" ? "done" : "open";
+    const next =
+      todo.status === "failed"
+        ? "open"
+        : todo.status === "open"
+          ? "doing"
+          : todo.status === "doing"
+            ? "done"
+            : "open";
     setStatus(todo, next);
+  };
+
+  const cleanup = async (status: "done" | "failed") => {
+    const label = status === "done" ? "已完成" : "执行失败";
+    const count = status === "done" ? counts.done : counts.failed;
+    if (!count) return;
+    const ok = await dialog.confirm({
+      title: `批量清理${label}待办`,
+      message: `删除 ${count} 条${label}待办？\n\n账本会先做一次备份，删除后不能在界面恢复。`,
+      confirmText: "清理",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy("bulk");
+    try {
+      const removed = await api.cleanupTodos(status);
+      notify("ok", `已清理 ${removed} 条${label}待办`);
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setBusy("");
+    }
   };
 
   const remove = async (todo: TodoView) => {
@@ -173,21 +209,25 @@ export function Todos({
     setTaskTodo(todo);
     setTaskContent("");
     setTaskSkillIds([]);
+    setTaskLoading(true);
     try {
       const [persona, skills] = await Promise.all([
         api.getTaskPersona(todo.id),
         api.listSkills(),
       ]);
+      if (taskTodo && taskTodo.id !== todo.id) return;
       setTaskContent(persona.content);
       setTaskSkillIds(persona.skillIds);
       setSkillLibrary(skills);
     } catch (e) {
       notify("error", errText(e));
+    } finally {
+      setTaskLoading(false);
     }
   };
 
   const saveTaskPersona = async () => {
-    if (!taskTodo) return;
+    if (!taskTodo || taskLoading) return;
     setTaskSaving(true);
     try {
       await api.saveTaskPersona(taskTodo.id, {
@@ -214,6 +254,7 @@ export function Todos({
             {(
               [
                 ["all", `全部 ${snapshot.todos.length}`],
+                ["failed", `执行失败 ${counts.failed}`],
                 ["doing", `进行中 ${counts.doing}`],
                 ["open", `未开始 ${counts.open}`],
                 ["done", `已完成 ${counts.done}`],
@@ -236,13 +277,31 @@ export function Todos({
           >
             <option value="all">全部项目</option>
             {projects.map((p) => (
-              <option key={p} value={p}>
-                {p}
+              <option key={p} value={p} title={p}>
+                {projectLabel(snapshot.projects, p)}
               </option>
             ))}
           </select>
         </div>
         <div className="toolbar-right">
+          {counts.failed > 0 && (
+            <button
+              className="btn ghost sm"
+              onClick={() => cleanup("failed")}
+              disabled={busy === "bulk"}
+            >
+              清理失败 {counts.failed}
+            </button>
+          )}
+          {counts.done > 0 && (
+            <button
+              className="btn ghost sm"
+              onClick={() => cleanup("done")}
+              disabled={busy === "bulk"}
+            >
+              清理已完成 {counts.done}
+            </button>
+          )}
           <button className="btn primary" onClick={onQuickCapture}>
             <ListTodo size={14} /> 新建待办
           </button>
@@ -272,14 +331,18 @@ export function Todos({
                 onClick={() => cycle(todo)}
                 disabled={busy === todo.id}
                 title={
-                  todo.status === "done"
-                    ? "点击重新打开"
-                    : todo.status === "doing"
-                      ? "点击标记完成"
-                      : "点击开始"
+                  todo.status === "failed"
+                    ? "执行失败，点击重开"
+                    : todo.status === "done"
+                      ? "点击重新打开"
+                      : todo.status === "doing"
+                        ? "点击标记完成"
+                        : "点击开始"
                 }
               >
-                {todo.status === "done" ? (
+                {todo.status === "failed" ? (
+                  <AlertTriangle size={18} />
+                ) : todo.status === "done" ? (
                   <CheckCircle2 size={18} />
                 ) : todo.status === "doing" ? (
                   <DoingDots />
@@ -319,7 +382,19 @@ export function Todos({
                   </div>
                 )}
                 <div className="todo-meta">
-                  <span className="chip muted">{todo.project}</span>
+                  <span className="chip muted" title={todo.project}>
+                    {projectLabel(snapshot.projects, todo.project)}
+                  </span>
+                  <span
+                    className={`chip ${todo.executorAgent ? "accent" : "muted"}`}
+                    title="这条待办由哪个 Agent 执行"
+                  >
+                    执行：
+                    {todo.executorAgent
+                      ? snapshot.agents.find((a) => a.id === todo.executorAgent)?.name ||
+                        todo.executorAgent
+                      : "自动"}
+                  </span>
                   <span className={`todo-status ${todo.status}`}>{STATUS_LABEL[todo.status]}</span>
                   {todo.source === "agent" && <span className="chip violet">Agent 更新</span>}
                   {todo.supervised && <span className="chip violet">AI 监督中</span>}
@@ -337,8 +412,26 @@ export function Todos({
                   disabled={busy === todo.id}
                   title="按项目原有的 Agent 执行"
                 >
-                  <Rocket size={12} /> 执行
+                  <Rocket size={12} /> {todo.status === "failed" ? "重试" : "执行"}
                 </button>
+                {todo.status === "doing" && (
+                  <button
+                    className="btn ghost sm danger"
+                    disabled={busy === todo.id}
+                    onClick={async () => {
+                      try {
+                        const message = await api.stopTodo(todo.id);
+                        notify("ok", message);
+                        await refresh();
+                      } catch (e) {
+                        notify("error", errText(e));
+                      }
+                    }}
+                    title="停止 Log Trace 启动的 CLI 进程；IDE/桌面 Agent 请在应用内停止"
+                  >
+                    <X size={12} /> 停止
+                  </button>
+                )}
                 {todo.status !== "done" && (
                   <button
                     className="btn ghost sm"
@@ -346,7 +439,7 @@ export function Todos({
                     disabled={busy === todo.id}
                     title="AI 助理拆解任务、派发给项目原 Agent，并监督到 todo_update done"
                   >
-                    <Sparkles size={12} /> AI 派发
+                    <Sparkles size={12} /> AI 拆解并派发
                   </button>
                 )}
                 <button
@@ -365,7 +458,7 @@ export function Todos({
                     <Check size={12} /> 完成
                   </button>
                 )}
-                {todo.status === "done" && (
+                {(todo.status === "done" || todo.status === "failed") && (
                   <button
                     className="btn sm ghost"
                     onClick={() => setStatus(todo, "open")}
@@ -402,7 +495,8 @@ export function Todos({
 
       <div className="hint" style={{ marginTop: 18, lineHeight: 1.7 }}>
         状态回写：Agent 按契约写 <span className="mono">todo_update doing/done</span>；
-        「执行」与「AI 派发」都只认账本里的 done，不认进程退出码。
+        「执行」与「AI 拆解并派发」都只认账本里的 done，不认进程退出码。AI 只多做一步拆解与监督，
+        真正干活仍然是项目自己的 Agent。
       </div>
 
       {taskTodo && (
@@ -418,9 +512,9 @@ export function Todos({
               <button
                 className="btn primary"
                 onClick={saveTaskPersona}
-                disabled={taskSaving}
+                disabled={taskSaving || taskLoading}
               >
-                <Save size={13} /> {taskSaving ? "保存中…" : "保存"}
+                <Save size={13} /> {taskSaving ? "保存中…" : taskLoading ? "读取中…" : "保存"}
               </button>
             </>
           }
