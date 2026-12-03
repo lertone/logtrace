@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import claudecode from "../assets/agent-icons/claudecode.svg?raw";
 import googlegemini from "../assets/agent-icons/googlegemini.svg?raw";
 import cursor from "../assets/agent-icons/cursor.svg?raw";
@@ -13,7 +14,8 @@ import trae from "../assets/agent-icons/trae.svg?raw";
 import qwen from "../assets/agent-icons/qwen.svg?raw";
 import alibabacloud from "../assets/agent-icons/alibabacloud.svg?raw";
 import baidu from "../assets/agent-icons/baidu.svg?raw";
-import tencenthy from "../assets/agent-icons/tencenthy.svg?raw";
+import workbuddy from "../assets/agent-icons/workbuddy.png";
+import codebuddy from "../assets/agent-icons/codebuddy.png";
 import kimi from "../assets/agent-icons/kimi.svg?raw";
 import minimax from "../assets/agent-icons/minimax.svg?raw";
 import xiaomi from "../assets/agent-icons/xiaomi.svg?raw";
@@ -26,27 +28,30 @@ import unity from "../assets/agent-icons/unity.svg?raw";
 import zcode from "../assets/agent-icons/zcode.svg?raw";
 
 interface Logo {
-  svg: string;
+  svg?: string;
+  img?: string;
   color: string;
+  /** Percentage of the chip used by the mark; keeps optically small logos legible. */
+  scale?: number;
 }
 
 const LOGOS: Record<string, Logo> = {
   "claude-code": { svg: claudecode, color: "#D97757" },
   "gemini-cli": { svg: googlegemini, color: "#8E75F5" },
-  cursor: { svg: cursor, color: "#E8ECF3" },
+  cursor: { svg: cursor, color: "#E8ECF3", scale: 68 },
   windsurf: { svg: windsurf, color: "#0EA5E9" },
   cline: { svg: cline, color: "#00A67E" },
   "copilot-cli": { svg: githubcopilot, color: "#E8ECF3" },
-  opencode: { svg: opencode, color: "#E8ECF3" },
+  opencode: { svg: opencode, color: "#E8ECF3", scale: 72 },
   amp: { svg: amp, color: "#F34E3F" },
   junie: { svg: jetbrains, color: "#E8ECF3" },
   warp: { svg: warp, color: "#01A4FF" },
   zed: { svg: zedindustries, color: "#4C8DFF" },
-  trae: { svg: trae, color: "#2FE3A4" },
+  trae: { svg: trae, color: "#2FE3A4", scale: 72 },
   "qwen-code": { svg: qwen, color: "#6A5CFF" },
   "tongyi-lingma": { svg: alibabacloud, color: "#FF8A00" },
   comate: { svg: baidu, color: "#4066FF" },
-  codebuddy: { svg: tencenthy, color: "#2F8BFF" },
+  codebuddy: { img: codebuddy, color: "#4F6BFF", scale: 66 },
   "kimi-cli": { svg: kimi, color: "#C084FC" },
   "minimax-code": { svg: minimax, color: "#FF5C8A" },
   "mimo-code": { svg: xiaomi, color: "#FF6900" },
@@ -56,13 +61,13 @@ const LOGOS: Record<string, Logo> = {
   "mistral-vibe": { svg: mistralai, color: "#FF7A3D" },
   antigravity: { svg: googlegemini, color: "#8E75F5" },
   codex: { svg: openai, color: "#E8ECF3" },
-  zcode: { svg: zcode, color: "#F59E0B" },
-  "trae-cn": { svg: trae, color: "#2FE3A4" },
-  "workbuddy": { svg: tencenthy, color: "#2F8BFF" },
-  "workbuddy-ai": { svg: tencenthy, color: "#2F8BFF" },
-  "doubao": { svg: bytedance, color: "#5B8CFF" },
-  qoder: { svg: alibabacloud, color: "#FF8A00" },
-  "qoder-cn": { svg: alibabacloud, color: "#FF8A00" },
+  zcode: { svg: zcode, color: "#F59E0B", scale: 78 },
+  "trae-cn": { svg: trae, color: "#2FE3A4", scale: 72 },
+  "workbuddy": { img: workbuddy, color: "#22C7A2", scale: 66 },
+  "workbuddy-ai": { img: workbuddy, color: "#22C7A2", scale: 66 },
+  "doubao": { svg: bytedance, color: "#5B8CFF", scale: 70 },
+  qoder: { svg: alibabacloud, color: "#FF8A00", scale: 82 },
+  "qoder-cn": { svg: alibabacloud, color: "#FF8A00", scale: 82 },
   iflow: { svg: alibabacloud, color: "#FF8A00" },
   tuanjie: { svg: unity, color: "#E8ECF3" },
 };
@@ -104,11 +109,35 @@ export function AgentIcon({
   size?: number;
 }) {
   const logo = LOGOS[id];
-  if (logo) {
+  if (logo?.img) {
     return (
       <span
         className="agent-avatar has-logo"
-        style={{ width: size, height: size, color: logo.color }}
+        style={
+          {
+            width: size,
+            height: size,
+            "--logo-scale": `${logo.scale ?? 64}%`,
+          } as CSSProperties
+        }
+        aria-hidden
+      >
+        <img src={logo.img} alt="" />
+      </span>
+    );
+  }
+  if (logo?.svg) {
+    return (
+      <span
+        className="agent-avatar has-logo"
+        style={
+          {
+            width: size,
+            height: size,
+            color: logo.color,
+            "--logo-scale": `${logo.scale ?? 64}%`,
+          } as CSSProperties
+        }
         dangerouslySetInnerHTML={{ __html: logo.svg }}
         aria-hidden
       />
