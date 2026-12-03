@@ -23,6 +23,7 @@ import type {
 } from "../lib/types";
 import { useAssistant } from "../lib/assistant-store";
 import { copyText, timeAgo } from "../lib/format";
+import { PtyTerminal } from "../components/PtyTerminal";
 
 const QUICK_PRESETS = [
   { name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
@@ -52,7 +53,11 @@ const TASK_STAGE_LABEL: Record<string, string> = {
 const MODES: { id: AssistantMode; label: string; desc: string }[] = [
   { id: "read", label: "只读", desc: "只能查询项目和账本" },
   { id: "manage", label: "管理", desc: "可改待办、人设、任务人设、技能" },
-  { id: "execute", label: "执行", desc: "可以启动 IDE / CLI Agent" },
+  {
+    id: "execute",
+    label: "执行",
+    desc: "可运行命令、读写文件、联网下载、安装技能并启动 Agent",
+  },
 ];
 
 export function Assistant({
@@ -92,6 +97,8 @@ export function Assistant({
   const [showAllActions, setShowAllActions] = useState(false);
   const [tasks, setTasks] = useState<AssistantTask[]>([]);
   const [dispatching, setDispatching] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [terminal, setTerminal] = useState<{ id: string; title: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -276,16 +283,29 @@ export function Assistant({
       </aside>
 
       <section
-        className="panel assistant-chat"
+        className={`panel assistant-chat${dragOver ? " todo-drop-active" : ""}`}
         onDragOver={(e) => {
-          if (e.dataTransfer.types.includes("application/x-logtrace-todo")) {
+          const types = e.dataTransfer.types;
+          if (
+            types.includes("application/x-logtrace-todo") ||
+            types.includes("text/plain")
+          ) {
             e.preventDefault();
             e.dataTransfer.dropEffect = "copy";
+            setDragOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDragOver(false);
           }
         }}
         onDrop={(e) => {
-          const id = e.dataTransfer.getData("application/x-logtrace-todo");
-          if (id) {
+          const id =
+            e.dataTransfer.getData("application/x-logtrace-todo") ||
+            e.dataTransfer.getData("text/plain");
+          setDragOver(false);
+          if (id && snapshot.todos.some((t) => t.id === id)) {
             e.preventDefault();
             dispatchTodo(id);
           }
@@ -333,7 +353,8 @@ export function Assistant({
               <Sparkles size={26} />
               <h3>直接说你要做什么</h3>
               <p>
-                可以查项目、建待办、分配人设和技能；切到「执行」还能启动项目 Agent。
+                执行模式下 AI 可以运行命令、读写文件、联网、安装技能并启动项目 Agent；
+                只读/管理模式不会动你的电脑。
               </p>
               <div className="assistant-hints">
                 <button onClick={() => setInput("列出当前进行中的任务和未完成待办")}>
@@ -465,6 +486,7 @@ export function Assistant({
                 draggable
                 onDragStart={(e) => {
                   e.dataTransfer.setData("application/x-logtrace-todo", todo.id);
+                  e.dataTransfer.setData("text/plain", todo.id);
                   e.dataTransfer.effectAllowed = "copy";
                 }}
                 title="拖进左侧对话，或点「执行」让 AI 拆解并派发"
@@ -500,6 +522,13 @@ export function Assistant({
               {activeTasks.map((task) => (
                 <div className="assistant-task-meta" key={task.id}>
                   {TASK_STAGE_LABEL[task.stage] ?? task.stage} · {task.project} · {task.agent || "选择中"}
+                  <button
+                    className="mini-btn"
+                    style={{ marginLeft: 8 }}
+                    onClick={() => setTerminal({ id: task.todoId, title: task.content.slice(0, 40) })}
+                  >
+                    <Sparkles size={10} /> 终端
+                  </button>
                 </div>
               ))}
             </div>
@@ -624,6 +653,14 @@ export function Assistant({
           </div>
         </div>
       </aside>
+      {terminal && (
+        <PtyTerminal
+          todoId={terminal.id}
+          title={terminal.title}
+          onClose={() => setTerminal(null)}
+          notify={notify}
+        />
+      )}
     </div>
   );
 }
