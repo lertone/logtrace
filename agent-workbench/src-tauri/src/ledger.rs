@@ -42,7 +42,8 @@ pub fn load_entries() -> Vec<LedgerEntry> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (idx, line) in content.trim_start_matches('\u{feff}').lines().enumerate() {
+    let mut occurrences: HashMap<String, usize> = HashMap::new();
+    for line in content.trim_start_matches('\u{feff}').lines() {
         let line = line.trim().trim_start_matches('\u{feff}');
         if line.is_empty() {
             continue;
@@ -53,7 +54,9 @@ pub fn load_entries() -> Vec<LedgerEntry> {
                     entry.kind = "agent_record".into();
                 }
                 if entry.id.trim().is_empty() {
-                    entry.id = derive_id(line, idx);
+                    let occurrence = occurrences.entry(line.to_string()).or_insert(0);
+                    entry.id = derive_id(line, *occurrence);
+                    *occurrence += 1;
                 }
                 out.push(entry);
             }
@@ -68,10 +71,14 @@ pub fn load_entries() -> Vec<LedgerEntry> {
     out
 }
 
-fn derive_id(raw: &str, idx: usize) -> String {
+fn derive_id(raw: &str, occurrence: usize) -> String {
     let mut h = DefaultHasher::new();
     raw.hash(&mut h);
-    idx.hash(&mut h);
+    if occurrence > 0 {
+        // Identical lines are rare; keep their ids distinct without depending
+        // on the line number, so deleting an earlier line never shifts them.
+        occurrence.hash(&mut h);
+    }
     format!("{:016x}", h.finish())
 }
 
@@ -195,6 +202,83 @@ pub fn delete_entry(id: &str) -> Result<LedgerEntry, String> {
     Ok(entry)
 }
 
+/// Delete several entries with a single ledger backup. Used by bulk todo
+/// cleanup so deleting 50 done items does not create 50 backup files.
+pub fn delete_entries(ids: &std::collections::HashSet<String>) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let content = fs::read_to_string(paths::ledger_file()).map_err(|e| e.to_string())?;
+    let mut kept: Vec<String> = Vec::new();
+    let mut removed = 0usize;
+    for (idx, raw) in content.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(mut entry) = serde_json::from_str::<LedgerEntry>(line) else {
+            kept.push(raw.to_string());
+            continue;
+        };
+        if entry.kind.is_empty() {
+            entry.kind = "agent_record".into();
+        }
+        if entry.id.trim().is_empty() {
+            entry.id = derive_id(line, idx);
+        }
+        if ids.contains(&entry.id) {
+            removed += 1;
+        } else {
+            kept.push(raw.to_string());
+        }
+    }
+    if removed == 0 {
+        return Ok(0);
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+    let backup = paths::backups_dir().join(format!("ledger-{stamp}.jsonl.bak"));
+    let _ = fs::copy(paths::ledger_file(), backup);
+    let mut out = kept.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    fs::write(paths::ledger_file(), out).map_err(|e| format!("写入账本失败：{e}"))?;
+    invalidate_entries_cache();
+    Ok(removed)
+}
+
+/// Remove every ledger line belonging to a project after taking one backup.
+/// Used by the project trash bin, where the user explicitly asked to drop the
+/// project's history as well as its registration.
+pub fn purge_project(project_name: &str) -> Result<usize, String> {
+    let content = fs::read_to_string(paths::ledger_file()).unwrap_or_default();
+    let mut kept: Vec<String> = Vec::new();
+    let mut removed = 0usize;
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<LedgerEntry>(line) {
+            Ok(entry) if entry.project == project_name => removed += 1,
+            _ => kept.push(raw.to_string()),
+        }
+    }
+    if removed > 0 {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let _ = fs::create_dir_all(paths::backups_dir());
+        let backup = paths::backups_dir().join(format!("ledger-{stamp}.jsonl.bak"));
+        let _ = fs::copy(paths::ledger_file(), backup);
+        let mut out = kept.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        fs::write(paths::ledger_file(), out).map_err(|e| format!("写入账本失败：{e}"))?;
+        invalidate_entries_cache();
+    }
+    Ok(removed)
+}
+
 pub fn update_entry_summary(id: &str, summary: &str) -> Result<(), String> {
     let content = fs::read_to_string(paths::ledger_file()).map_err(|e| e.to_string())?;
     let mut out: Vec<String> = Vec::new();
@@ -267,7 +351,19 @@ pub fn append_push_result(project: &str, remote: &str, hash: &str) -> Result<(),
 
 pub fn load_config() -> Config {
     match fs::read_to_string(paths::config_file()) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+        Ok(content) => match serde_json::from_str(&content) {
+            Ok(config) => config,
+            Err(_) => {
+                // Keep the broken file so a manual edit typo does not silently
+                // erase the user's thresholds/backup settings.
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+                let _ = fs::rename(
+                    paths::config_file(),
+                    paths::config_file().with_extension(format!("broken-{stamp}")),
+                );
+                Config::default()
+            }
+        },
         Err(_) => {
             let cfg = Config::default();
             if let Ok(json) = serde_json::to_string_pretty(&cfg) {
@@ -311,11 +407,21 @@ pub fn build_proposals(projects: &[Project], entries: &[LedgerEntry], config: &C
     let mut out = Vec::new();
     for entry in entries.iter().filter(|e| e.kind == "commit_proposal") {
         let id = format!("prop-{}", entry.id);
-        let project_path = projects
-            .iter()
-            .find(|p| p.name == entry.project || p.path.ends_with(&entry.project))
-            .map(|p| p.path.clone())
-            .unwrap_or_default();
+        let project_path = if entry.project.trim().is_empty() {
+            String::new()
+        } else {
+            projects
+                .iter()
+                .find(|p| {
+                    p.name == entry.project
+                        || std::path::Path::new(&p.path)
+                            .file_name()
+                            .map(|name| name.to_string_lossy() == entry.project)
+                            .unwrap_or(false)
+                })
+                .map(|p| p.path.clone())
+                .unwrap_or_default()
+        };
         let scale = entry.change_scale.clone().unwrap_or_default();
         let files = if scale.files > 0 {
             scale.files
