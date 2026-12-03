@@ -1496,7 +1496,11 @@ pub fn cleanup_dev_artifacts(window: tauri::WebviewWindow) -> DevCleanupResult {
 }
 
 #[tauri::command]
-pub fn uninstall_guard(project_id: String) -> Result<GuardResult, String> {
+pub fn uninstall_guard(
+    window: tauri::WebviewWindow,
+    project_id: String,
+) -> Result<GuardResult, String> {
+    require_main_window(&window)?;
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
     security::uninstall_hooks(&project)
 }
@@ -1885,7 +1889,20 @@ fn manager_execute(
             let list = projects::load_projects();
             Ok(list
                 .iter()
-                .map(|p| format!("{} | {} | {} | agents={}", p.id, p.name, p.path, p.agents.join(",")))
+                .map(|p| {
+                    format!(
+                        "{} | {} | {} | executor={} | contracts={}",
+                        p.id,
+                        p.name,
+                        p.path,
+                        if p.executor_agent.is_empty() {
+                            "auto"
+                        } else {
+                            &p.executor_agent
+                        },
+                        p.agents.join(",")
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
@@ -1981,6 +1998,113 @@ fn manager_execute(
             Ok(match pool_id {
                 Some(pool) => format!("已把 {agent_id} 分配到人设池 {pool}，并同步最近项目契约"),
                 None => format!("已把 {agent_id} 移出人设池，并同步项目契约"),
+            })
+        }
+        "create_persona_pool" => {
+            let name = manager_arg(args, "name").ok_or("缺少 name")?;
+            let pool = personas::create_pool(&name)?;
+            Ok(format!("已创建人设池「{}」（{}）", pool.name, pool.id))
+        }
+        "rename_persona_pool" => {
+            let pool_id = manager_arg(args, "pool_id").ok_or("缺少 pool_id")?;
+            let name = manager_arg(args, "name").ok_or("缺少 name")?;
+            let pool = personas::rename_pool(&pool_id, &name)?;
+            Ok(format!("人设池已改名为「{}」", pool.name))
+        }
+        "delete_persona_pool" => {
+            let pool_id = manager_arg(args, "pool_id").ok_or("缺少 pool_id")?;
+            personas::delete_pool(&pool_id)?;
+            refresh_all_contracts();
+            Ok(format!("已删除人设池 {pool_id}（文件已移到备份目录）"))
+        }
+        "read_persona_file" => {
+            let pool_id = manager_arg(args, "pool_id").ok_or("缺少 pool_id")?;
+            let name = manager_arg(args, "name").ok_or("缺少 name")?;
+            personas::read_pool_file(&pool_id, &name)
+        }
+        "save_persona_file" => {
+            let pool_id = manager_arg(args, "pool_id").ok_or("缺少 pool_id")?;
+            let name = manager_arg(args, "name").ok_or("缺少 name")?;
+            let content = manager_arg(args, "content").ok_or("缺少 content")?;
+            let file = personas::save_pool_file(&pool_id, &name, &content, None)?;
+            refresh_all_contracts();
+            Ok(format!("已保存人设文件 {}（{}）", file.name, pool_id))
+        }
+        "delete_persona_file" => {
+            let pool_id = manager_arg(args, "pool_id").ok_or("缺少 pool_id")?;
+            let name = manager_arg(args, "name").ok_or("缺少 name")?;
+            personas::delete_pool_file(&pool_id, &name)?;
+            refresh_all_contracts();
+            Ok(format!("已删除人设文件 {name}（已移到备份目录）"))
+        }
+        "create_skill" => {
+            let name = manager_arg(args, "name").ok_or("缺少 name")?;
+            let content = manager_arg(args, "content").ok_or("缺少 content")?;
+            let agents = args
+                .get("agents")
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let skill = SkillView {
+                id: String::new(),
+                name,
+                description: manager_arg(args, "description").unwrap_or_default(),
+                triggers: manager_arg(args, "triggers").unwrap_or_default(),
+                agents,
+                content,
+                path: String::new(),
+                updated_at: String::new(),
+            };
+            let saved = crate::skills::save(skill)?;
+            Ok(format!("已创建技能「{}」（{}）", saved.name, saved.id))
+        }
+        "update_skill" => {
+            let skill_id = manager_arg(args, "skill_id").ok_or("缺少 skill_id")?;
+            let mut skill = crate::skills::get(&skill_id).ok_or("技能不存在")?;
+            if let Some(name) = manager_arg(args, "name") {
+                skill.name = name;
+            }
+            if let Some(description) = manager_arg(args, "description") {
+                skill.description = description;
+            }
+            if let Some(triggers) = manager_arg(args, "triggers") {
+                skill.triggers = triggers;
+            }
+            if let Some(content) = manager_arg(args, "content") {
+                skill.content = content;
+            }
+            if let Some(agents) = args.get("agents").and_then(|v| v.as_array()) {
+                skill.agents = agents
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            let saved = crate::skills::save(skill)?;
+            Ok(format!("已更新技能「{}」", saved.name))
+        }
+        "delete_skill" => {
+            let skill_id = manager_arg(args, "skill_id").ok_or("缺少 skill_id")?;
+            crate::skills::delete(&skill_id)?;
+            Ok(format!("已删除技能 {skill_id}（目录已移到备份）"))
+        }
+        "assign_skill" => {
+            let skill_id = manager_arg(args, "skill_id").ok_or("缺少 skill_id")?;
+            let agent_id = manager_arg(args, "agent_id").ok_or("缺少 agent_id")?;
+            let attached = args
+                .get("attached")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let saved = crate::skills::assign(&skill_id, &agent_id, attached)?;
+            Ok(if attached {
+                format!("已把技能「{}」分配给 {agent_id}", saved.name)
+            } else {
+                format!("已把技能「{}」从 {agent_id} 移除", saved.name)
             })
         }
         "cleanup_backups" => {
@@ -2190,7 +2314,7 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
     let mut actions: Vec<ManagerAction> = Vec::new();
     let mut thinking: Vec<String> = Vec::new();
     let mut reply = String::new();
-    for _round in 0..6 {
+    for _round in 0..12 {
         let text = crate::assistant::chat_with_system(&working, &config, &system).await?;
         let (next_reply, next_thinking, planned) = manager_parse(&text);
         if !next_reply.trim().is_empty() {
@@ -2204,7 +2328,7 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
         if planned.is_empty() {
             break;
         }
-        for action in planned.into_iter().take(4) {
+        for action in planned.into_iter().take(6) {
             let tool = action
                 .get("tool")
                 .and_then(|v| v.as_str())
@@ -2401,7 +2525,7 @@ pub fn delete_persona_pool(pool_id: String) -> Result<(), String> {
     Ok(())
 }
 
-fn sync_agent_persona_projects(agent_id: &str, limit: usize) -> Vec<String> {
+fn sync_agent_persona_projects(agent_id: &str, limit: usize, allow_create: bool) -> Vec<String> {
     let sessions = sessions::scan();
     let mut seen: Vec<String> = Vec::new();
     let mut added: Vec<String> = Vec::new();
