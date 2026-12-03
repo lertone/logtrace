@@ -1,13 +1,17 @@
 import type { CSSProperties } from "react";
+import { useState } from "react";
 import {
   Activity,
   CalendarClock,
+  Check,
   FolderPlus,
   FolderTree,
   NotebookPen,
+  Pencil,
   ShieldAlert,
   ShieldCheck,
   Waypoints,
+  X,
 } from "lucide-react";
 import type { ProjectView, Snapshot } from "../lib/types";
 import type { Page } from "../components/Sidebar";
@@ -26,6 +30,8 @@ export function Overview({
   onSelectProject,
   onDeleteEntry,
   onRemoveProject,
+  onConversations,
+  onRenameTodo,
 }: {
   snapshot: Snapshot;
   onNavigate: (p: Page) => void;
@@ -36,7 +42,12 @@ export function Overview({
   onSelectProject: (id: string) => void;
   onDeleteEntry: (id: string) => void;
   onRemoveProject: (project: ProjectView) => void;
+  onConversations: (project: ProjectView) => void;
+  onRenameTodo: (id: string, content: string) => Promise<void>;
 }) {
+  const [editTodo, setEditTodo] = useState("");
+  const [todoDraft, setTodoDraft] = useState("");
+  const openTodos = snapshot.todos.filter((t) => t.status !== "done").slice(0, 5);
   const entriesDesc = [...snapshot.entries].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   const recent = entriesDesc.slice(0, 8);
   const pending = snapshot.proposals.filter((p) => p.status === "pending").slice(0, 4);
@@ -149,6 +160,7 @@ export function Overview({
                     onNavigate("progress");
                   }}
                   onRemove={() => onRemoveProject(p)}
+                  onConversations={() => onConversations(p)}
                 />
               ))}
             </div>
@@ -179,6 +191,78 @@ export function Overview({
             <span className="mono right" style={{ fontSize: 10 }}>
               Ctrl K
             </span>
+          </div>
+
+          <div className="panel">
+            <div className="panel-head">
+              <div className="panel-title">
+                <Pencil size={14} /> 待办速览
+              </div>
+              <button className="btn ghost sm" onClick={() => onNavigate("todos")}>
+                全部
+              </button>
+            </div>
+            <div className="panel-body" style={{ paddingTop: 4, paddingBottom: 8 }}>
+              {openTodos.length === 0 ? (
+                <div className="muted small" style={{ padding: "10px 0" }}>
+                  没有未完成待办。
+                </div>
+              ) : (
+                openTodos.map((todo) => (
+                  <div className="ov-todo" key={todo.id}>
+                    {editTodo === todo.id ? (
+                      <>
+                        <input
+                          className="input"
+                          autoFocus
+                          value={todoDraft}
+                          onChange={(e) => setTodoDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && todoDraft.trim()) {
+                              onRenameTodo(todo.id, todoDraft.trim()).then(() =>
+                                setEditTodo(""),
+                              );
+                            }
+                            if (e.key === "Escape") setEditTodo("");
+                          }}
+                        />
+                        <button
+                          className="icon-btn"
+                          title="保存"
+                          onClick={() =>
+                            todoDraft.trim() &&
+                            onRenameTodo(todo.id, todoDraft.trim()).then(() => setEditTodo(""))
+                          }
+                        >
+                          <Check size={13} />
+                        </button>
+                        <button className="icon-btn" title="取消" onClick={() => setEditTodo("")}>
+                          <X size={13} />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className={`dot ${todo.status === "doing" ? "warn" : "ok"}`} />
+                        <div className="ov-todo-main">
+                          <span>{todo.content}</span>
+                          <em>{todo.project}</em>
+                        </div>
+                        <button
+                          className="icon-btn"
+                          title="重命名（只改待办文本，不改项目文件）"
+                          onClick={() => {
+                            setEditTodo(todo.id);
+                            setTodoDraft(todo.content);
+                          }}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
 
           <div className="panel">
