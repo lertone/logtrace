@@ -497,27 +497,51 @@ pub fn inject(
 /// user content above it is preserved. Files without a marker are untouched.
 pub fn refresh_existing(project: &Project) -> usize {
     let mut updated = 0;
-    for id in &project.agents {
-        for t in &targets(id) {
-            let file = target_path(&project.path, t);
-            let Ok(existing) = fs::read_to_string(&file) else {
-                continue;
-            };
-            let Some(idx) = existing.find(MARKER_PREFIX) else {
-                continue;
-            };
-            let prefix = existing[..idx].trim_end();
-            let block = contract_block(&project.name, t);
-            let next = if prefix.is_empty() {
-                block
-            } else {
-                format!("{prefix}\n\n{block}")
-            };
-            if next != existing {
-                let _ = backup(project, &file);
-                if fs::write(&file, next).is_ok() {
-                    updated += 1;
-                }
+    let mut list: Vec<Target> = project
+        .agents
+        .iter()
+        .flat_map(|id| targets(id))
+        .collect();
+    // A project may have injected the universal AGENTS.md without listing
+    // "__universal__" in agents; if the block is ours, keep it up to date too.
+    list.push(Target {
+        id: "__universal__".into(),
+        name: "通用契约".into(),
+        instruction: "AGENTS.md".into(),
+        mdc: false,
+    });
+    let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for t in &list {
+        // Specific agents win over the universal fallback when they share the
+        // same file (e.g. Codex and Doubao both read AGENTS.md).
+        let key = t.instruction.replace('/', "\\").to_lowercase();
+        if !seen_files.insert(key) {
+            continue;
+        }
+        let file = target_path(&project.path, t);
+        let Ok(existing) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let Some((start, end)) = managed_range(&existing) else {
+            continue;
+        };
+        let prefix = existing[..start].trim_end();
+        let suffix = existing[end..].trim_start();
+        let block = contract_block(&project.name, t);
+        let mut next = String::new();
+        if !prefix.is_empty() {
+            next.push_str(prefix);
+            next.push_str("\n\n");
+        }
+        next.push_str(&block);
+        if !suffix.is_empty() {
+            next.push_str("\n\n");
+            next.push_str(suffix);
+        }
+        if next != existing {
+            let _ = backup(project, &file);
+            if fs::write(&file, next).is_ok() {
+                updated += 1;
             }
         }
     }
