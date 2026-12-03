@@ -137,4 +137,144 @@ fn usage_today() -> (usize, i64) {
 
 fn record(project: &str, model: &str, input: i64, output: i64, agent: &str) {
     let entry = serde_json::json!({
+        "project": project,
+        "agent": agent,
+        "model": model,
+        "input_tokens": input,
+        "output_tokens": output,
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(usage_file())
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{entry}");
+    }
+    // One compact ledger line keeps the usage visible in the workbench without
+    // flooding the main entry list.
+    let summary = format!("网关 {model} · {input}+{output} tok");
+    let _ = crate::ledger::append_entry(&LedgerEntry {
+        kind: "usage_event".into(),
+        timestamp: paths::now_iso(),
+        project: project.to_string(),
+        agent: agent.to_string(),
+        summary: summary.chars().take(80).collect(),
+        source: "gateway".into(),
+        ..Default::default()
+    });
+}
+
+pub fn start(preferred: u16) -> Result<u16, String> {
+    if RUNNING.load(Ordering::Relaxed) {
+        return Ok(PORT.load(Ordering::Relaxed));
+    }
+    let mut last_err = String::new();
+    for port in preferred..preferred.saturating_add(4) {
+        match tiny_http::Server::http(("127.0.0.1", port)) {
+            Ok(server) => {
+                PORT.store(port, Ordering::Relaxed);
+                RUNNING.store(true, Ordering::Relaxed);
+                let server = std::sync::Arc::new(server);
+                if let Ok(mut slot) = server_slot().lock() {
+                    *slot = Some(server.clone());
+                }
+                std::thread::spawn(move || {
+                    for request in server.incoming_requests() {
+                        handle(request);
+                    }
+                    RUNNING.store(false, Ordering::Relaxed);
+                });
+                return Ok(port);
+            }
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(format!("启动网关失败：{last_err}"))
+}
+
+pub fn stop() {
+    RUNNING.store(false, Ordering::Relaxed);
+    if let Ok(mut slot) = server_slot().lock() {
+        if let Some(server) = slot.take() {
+            server.unblock();
+        }
+    }
+}
+
+fn header(req: &tiny_http::Request, name: &str) -> Option<String> {
+    req.headers()
+        .iter()
+        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_str().to_string())
+}
+
+fn json_response(code: u16, value: serde_json::Value) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
+    let body = value.to_string().into_bytes();
+    let mut response = tiny_http::Response::from_data(body);
+    response = response.with_status_code(tiny_http::StatusCode(code));
+    let _ = response.add_header(tiny_http::Header::from_bytes(
+        &b"content-type"[..],
+        &b"application/json"[..],
+    )
+    .unwrap());
+    response
+}
+
+fn handle(mut request: tiny_http::Request) {
+    let url = request.url().to_string();
+    let path = url.split('?').next().unwrap_or(&url).to_string();
+
+    if path == "/logtrace/health" {
+        let _ = request.respond(json_response(
+            200,
+            serde_json::json!({ "ok": true, "service": "logtrace-gateway" }),
+        ));
+        return;
+    }
+
+    let mut body = Vec::new();
+    let _ = request.as_reader().read_to_end(&mut body);
+
+    if path == "/logtrace/report" {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
+            let project = v.get("project").and_then(|x| x.as_str()).unwrap_or("未归属");
+            let agent = v.get("agent").and_then(|x| x.as_str()).unwrap_or("Agent");
+            let model = v.get("model").and_then(|x| x.as_str()).unwrap_or("unknown");
+            record(
+                project,
+                model,
+                v.get("input_tokens").and_then(|x| x.as_i64()).unwrap_or(0),
+                v.get("output_tokens").and_then(|x| x.as_i64()).unwrap_or(0),
+                agent,
+            );
+        }
+        let _ = request.respond(json_response(200, serde_json::json!({ "ok": true })));
+        return;
+    }
+
+    // /p/<project-slug>/v1/... gives per-project attribution without headers.
+    let mut project = header(&request, "x-logtrace-project").unwrap_or_default();
+    let mut forward_path = path.clone();
+    if let Some(rest) = path.strip_prefix("/p/") {
+        if let Some((id, tail)) = rest.split_once('/') {
+            project = project_for(id).unwrap_or_else(|| "未归属".into());
+            forward_path = format!("/{tail}");
+        }
+    }
+    if !forward_path.starts_with("/v1/")
+        && !forward_path.starts_with("/v1")
+        && !forward_path.starts_with("/chat/")
+    {
+        let _ = request.respond(json_response(
+            404,
+            serde_json::json!({ "error": "not found", "path": forward_path }),
+        ));
+        return;
+    }
+
+    let config = crate::ledger::load_config();
+    let is_anthropic = forward_path.starts_with("/v1/messages")
+        || forward_path.starts_with("/v1/complete");
+    let upstream = if is_anthropic {
         "timestamp": paths::now_iso(),
