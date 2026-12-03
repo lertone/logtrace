@@ -623,7 +623,32 @@ export function Settings({
             gitProjects.map((p) => (
               <div className="switch-row" key={p.id}>
                 <div>
-                  <strong style={{ fontSize: 12.5 }}>{p.name}</strong>
+                  <div className="row" style={{ gap: 7 }}>
+                    <strong style={{ fontSize: 12.5 }}>{p.alias || p.name}</strong>
+                    <span
+                      className={`chip guard-strong ${
+                        p.guardState === "installed"
+                          ? "ok"
+                          : p.guardState === "partial"
+                            ? "warn"
+                            : "danger"
+                      }`}
+                    >
+                      {p.guardState === "installed" ? (
+                        <>
+                          <ShieldCheck size={11} /> 已安装
+                        </>
+                      ) : p.guardState === "partial" ? (
+                        <>
+                          <ShieldX size={11} /> 部分安装
+                        </>
+                      ) : (
+                        <>
+                          <ShieldX size={11} /> 未安装
+                        </>
+                      )}
+                    </span>
+                  </div>
                   <p className="muted small" style={{ marginTop: 2 }}>
                     {p.guardState === "installed"
                       ? "pre-commit + pre-push 已安装"
@@ -659,16 +684,12 @@ export function Settings({
             <div className="row" style={{ marginBottom: 4 }}>
               <strong style={{ fontSize: 12.5 }}>OS ACL（可选加固）</strong>
               <span className={`chip ${acl?.protected ? "ok" : "muted"}`}>
-                {acl?.protected ? "已独立" : "继承父目录权限"}
+                {acl?.protected ? "仅关闭继承" : "继承父目录权限"}
               </span>
             </div>
             <p className="muted small" style={{ lineHeight: 1.7 }}>
-              OS ACL 加固＝给 <span className="mono">~/.agent-ledger</span>{" "}
-              单独设置 Windows 文件夹权限：断开从父目录继承的权限，只保留当前用户的完全控制。
-              它防的是「同一台电脑上的其他 Windows 账号」偷看或改写账本、待办与 Git 守卫；
-              不加密文件，也不会影响项目目录、Git 或 Agent。单人自用电脑可以不加固；共用电脑、
-              多人共用账号或放在公共机器上时建议开启。底层使用系统的 icacls，失败时会原样保留权限；
-              需要还原时点「解除加固」，会恢复继承并移除显式授权。
+              只关闭父目录权限继承，不加密文件，也不承诺阻止同一台电脑的其他账号。
+              <HelpTip text="底层使用 icacls 的 /inheritance:d；不会移除 Users、Authenticated Users 等已有主体。它只是整理权限继承，不是安全边界。" />
             </p>
             <p className="mono small muted" style={{ lineHeight: 1.6, wordBreak: "break-all" }}>
               {acl?.detail}
@@ -700,8 +721,7 @@ export function Settings({
               </span>
             </div>
             <p className="muted small" style={{ lineHeight: 1.7 }}>
-              契约升级只保留一份新内容；旧版本在 backups 中按「每文件最近 N 份」自动清理。
-              也可以在这里手动清理旧备份。
+              契约备份按「每文件最近 N 份」保留，可随时手动清理。
             </p>
           </div>
           <div className="row">
@@ -730,10 +750,8 @@ export function Settings({
       <div className="panel">
         <div className="panel-body">
           <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 14 }}>
-            这里的「同步仓库」只保存你的 Log Trace 账本数据（ledger/设备名.jsonl），用于多设备合并；
-            它<b>不是</b>项目代码仓库。项目代码推送在「项目与注入」页的「受控推送」里，推送到各项目自己的
-            Git remote。Token 只保存在本机 <span className="mono">~/.agent-ledger/github.json</span>，
-            不会写入项目、契约或交给 Agent。
+            同步仓库只存账本数据，不是项目代码仓库。
+            <HelpTip text="项目代码推送在「项目」页的受控推送里，推送到各项目自己的 remote。Token 保存在 Windows 凭据管理器，github.json 只留仓库名与登录方式，不会写入项目或交给 Agent。" />
           </p>
 
           <div className="switch-row">
@@ -769,10 +787,8 @@ export function Settings({
           <div className="divider" />
 
           <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
-            也可以手动使用 Personal Access Token：打开下方「创建 Token」，勾选
-            <span className="mono"> repo </span>（fine-grained 则给 Contents 读写），生成后复制
-            <span className="mono"> github_pat_…</span> 粘贴到输入框。PAT 适合没有 gh 的机器，
-            但需要自己管理过期时间。
+            没有 gh 时可手动填 Token，需要自己管理过期时间。
+            <HelpTip text="打开「创建 Token」，勾选 repo（fine-grained 给 Contents 读写），生成后把 github_pat_… 粘贴到下方输入框。" />
           </p>
           <div className="row" style={{ flexWrap: "wrap", marginBottom: 12 }}>
             <button
@@ -817,9 +833,9 @@ export function Settings({
               onChange={(e) => setSyncRepo(e.target.value)}
             />
           </div>
-          <div className="panel" style={{ marginTop: 4, background: "rgba(255,255,255,0.02)" }}>
-            <div className="panel-body" style={{ paddingTop: 10 }}>
-              <strong style={{ fontSize: 12.5 }}>私人仓库 → 邀请合作者 → 成品后转公开</strong>
+          <details className="settings-details">
+            <summary>私人仓库 → 邀请合作者 → 成品后转公开</summary>
+            <div style={{ paddingTop: 10 }}>
               <ol className="muted small" style={{ lineHeight: 1.8, margin: "6px 0 8px 18px" }}>
                 <li>在 GitHub 创建仓库时选「Private」，先不要勾选许可证，方便之后决定。</li>
                 <li>邀请合作者：仓库 Settings → Collaborators → Add people，输入对方 GitHub 用户名。</li>
@@ -894,10 +910,8 @@ export function Settings({
       <div className="panel">
         <div className="panel-body">
           <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 12 }}>
-            支持任意 OpenAI 兼容接口，不限于预设。API Key 可以直接填在下面：
-            <b>只保存在本次运行的内存里</b>，不写入磁盘、账本或项目，退出应用即消失；
-            也仍然兼容环境变量 <span className="mono">LOGTRACE_API_KEY</span>。AI 助理工作区在左侧
-            「AI 助理」页。
+            任意 OpenAI 兼容接口。Key 只保存在本次运行内存，退出即消失。
+            <HelpTip text="也兼容环境变量 LOGTRACE_API_KEY。AI 助手在左侧「AI 助手」页使用这些配置。" />
           </p>
           <div className="assistant-presets">
             {MODEL_PRESETS.map((preset) => (
@@ -989,8 +1003,8 @@ export function Settings({
             </div>
           </div>
           <p className="muted small" style={{ marginTop: 10 }}>
-            「保存并启用」会同时保存 Base URL / 模型并打开 API 助理。密钥只在内存中，重启应用后需要重新输入；
-            当前状态：{assistant?.detail ?? "读取中…"}
+            「保存并启用」会同时保存地址、模型并启用助手。当前状态：
+            {assistant?.detail ?? "读取中…"}
           </p>
         </div>
       </div>
