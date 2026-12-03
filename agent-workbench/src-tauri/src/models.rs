@@ -58,6 +58,15 @@ pub struct Project {
     pub added_at: String,
     #[serde(default)]
     pub agents: Vec<String>,
+    /// Agent the user explicitly chose for running this project's todos.
+    /// Empty means "auto". Kept separate from `agents` so changing the
+    /// executor never changes which contracts are injected.
+    #[serde(default)]
+    pub executor_agent: String,
+    /// User-facing display label. `name` stays the canonical folder name so
+    /// ledger/todo matching never breaks when the user renames a project.
+    #[serde(default)]
+    pub alias: String,
     #[serde(default)]
     pub note: String,
     #[serde(default)]
@@ -96,6 +105,11 @@ pub struct ProjectView {
     pub agent_hints: Vec<String>,
     pub remote: String,
     pub brief_exists: bool,
+    /// Tokens read from local agent session logs whose cwd is this project.
+    #[serde(default)]
+    pub tokens: i64,
+    #[serde(default)]
+    pub token_sessions: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -152,6 +166,10 @@ pub struct Config {
     /// Unattended auto-commit for proposals whose decision is "auto".
     #[serde(default)]
     pub auto_commit: bool,
+    /// Startup-only: register recent session cwds of persona-assigned agents.
+    /// Default off so starting the app never writes into third-party repos.
+    #[serde(default)]
+    pub auto_register_session_projects: bool,
     #[serde(default)]
     pub assistant_enabled: bool,
     #[serde(default = "default_assistant_base")]
@@ -187,6 +205,7 @@ impl Default for Config {
             watch_workspace: true,
             backup_keep: 5,
             auto_commit: false,
+            auto_register_session_projects: false,
             assistant_enabled: false,
             assistant_base_url: default_assistant_base(),
             assistant_model: String::new(),
@@ -210,6 +229,9 @@ pub struct TodoView {
     /// Dispatched by the AI assistant and being supervised.
     #[serde(default)]
     pub supervised: bool,
+    /// Project-level executor; empty means Log Trace auto-selects one.
+    #[serde(default)]
+    pub executor_agent: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -419,6 +441,9 @@ pub struct AgentSession {
     pub updated_at: String,
     pub message_count: usize,
     pub source: String,
+    /// Tokens recorded by the agent itself in its local session log.
+    #[serde(default)]
+    pub tokens: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
