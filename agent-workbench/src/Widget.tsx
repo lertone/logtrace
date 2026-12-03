@@ -214,11 +214,10 @@ export function Widget() {
     }
   };
 
-  const startTodo = async (id: string) => {
+  const startTodo = async () => {
     try {
-      const message = await api.runTodo(id);
-      showFlash(message);
-      await load();
+      await api.showMain();
+      showFlash("已切到主窗口。执行 Agent 需要主窗口权限。");
     } catch (e) {
       showFlash(errText(e));
     }
@@ -503,7 +502,7 @@ export function Widget() {
               {snapshot?.projects.length === 0 && <option value="">没有项目</option>}
               {snapshot?.projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name}
+                  {p.alias || p.name}
                 </option>
               ))}
             </select>
@@ -608,7 +607,7 @@ export function Widget() {
                       <Trash2 size={11} />
                     </button>
                     {todo.status !== "doing" ? (
-                      <button title="立即执行" onClick={() => startTodo(todo.id)}>
+                      <button title="到主窗口执行" onClick={startTodo}>
                         <Play size={12} />
                       </button>
                     ) : (
