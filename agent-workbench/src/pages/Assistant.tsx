@@ -541,6 +541,15 @@ export function Assistant({
               </div>
             ))
           )}
+          {recentActions.length > 3 && (
+            <button
+              className="btn ghost sm"
+              style={{ marginTop: 8, width: "100%" }}
+              onClick={() => setShowAllActions((value) => !value)}
+            >
+              {showAllActions ? "收起" : `查看全部 ${recentActions.length}`}
+            </button>
+          )}
         </div>
 
         <div className="panel assistant-side-card">
@@ -553,9 +562,13 @@ export function Assistant({
             <br />
             不能删项目、读密钥、push 或执行任意 shell；这些仍由你在工作台操作。
           </div>
-          {!ready && (
-            <div className="assistant-setup-inline">
-              <select
+          <div className="assistant-setup-inline">
+            <div className="assistant-side-empty">
+              {ready
+                ? `已连接：${draft.assistantModel || "当前模型"}（Key 仅保存在内存）`
+                : "尚未配置模型或 API Key"}
+            </div>
+            <select
                 className="select"
                 defaultValue=""
                 onChange={(e) => {
@@ -608,8 +621,7 @@ export function Assistant({
                 {setupBusy ? "测试中…" : "保存并测试"}
               </button>
               {testNote && <span className="hint">{testNote}</span>}
-            </div>
-          )}
+          </div>
         </div>
       </aside>
     </div>
