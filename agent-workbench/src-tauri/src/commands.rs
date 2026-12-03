@@ -1720,17 +1720,147 @@ fn skill_meta(path: &Path) -> String {
         path.to_string_lossy(),
         description.chars().take(160).collect::<String>()
     )
+}
+
+fn search_skill_files(query: &str) -> String {
+    let needle = query.trim().to_lowercase();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for root in skill_roots() {
+        if !root.is_dir() {
+            continue;
+        }
+        walk_files(&root, 0, &mut files, 120, &|path| {
+            path.file_name()
+                .map(|n| n.eq_ignore_ascii_case("SKILL.md"))
+                .unwrap_or(false)
+                || path
+                    .extension()
+                    .map(|e| e.eq_ignore_ascii_case("md"))
+                    .unwrap_or(false)
+                    && path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase().contains("skill"))
+                        .unwrap_or(false)
+        });
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for path in files {
+        let meta = skill_meta(&path);
+        if needle.is_empty() || meta.to_lowercase().contains(&needle) {
+            lines.push(meta);
+        }
+        if lines.len() >= 40 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        "没有找到技能包。已搜索 Log Trace、Claude、Codex、Qoder、Trae、Windsurf、Cursor、OpenCode 及已登记项目的 skills 目录。"
+            .to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+fn search_local_files(query: &str, root: Option<String>) -> Result<String, String> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Err("缺少 query".into());
+    }
+    let roots: Vec<PathBuf> = match root.filter(|r| !r.trim().is_empty()) {
+        Some(raw) => {
+            let root_path = PathBuf::from(raw);
+            if !root_path.is_dir() || !allowed_local_path(&root_path) {
+                return Err("只能搜索已登记项目、技能库或人设目录".into());
+            }
+            vec![root_path]
+        }
+        None => access_roots().into_iter().filter(|r| r.is_dir()).collect(),
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for root_path in roots {
+        if files.len() >= 60 {
+            break;
+        }
+        walk_files(&root_path, 0, &mut files, 60, &|path| {
+            allowed_local_path(path)
+                && path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+        });
+    }
+    if files.is_empty() {
+        return Ok(format!("在已登记项目、技能库和人设目录下没有找到「{query}」"));
+    }
+    Ok(files
+        .iter()
+        .take(60)
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+fn read_local_text(path: &str) -> Result<String, String> {
+    let path = PathBuf::from(path.trim());
+    if !path.is_file() || !allowed_local_path(&path) {
+        return Err("只能读取已登记项目、技能库或人设目录内的文件".into());
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if name.starts_with(".env")
+        || [
+            "id_rsa",
+            "id_ed25519",
+            "id_ecdsa",
+            "credentials",
+            "github.json",
+            ".netrc",
+            ".npmrc",
+            "hosts.yml",
+            "config.json",
+        ]
+        .iter()
+        .any(|needle| name == *needle)
+        || ["token", "secret", "credential", ".pem", ".key", ".kdbx"]
+            .iter()
+            .any(|needle| name.contains(needle))
+    {
+        return Err("该文件可能包含凭据，已拒绝读取".into());
+    }
+    let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
+    if meta.len() > 200 * 1024 {
+        return Err("文件超过 200 KB，请先缩小范围".into());
+    }
+    let text = fs::read_to_string(&path).map_err(|e| format!("读取失败：{e}"))?;
+    // Never forward obvious secrets to the configured model.
+    let redacted: String = text
+        .lines()
+        .map(|line| match crate::security::scan_line(line) {
+            Some((rule, _)) => format!("[已脱敏：{rule}]"),
+            None => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(redacted.chars().take(20000).collect())
+}
 
 fn manager_context() -> String {
     let mut out = String::new();
     let projects_list = projects::load_projects();
-    out.push_str("项目（id | 名称 | 路径 | 契约 Agent）：\n");
+    out.push_str("项目（id | 名称 | 路径 | 执行 Agent | 契约 Agent）：\n");
     for p in projects_list.iter().take(30) {
         out.push_str(&format!(
-            "- {} | {} | {} | {}\n",
+            "- {} | {} | {} | executor={} | contracts={}\n",
             p.id,
             p.name,
             p.path,
+            if p.executor_agent.is_empty() {
+                "auto"
+            } else {
+                &p.executor_agent
+            },
             p.agents.join(",")
         ));
     }
