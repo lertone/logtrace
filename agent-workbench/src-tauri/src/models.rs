@@ -176,9 +176,30 @@ pub struct Config {
     pub assistant_base_url: String,
     #[serde(default)]
     pub assistant_model: String,
+    /// Local usage gateway. On by default so every install can meter agents.
+    #[serde(default = "default_true")]
+    pub gateway_enabled: bool,
+    #[serde(default = "default_gateway_port")]
+    pub gateway_port: u16,
+    #[serde(default = "default_openai_upstream")]
+    pub gateway_openai_upstream: String,
+    #[serde(default = "default_anthropic_upstream")]
+    pub gateway_anthropic_upstream: String,
     /// 桌面组件上次是否处于迷你模式；显示/启动时沿用。
     #[serde(default)]
     pub widget_mini: bool,
+}
+
+fn default_gateway_port() -> u16 {
+    8787
+}
+
+fn default_openai_upstream() -> String {
+    "https://api.openai.com".into()
+}
+
+fn default_anthropic_upstream() -> String {
+    "https://api.anthropic.com".into()
 }
 
 fn default_assistant_base() -> String {
@@ -209,6 +230,10 @@ impl Default for Config {
             assistant_enabled: false,
             assistant_base_url: default_assistant_base(),
             assistant_model: String::new(),
+            gateway_enabled: true,
+            gateway_port: 8787,
+            gateway_openai_upstream: default_openai_upstream(),
+            gateway_anthropic_upstream: default_anthropic_upstream(),
             widget_mini: false,
         }
     }
