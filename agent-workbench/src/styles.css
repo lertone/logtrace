@@ -870,6 +870,8 @@ p {
 }
 
 .project-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 210px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: linear-gradient(180deg, rgba(23, 28, 38, 0.62), rgba(15, 18, 24, 0.88));
@@ -1494,6 +1496,8 @@ p {
 }
 
 .approval-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 240px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: linear-gradient(180deg, rgba(23, 28, 38, 0.66), rgba(15, 18, 24, 0.9));
@@ -2534,6 +2538,8 @@ body.widget-body::before {
 }
 
 .todo-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 72px;
   display: grid;
   grid-template-columns: 34px minmax(0, 1fr) auto;
   gap: 12px;
@@ -5061,6 +5067,77 @@ body.widget-body::before {
   opacity: 1;
 }
 
+.assistant-chat.todo-drop-active {
+  outline: 2px dashed rgba(240, 178, 90, 0.7);
+  outline-offset: -6px;
+  background: rgba(240, 178, 90, 0.04);
+}
+
+.pty-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 360;
+  background: rgba(5, 7, 10, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.pty-panel {
+  width: min(900px, 92vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: #0b0e14;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+
+.pty-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pty-head strong {
+  font-size: 12.5px;
+}
+
+.pty-head .icon-btn {
+  margin-left: auto;
+}
+
+.pty-output {
+  flex: 1;
+  min-height: 260px;
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  color: #c8d3e3;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pty-input {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.pty-input .input {
+  flex: 1;
+}
+
 .assistant-context {
   min-height: 0;
   overflow-y: auto;
@@ -5069,7 +5146,7 @@ body.widget-body::before {
   flex-direction: column;
   gap: 10px;
   padding-bottom: 22px;
-  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 
 .assistant-context .assistant-side-card {
