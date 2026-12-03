@@ -1,9 +1,9 @@
 use crate::models::AgentSession;
 use crate::paths;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -60,6 +60,22 @@ fn clean_title(text: &str) -> String {
     out
 }
 
+/// Token counters recorded by agents in their session logs. Claude/Qoder put
+/// them on `message.usage`; Codex uses a separate `token_usage_record`.
+/// Missing counters stay 0 instead of being guessed from text length.
+fn usage_tokens(value: &Value) -> i64 {
+    let usage = value
+        .get("message")
+        .and_then(|m| m.get("usage"))
+        .or_else(|| value.get("usage"));
+    let Some(usage) = usage else { return 0 };
+    let pick = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
+    pick("input_tokens")
+        + pick("output_tokens")
+        + pick("cache_creation_input_tokens")
+        + pick("cache_read_input_tokens")
+}
+
 fn text_of(value: &Value) -> Option<String> {
     if let Some(s) = value.as_str() {
         if !s.trim().is_empty() {
@@ -77,6 +93,48 @@ fn text_of(value: &Value) -> Option<String> {
         }
     }
     None
+}
+
+/// Claude logs usage on every assistant message. Reading only the head would
+/// undercount long sessions, so totals are computed from the full file and
+/// cached by mtime+size to keep rescans cheap.
+fn claude_total_tokens(path: &Path) -> i64 {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64, i64)>>> = OnceLock::new();
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
+    let Ok(modified) = meta.modified() else {
+        return 0;
+    };
+    let stamp = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let len = meta.len();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some((m, l, total)) = map.get(path) {
+            if *m == stamp && *l == len {
+                return *total;
+            }
+        }
+    }
+    let Ok(file) = File::open(path) else {
+        return 0;
+    };
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut total = 0i64;
+    while reader.read_line(&mut line).ok().unwrap_or(0) > 0 {
+        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            total += usage_tokens(&v);
+        }
+        line.clear();
+    }
+    if let Ok(mut map) = cache.lock() {
+        map.insert(path.to_path_buf(), (stamp, len, total));
+    }
+    total
 }
 
 fn parse_claude_file(path: &Path) -> Option<AgentSession> {
@@ -141,15 +199,17 @@ fn parse_claude_file(path: &Path) -> Option<AgentSession> {
         updated_at: iso_mtime(path),
         message_count: count,
         source: path.to_string_lossy().into_owned(),
+        tokens: claude_total_tokens(path),
     })
 }
 
-fn parse_qoder_file(path: &Path) -> Option<AgentSession> {
+fn parse_qoder_file(path: &Path, agent_id: &str, agent_name: &str) -> Option<AgentSession> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file.take(256 * 1024));
     let mut title = String::new();
     let mut cwd = String::new();
     let mut count = 0usize;
+    let mut tokens = 0i64;
     let mut lines = 0usize;
     let mut line = String::new();
     while reader.read_line(&mut line).ok()? > 0 {
@@ -159,6 +219,7 @@ fn parse_qoder_file(path: &Path) -> Option<AgentSession> {
         }
         if let Ok(v) = serde_json::from_str::<Value>(&line) {
             let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            tokens += usage_tokens(&v);
             if typ == "workspace-directories" && cwd.is_empty() {
                 if let Some(dir) = v
                     .get("directories")
@@ -202,8 +263,8 @@ fn parse_qoder_file(path: &Path) -> Option<AgentSession> {
         .unwrap_or_default();
     Some(AgentSession {
         id,
-        agent_id: "qoder-cn".into(),
-        agent: "Qoder CN".into(),
+        agent_id: agent_id.into(),
+        agent: agent_name.into(),
         title: if title.is_empty() {
             "（无标题会话）".into()
         } else {
@@ -214,6 +275,7 @@ fn parse_qoder_file(path: &Path) -> Option<AgentSession> {
         updated_at: iso_mtime(path),
         message_count: count,
         source: path.to_string_lossy().into_owned(),
+        tokens,
     })
 }
 
@@ -322,6 +384,7 @@ fn parse_workbuddy_file(path: &Path, agent_id: &str, agent_name: &str) -> Option
         updated_at: iso_mtime(path),
         message_count: count,
         source: path.to_string_lossy().into_owned(),
+        tokens: 0,
     })
 }
 
@@ -354,16 +417,22 @@ fn scan_codex(out: &mut Vec<AgentSession>) {
         if id.is_empty() {
             continue;
         }
+        let (cwd, tokens) = usage.get(id).cloned().unwrap_or_default();
+        let project = Path::new(&cwd)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         out.push(AgentSession {
             id: id.to_string(),
             agent_id: "codex".into(),
             agent: "Codex".into(),
             title: title.to_string(),
-            project: String::new(),
-            cwd: String::new(),
+            project,
+            cwd,
             updated_at: updated.to_string(),
             message_count: 0,
             source: path.to_string_lossy().into_owned(),
+            tokens,
         });
     }
 }
@@ -399,6 +468,20 @@ fn scan_opencode_db(
         }) {
             for row in rows.flatten() {
                 counts.insert(row.0, row.1);
+            }
+        }
+    }
+    // OpenCode/ZCode keep per-session token counters. Missing columns in older
+    // schemas simply fall back to 0.
+    let mut tokens_map: HashMap<String, i64> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, COALESCE(tokens_input,0)+COALESCE(tokens_output,0)+COALESCE(tokens_reasoning,0)+COALESCE(tokens_cache_read,0)+COALESCE(tokens_cache_write,0) FROM session",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
+            for row in rows.flatten() {
+                tokens_map.insert(row.0, row.1);
             }
         }
     }
@@ -438,6 +521,7 @@ fn scan_opencode_db(
             cwd: directory,
             updated_at: ms_to_iso(updated.max(created)),
             message_count: counts.get(&id).copied().unwrap_or(0) as usize,
+            source: db_path.to_string_lossy().into_owned(),
             tokens: tokens_map.get(&id).copied().unwrap_or(0),
         });
     }
@@ -573,7 +657,16 @@ fn scan_codebuddy_db(
             agent_id: "codebuddy".into(),
             agent: "CodeBuddy".into(),
             title: if title.is_empty() {
+                "CodeBuddy 会话".into()
+            } else {
+                title.to_string()
+            },
+            project,
+            cwd,
+            updated_at: ms_to_iso(updated),
+            message_count: 0,
             source: db_path.to_string_lossy().into_owned(),
+            tokens: 0,
         });
     }
 }
@@ -641,6 +734,7 @@ fn scan_dsh(out: &mut Vec<AgentSession>) {
             },
             message_count: 0,
             source: file.to_string_lossy().into_owned(),
+            tokens: 0,
         });
     }
 }
@@ -731,6 +825,7 @@ fn scan_cindy(out: &mut Vec<AgentSession>) {
                 updated_at: iso_mtime(&file),
                 message_count: count,
                 source: file.to_string_lossy().into_owned(),
+                tokens: 0,
             });
         }
     }
@@ -830,6 +925,7 @@ fn scan_cursor(out: &mut Vec<AgentSession>) {
             updated_at: iso_mtime(&file),
             message_count: count,
             source: file.to_string_lossy().into_owned(),
+            tokens: 0,
         });
     }
 }
@@ -904,6 +1000,7 @@ fn scan_antigravity(out: &mut Vec<AgentSession>) {    let root = paths::home()
             updated_at: iso_mtime(&file),
             message_count: count,
             source: file.to_string_lossy().into_owned(),
+            tokens: 0,
         });
     }
 }
@@ -1222,9 +1319,11 @@ pub fn scan() -> Vec<AgentSession> {
         }
     }
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    out.truncate(300);
+    out.truncate(800);
     if let Ok(mut c) = cache().lock() {
         *c = Some((Instant::now(), out.clone()));
     }
     out
 }
+
+
