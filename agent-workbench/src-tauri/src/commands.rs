@@ -1109,37 +1109,52 @@ fn run_todo_inner(
             },
             agent: agent.name.clone(),
             mode: "cli",
+            exit_marker: Some(marker.to_string_lossy().into_owned()),
+            project_path: project.path.clone(),
+            project_name: project.name.clone(),
         });
     }
 
     // GUI / IDE agent: open the project, put the task on the clipboard.
     let launcher = detection::find_launcher(&agent.id);
     let opened = match launcher {
-        Some(path) if path.to_lowercase().ends_with(".lnk") => std::process::Command::new("cmd")
-            .args(["/C", "start", "", &path, &project.path])
-            .spawn()
-            .is_ok(),
+        Some(path)
+            if path.to_lowercase().ends_with(".lnk")
+                && !shell_unsafe(&project.path)
+                && !shell_unsafe(&path) =>
+        {
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", &path, &project.path])
+                .spawn()
+                .is_ok()
+        }
         Some(path) => std::process::Command::new(path)
             .arg(&project.path)
             .spawn()
             .is_ok(),
         None => false,
     };
-    if !opened {
-        let _ = std::process::Command::new("explorer")
-            .arg(&project.path)
-            .spawn();
-    }
-    copy_file_to_clipboard(&prompt_file);
+    copy_text_to_clipboard(&clipboard_text);
     let _ = todos::update(&todo_id, "doing", None);
     Ok(RunTodoOutcome {
-        message: format!(
-            "已在 {} 打开项目并把任务复制到剪贴板；到对话框粘贴发送即可。Agent 按契约回写 todo done 后会自动结束（任务文件：{}）",
-            agent.name,
-            prompt_file.to_string_lossy()
-        ),
+        message: if opened {
+            format!(
+                "已在 {} 打开项目并把任务复制到剪贴板；到对话框粘贴发送即可。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+                agent.name,
+                todo_id
+            )
+        } else {
+            format!(
+                "未找到 {} 的启动入口。任务已复制到剪贴板（也保存在 {}）；请手动打开该 Agent 并粘贴，或在项目页改选执行 Agent。",
+                agent.name,
+                prompt_file.to_string_lossy()
+            )
+        },
         agent: agent.name.clone(),
         mode: "gui",
+        exit_marker: None,
+        project_path: project.path.clone(),
+        project_name: project.name.clone(),
     })
 }
 
@@ -1262,12 +1277,18 @@ fn start_todo_supervisor(
     project_name: String,
     content: String,
     agent: String,
+    exit_marker: Option<String>,
+    project_path: String,
 ) {
     std::thread::spawn(move || {
         // Poll for up to 24 hours. Completion is still decided only by the
-        // Agent's todo_update done record, never by process exit codes.
+        // Agent's todo_update done record, never by process exit codes. When
+        // the launcher writes an exit marker, stop waiting and report that the
+        // agent exited without writing the ledger instead of hanging.
+        let mut exited_checks = 0;
         for _ in 0..17280 {
             std::thread::sleep(std::time::Duration::from_secs(5));
+            consume_project_result(&todo_id, &project_path, &project_name);
             let entries = ledger::load_entries();
             let todo = todos::build(&entries).into_iter().find(|t| t.id == todo_id);
             match todo {
@@ -1298,6 +1319,30 @@ fn start_todo_supervisor(
                 }
                 _ => {}
             }
+            if let Some(marker) = &exit_marker {
+                if Path::new(marker).exists() {
+                    exited_checks += 1;
+                    // Give the agent one extra poll to flush a ledger write.
+                    if exited_checks >= 2 {
+                        let code = fs::read_to_string(marker)
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_else(|_| "?".into());
+                        let _ = todos::set_supervised(&todo_id, false);
+                        let _ = todos::update(&todo_id, "failed", None);
+                        assistant_task_update(
+                            &app,
+                            &task_id,
+                            "failed",
+                            Some(&agent),
+                            &format!(
+                                "Agent 已退出（exit {code}），但没有回写 todo_update done；请查看终端输出或改为手动执行。"
+                            ),
+                        );
+                        let _ = app.emit("ledger-changed", ());
+                        return;
+                    }
+                }
+            }
         }
         let _ = todos::set_supervised(&todo_id, false);
         assistant_task_update(
@@ -1311,8 +1356,12 @@ fn start_todo_supervisor(
 }
 
 #[tauri::command]
-pub fn cleanup_dev_artifacts() -> DevCleanupResult {
+pub fn cleanup_dev_artifacts(window: tauri::WebviewWindow) -> DevCleanupResult {
     let mut result = DevCleanupResult::default();
+    if window.label() != "main" {
+        result.notes.push("清理只能在主窗口执行".into());
+        return result;
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     let exe_string = exe.to_string_lossy().to_lowercase();
     let Some(mut root) = exe.parent().map(|p| p.to_path_buf()) else {
@@ -1331,15 +1380,47 @@ pub fn cleanup_dev_artifacts() -> DevCleanupResult {
     if root.file_name().and_then(|n| n.to_str()) == Some("src-tauri") {
         root = root.parent().map(|p| p.to_path_buf()).unwrap_or(root);
     }
-    let targets = [
-        ("src-tauri/target/debug", "Debug 编译缓存"),
-        (
-            "src-tauri/target/release/build",
-            "Release 旧构建脚本缓存（保留 exe）",
-        ),
-        ("node_modules/.vite", "Vite 依赖缓存"),
-        ("dist", "前端构建产物（可重新生成）"),
-    ];
+    // Only clean when this really is the Log Trace source checkout. This keeps
+    // a portable exe placed inside some other project from deleting its `dist`.
+    let config_path = root.join("src-tauri").join("tauri.conf.json");
+    let package_path = root.join("package.json");
+    let is_source_checkout = fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("identifier")
+                .and_then(|v| v.as_str())
+                .map(|v| v == "com.agentledger.workbench")
+        })
+        .unwrap_or(false)
+        && fs::read_to_string(&package_path)
+            .map(|text| text.contains("\"log-trace\""))
+            .unwrap_or(false);
+    if !is_source_checkout {
+        result.notes.push(
+            "当前不是 Log Trace 源码目录（或缺少 tauri.conf.json / package.json），只清理旧备份，不删除任何项目文件。"
+                .into(),
+        );
+    }
+    let targets = if is_source_checkout {
+        vec![
+            ("src-tauri/target/debug", "Debug 编译缓存"),
+            (
+                "src-tauri/target/release/build",
+                "Release 旧构建脚本缓存（保留 exe）",
+            ),
+            (
+                "src-tauri/target/release/deps",
+                "Release 依赖编译缓存（保留 exe）",
+            ),
+            ("node_modules/.vite", "Vite 依赖缓存"),
+            ("dist", "前端构建产物（可重新生成）"),
+        ]
+    } else {
+        Vec::new()
+    };
+    let targets: Vec<(&str, &str)> = targets;
     for (rel, label) in targets {
         let path = root.join(rel);
         if !path.exists() {
@@ -2059,9 +2140,11 @@ fn manager_execute(
 #[tauri::command]
 pub async fn assistant_manage(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     messages: Vec<crate::models::AssistantMessage>,
     mode: Option<String>,
 ) -> Result<ManagerReply, String> {
+    require_main_window(&window)?;
     let config = ledger::load_config();
     let context = manager_context();
     let mode = match mode.as_deref() {
