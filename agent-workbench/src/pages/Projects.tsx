@@ -657,8 +657,8 @@ export function Projects({
   const exportConversations = async (p: ProjectView) => {
     try {
       const path = await api.exportProjectConversations(p.id);
-      notify("ok", "已整合本地会话与账本");
-      onOpenPath(path);
+      notify("ok", "已整合本地会话与账本，已打开导出目录");
+      onOpenPath(path.replace(/[\\/][^\\/]+$/, ""));
     } catch (e) {
       notify("error", errText(e));
     }
@@ -741,7 +741,7 @@ export function Projects({
           <div>
             <strong>「{trash.project.alias || trash.project.name}」将在 {trashLeft} 秒后移入项目垃圾桶</strong>
             <span>
-              会把目录移入系统回收站，并删除该项目的账本记录（账本已备份）。文件可从回收站还原。
+              项目目录会移入 Windows 回收站（可还原）；账本历史先备份再删除。
             </span>
           </div>
           <button className="btn primary sm" onClick={() => setTrash(null)}>
