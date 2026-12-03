@@ -2,6 +2,7 @@ mod assistant;
 mod commands;
 mod detection;
 mod discovery;
+mod gateway;
 mod git_guard;
 mod github;
 mod injector;
@@ -10,6 +11,7 @@ mod models;
 mod paths;
 mod personas;
 mod projects;
+mod pty;
 mod security;
 mod sessions;
 mod skills;
@@ -21,6 +23,8 @@ mod workspace_watcher;
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+pub use commands::push_project_cli;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -28,6 +32,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             paths::ensure_dirs()?;
+            pty::set_app(app.handle().clone());
             // Ctrl+Alt+L releases the widget from click-through mode.
             let pin_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL);
             let handle = app.handle().clone();
@@ -47,6 +52,10 @@ pub fn run() {
             app.manage(watch);
             if ledger::load_config().watch_workspace {
                 workspace_watcher::start();
+            }
+            let config = ledger::load_config();
+            if config.gateway_enabled {
+                let _ = gateway::start(config.gateway_port);
             }
             // Some Windows setups report a larger logical monitor than the
             // physical work area (150% scaling), which pushes the bottom of
@@ -124,6 +133,11 @@ pub fn run() {
             commands::preview_todo_agent,
             commands::run_todo,
             commands::stop_todo,
+            commands::pty_output,
+            commands::pty_write,
+            commands::pty_stop,
+            commands::gateway_status,
+            commands::gateway_restart,
             commands::assistant_dispatch_todo,
             commands::cleanup_dev_artifacts,
             commands::decide_proposal,
