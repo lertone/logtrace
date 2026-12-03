@@ -122,6 +122,7 @@ pub fn expand(raw: &str) -> PathBuf {
         ("%APPDATA%", "APPDATA"),
         ("%LOCALAPPDATA%", "LOCALAPPDATA"),
         ("%USERPROFILE%", "USERPROFILE"),
+        ("%PUBLIC%", "PUBLIC"),
         ("$APPDATA", "APPDATA"),
         ("$LOCALAPPDATA", "LOCALAPPDATA"),
         ("$HOME", "USERPROFILE"),
