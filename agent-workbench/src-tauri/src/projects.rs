@@ -171,6 +171,8 @@ pub fn add_project(raw_path: &str) -> Result<Project, String> {
         path,
         added_at: paths::now_iso(),
         agents: Vec::new(),
+        executor_agent: String::new(),
+        alias: String::new(),
         note: String::new(),
         allow_container: false,
     };
@@ -203,8 +205,43 @@ pub fn get_project(id: &str) -> Option<Project> {
     load_projects().into_iter().find(|p| p.id == id)
 }
 
+/// Persist the user's explicit execution agent. An empty id means "auto":
+/// Log Trace falls back to project hints, recent sessions and installed agents.
+pub fn set_executor(id: &str, agent_id: &str) -> Result<(), String> {
+    let mut projects = load_projects();
+    if let Some(project) = projects.iter_mut().find(|p| p.id == id) {
+        project.executor_agent = agent_id.trim().to_string();
+        save_projects(&projects)
+    } else {
+        Err("项目不存在".into())
+    }
+}
+
+/// Update the display alias and note without changing the canonical name or
+/// path, so ledger entries, inbox files and todos keep matching.
+pub fn set_label(id: &str, alias: &str, note: &str) -> Result<(), String> {
+    let mut projects = load_projects();
+    if let Some(project) = projects.iter_mut().find(|p| p.id == id) {
+        project.alias = alias.trim().chars().take(60).collect();
+        project.note = note.trim().chars().take(300).collect();
+        save_projects(&projects)
+    } else {
+        Err("项目不存在".into())
+    }
+}
+
+fn path_in_project(cwd: &str, project_path: &str) -> bool {
+    let a = cwd.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let b = project_path
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase();
+    !a.is_empty() && (a == b || a.starts_with(&format!("{b}\\")))
+}
+
 pub fn project_views(entries: &[LedgerEntry], proposals: &[ProposalView]) -> Vec<ProjectView> {
     let projects = load_projects();
+    let session_list = crate::sessions::scan();
     // Warm git metadata for all projects in parallel, so one slow repository
     // does not serialize the whole snapshot.
     if projects.len() > 1 {
@@ -271,6 +308,10 @@ pub fn project_views(entries: &[LedgerEntry], proposals: &[ProposalView]) -> Vec
             } else {
                 String::new()
             };
+            let (tokens, token_sessions) = session_list
+                .iter()
+                .filter(|s| s.tokens > 0 && path_in_project(&s.cwd, &project.path))
+                .fold((0i64, 0usize), |(sum, count), s| (sum + s.tokens, count + 1));
             ProjectView {
                 entry_count: own.len(),
                 last_summary: last.map(|e| e.summary.clone()).unwrap_or_default(),
@@ -288,6 +329,8 @@ pub fn project_views(entries: &[LedgerEntry], proposals: &[ProposalView]) -> Vec
                 agent_hints,
                 remote,
                 brief_exists,
+                tokens,
+                token_sessions,
                 project,
             }
         })
