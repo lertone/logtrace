@@ -35,6 +35,8 @@ export interface Project {
   path: string;
   addedAt: string;
   agents: string[];
+  executorAgent?: string;
+  alias?: string;
   note: string;
 }
 
@@ -44,6 +46,8 @@ export interface ProjectView {
   path: string;
   addedAt: string;
   agents: string[];
+  executorAgent?: string;
+  alias?: string;
   note: string;
   entryCount: number;
   lastSummary: string;
@@ -61,6 +65,8 @@ export interface ProjectView {
   agentHints: string[];
   remote: string;
   briefExists: boolean;
+  tokens: number;
+  tokenSessions: number;
 }
 
 export interface DiscoveredProject {
@@ -76,7 +82,7 @@ export interface DetectedAgent {
   id: string;
   name: string;
   vendor: string;
-  region: "cn" | "global";
+  region: "cn" | "global" | "local";
   category: string;
   installed: boolean;
   evidence: string[];
@@ -121,6 +127,7 @@ export interface Config {
   blockPush: boolean;
   watchWorkspace: boolean;
   backupKeep: number;
+  autoRegisterSessionProjects: boolean;
   autoCommit: boolean;
   assistantEnabled: boolean;
   assistantBaseUrl: string;
@@ -205,11 +212,12 @@ export interface TodoView {
   id: string;
   project: string;
   content: string;
-  status: "open" | "doing" | "done";
+  status: "open" | "doing" | "done" | "failed";
   createdAt: string;
   updatedAt: string;
   source: "user" | "agent";
   supervised: boolean;
+  executorAgent?: string;
 }
 
 export interface PersonaFile {
@@ -310,6 +318,7 @@ export interface AgentSession {
   updatedAt: string;
   messageCount: number;
   source: string;
+  tokens: number;
 }
 
 export interface Snapshot {
