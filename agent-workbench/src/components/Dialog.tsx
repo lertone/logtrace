@@ -19,6 +19,7 @@ export interface ConfirmOptions {
 export interface PromptOptions extends ConfirmOptions {
   defaultValue?: string;
   placeholder?: string;
+  allowEmpty?: boolean;
 }
 
 interface DialogRequest {
@@ -125,7 +126,11 @@ export function DialogProvider({ children }: { children: ReactNode }) {
               <button
                 className={`btn primary${request.options.danger ? " danger" : ""}`}
                 onClick={() => close(request.kind === "prompt" ? value : true)}
-                disabled={request.kind === "prompt" && value.trim().length === 0}
+                disabled={
+                  request.kind === "prompt" &&
+                  !(request.options as PromptOptions).allowEmpty &&
+                  value.trim().length === 0
+                }
               >
                 {request.options.confirmText ?? (request.kind === "prompt" ? "确定" : "确认")}
               </button>
