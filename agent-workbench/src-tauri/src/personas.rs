@@ -202,6 +202,8 @@ pub struct PersonaLink {
     pub shared_files: Vec<String>,
     /// 只属于当前 Agent 的专属记忆，其他 Agent 不读取。
     pub own_files: Vec<String>,
+    /// 人设池附带的附件（图片、文档等）。只允许按路径读取，禁止全盘搜索。
+    pub attachment_files: Vec<String>,
 }
 
 fn split_persona_files(files: Vec<PersonaFile>, agent_id: Option<&str>) -> (Vec<String>, Vec<String>) {
@@ -238,27 +240,6 @@ pub fn assigned_agents() -> Vec<String> {
     out
 }
 
-/// Universal contract: only shared files. Each agent finds its own memory file.
-pub fn links() -> Vec<PersonaLink> {
-    load_pools_config()
-        .pools
-        .iter()
-        .map(|pool| {
-            let (shared_files, _) = split_persona_files(pool_files(&pool_dir(&pool.id)), None);
-            PersonaLink {
-                pool_name: pool.name.clone(),
-                agents: pool
-                    .agents
-                    .iter()
-                    .map(|id| crate::detection::agent_name(id))
-                    .collect(),
-                shared_files,
-                own_files: Vec::new(),
-            }
-        })
-        .collect()
-}
-
 /// Per-agent contract: shared files + only this agent's own memory file.
 /// Other agents' `agent-*.md` files are deliberately excluded so multiple
 /// agents in one pool never read each other's memories.
@@ -269,8 +250,13 @@ pub fn links_for(agent_id: &str) -> Vec<PersonaLink> {
         .iter()
         .filter(|pool| pool.agents.iter().any(|id| id == agent_id))
         .map(|pool| {
-            let (shared_files, own_files) =
-                split_persona_files(pool_files(&pool_dir(&pool.id)), Some(agent_id));
+            let files = pool_files(&pool_dir(&pool.id));
+            let attachment_files = files
+                .iter()
+                .filter(|f| f.kind == "attachment")
+                .map(|f| f.path.clone())
+                .collect();
+            let (shared_files, own_files) = split_persona_files(files, Some(agent_id));
             PersonaLink {
                 pool_name: pool.name.clone(),
                 agents: pool
@@ -280,6 +266,7 @@ pub fn links_for(agent_id: &str) -> Vec<PersonaLink> {
                     .collect(),
                 shared_files,
                 own_files,
+                attachment_files,
             }
         })
         .collect()
