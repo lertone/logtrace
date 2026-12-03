@@ -634,6 +634,9 @@ fn match_static(name: &str) -> Option<&'static AgentDef> {
     for def in AGENTS {
         let mut score = 0usize;
         let dn = normalize_name(def.name);
+        if dn == n {
+            score = score.max(dn.chars().count() + 3);
+        }
         if dn.chars().count() >= 4 && padded.contains(&format!(" {dn} ")) {
             score = score.max(dn.chars().count());
         }
@@ -1114,4 +1117,17 @@ pub fn detect_all() -> Vec<DetectedAgent> {
         *cache = names;
     }
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_names_and_false_positives_are_stable() {
+        assert_eq!(match_static("豆包").map(|d| d.id), Some("doubao"));
+        assert_ne!(match_static("Qoder CN").map(|d| d.id), Some("continue"));
+        assert_eq!(match_static("Trae CN").map(|d| d.id), Some("trae-cn"));
+        assert!(match_static("Tuanjie 1.6.12").is_none());
+    }
 }
