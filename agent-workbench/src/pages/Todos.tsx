@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Save,
   Sparkles,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -19,6 +20,7 @@ import type { SkillView, Snapshot, TodoView } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { Modal } from "../components/Modal";
+import { PtyTerminal } from "../components/PtyTerminal";
 import { fmtDateTime, projectLabel, timeAgo } from "../lib/format";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -63,6 +65,7 @@ export function Todos({
   const [skillLibrary, setSkillLibrary] = useState<SkillView[]>([]);
   const [taskSaving, setTaskSaving] = useState(false);
   const [taskLoading, setTaskLoading] = useState(false);
+  const [terminalTodo, setTerminalTodo] = useState<TodoView | null>(null);
 
   const counts = useMemo(
     () => ({
@@ -416,6 +419,15 @@ export function Todos({
                 </button>
                 {todo.status === "doing" && (
                   <button
+                    className="btn ghost sm"
+                    onClick={() => setTerminalTodo(todo)}
+                    title="查看 PTY 实时输出并输入指令"
+                  >
+                    <Terminal size={12} /> 终端
+                  </button>
+                )}
+                {todo.status === "doing" && (
+                  <button
                     className="btn ghost sm danger"
                     disabled={busy === todo.id}
                     onClick={async () => {
@@ -565,6 +577,14 @@ export function Todos({
             任务人设和技能会在「执行」和「AI 派发」时一起注入；CLI 与 IDE 都会收到。
           </p>
         </Modal>
+      )}
+      {terminalTodo && (
+        <PtyTerminal
+          todoId={terminalTodo.id}
+          title={terminalTodo.content.slice(0, 40)}
+          onClose={() => setTerminalTodo(null)}
+          notify={notify}
+        />
       )}
     </div>
   );
