@@ -854,8 +854,82 @@ pub fn preview_todo_agent(todo_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn run_todo(todo_id: String, agent_id: Option<String>) -> Result<String, String> {
-    run_todo_inner(todo_id, agent_id, None).map(|outcome| outcome.message)
+pub fn run_todo(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    todo_id: String,
+    agent_id: Option<String>,
+) -> Result<String, String> {
+    require_main_window(&window)?;
+    let watch_id = todo_id.clone();
+    let outcome = run_todo_inner(todo_id, agent_id, None)?;
+    watch_project_result(
+        app.clone(),
+        watch_id.clone(),
+        outcome.project_path.clone(),
+        outcome.project_name.clone(),
+    );
+    if let Some(marker) = outcome.exit_marker.clone() {
+        watch_manual_todo_exit(
+            app,
+            watch_id,
+            marker,
+            outcome.project_path,
+            outcome.project_name,
+        );
+    }
+    Ok(outcome.message)
+}
+
+/// Manual executions are not supervised by the AI task panel, but they still
+/// need to end visibly when the CLI exits without writing todo_update done.
+fn watch_manual_todo_exit(
+    app: tauri::AppHandle,
+    todo_id: String,
+    marker: String,
+    project_path: String,
+    project_name: String,
+) {
+    std::thread::spawn(move || {
+        for _ in 0..17280 {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let entries = ledger::load_entries();
+            match todos::build(&entries)
+                .into_iter()
+                .find(|t| t.id == todo_id)
+            {
+                Some(t) if t.status == "done" => return,
+                None => return,
+                _ => {}
+            }
+            // A sandboxed agent may only be able to write inside the project.
+            if consume_project_result(&todo_id, &project_path, &project_name) {
+                let _ = app.emit("ledger-changed", ());
+                return;
+            }
+            if !Path::new(&marker).exists() {
+                continue;
+            }
+            // One grace poll so a late ledger write is not overwritten.
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let entries = ledger::load_entries();
+            if let Some(t) = todos::build(&entries).into_iter().find(|t| t.id == todo_id) {
+                if t.status == "done" {
+                    return;
+                }
+            }
+            let code = fs::read_to_string(&marker)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| "?".into());
+            let _ = todos::update(&todo_id, "failed", None);
+            let _ = app.emit(
+                "todo-failed",
+                serde_json::json!({ "id": todo_id, "exitCode": code }),
+            );
+            let _ = app.emit("ledger-changed", ());
+            return;
+        }
+    });
 }
 
 /// Shared launcher used by the plain "执行" button and by AI dispatch.
@@ -949,51 +1023,55 @@ fn run_todo_inner(
     let prompt_file = scripts.join(format!("todo-{stem}.md"));
     fs::write(&prompt_file, &prompt).map_err(|e| format!("写入任务文件失败：{e}"))?;
 
+    let clipboard_text = clipboard_task_text(&todo, &project, &todo_id);
+
     let Some(agent) = chosen else {
-        // Nothing runnable: open the folder and copy the task so it can be
-        // pasted into any agent window.
-        let _ = std::process::Command::new("explorer")
-            .arg(&project.path)
-            .spawn();
-        copy_file_to_clipboard(&prompt_file);
-        let _ = todos::update(&todo_id, "doing", None);
+        // Nothing runnable: never jump to Explorer on its own. Mark the todo
+        // failed so it is visible instead of silently staying "doing".
+        copy_text_to_clipboard(&clipboard_text);
+        let _ = todos::update(&todo_id, "failed", None);
         return Ok(RunTodoOutcome {
             message: format!(
-                "未检测到可启动的项目 Agent，已打开项目目录并把任务复制到剪贴板（也保存在 {}）",
+                "项目「{}」没有可启动的 Agent。任务已复制到剪贴板（也保存在 {}）；请先在项目页指定执行 Agent，或把待办放到代码项目。",
+                project.name,
                 prompt_file.to_string_lossy()
             ),
             agent: String::new(),
             mode: "folder",
+            exit_marker: None,
+            project_path: project.path.clone(),
+            project_name: project.name.clone(),
         });
     };
 
     if let Some(exe) = &agent.command {
         let exe = exe.replace('\'', "''");
-        let invocation = noninteractive_invocation(&agent.id);
-        let invoke = if let Some((before, after)) = invocation {
-            let mut s = format!("& '{exe}'");
-            for arg in before {
+        let prompt_path = prompt_file.to_string_lossy().replace('\'', "''");
+        let invocation = stdin_invocation(&agent.id);
+        let invoke = if let Some(args) = invocation.as_ref() {
+            let mut s = format!(
+                "Get-Content -Raw -Encoding UTF8 -LiteralPath '{prompt_path}' | & '{exe}'"
+            );
+            for arg in args {
                 s.push(' ');
-                s.push_str(arg);
-            }
-            s.push_str(" $prompt");
-            for arg in after {
-                s.push(' ');
-                s.push_str(arg);
+                s.push_str(&format!("'{}'", arg.replace('\'', "''")));
             }
             s
         } else {
             // Unknown CLI: never pass the prompt as a positional argument (some
             // tools treat it as a directory). Open the interactive agent and put
-            // the task on the clipboard instead.
-            copy_file_to_clipboard(&prompt_file);
+            // the concise task on the clipboard instead.
+            copy_text_to_clipboard(&clipboard_text);
             format!("& '{exe}'")
         };
+        let marker = scripts.join(format!("todo-{stem}.exit"));
+        let _ = fs::remove_file(&marker);
+        let marker_lit = marker.to_string_lossy().replace('\'', "''");
         let script = format!(
-            "$ErrorActionPreference = 'Continue'\nSet-Location -LiteralPath '{path}'\n$prompt = @'\n{prompt}\n'@\nWrite-Host 'Log Trace · 正在启动 {name}' -ForegroundColor Cyan\n{invoke}\nWrite-Host 'Log Trace · Agent 已退出；待办是否完成以账本中的 todo_update 为准。' -ForegroundColor DarkGray\n",
+            "$ErrorActionPreference = 'Continue'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\nSet-Location -LiteralPath '{path}'\nWrite-Host 'Log Trace · 正在启动 {name}' -ForegroundColor Cyan\n{invoke}\n$code = if ($null -eq $LASTEXITCODE) {{ 0 }} else {{ $LASTEXITCODE }}\nSet-Content -LiteralPath '{marker}' -Value $code -Encoding ASCII\nWrite-Host \"Log Trace · Agent 已退出（exit $code）；待办是否完成以账本中的 todo_update 为准。\" -ForegroundColor DarkGray\n",
             path = project.path.replace('\'', "''"),
-            prompt = prompt,
-            name = agent.name,
+            name = agent.name.replace('\'', "''"),
+            marker = marker_lit,
             invoke = invoke,
         );
         let script_path = scripts.join(format!("todo-{stem}.ps1"));
@@ -1012,13 +1090,16 @@ fn run_todo_inner(
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x00000010); // CREATE_NEW_CONSOLE
         }
-        cmd.spawn()
+        let child = cmd.spawn()
             .map_err(|e| format!("启动 Agent 终端失败：{e}"))?;
+        if let Ok(mut map) = running_children().lock() {
+            map.insert(todo_id.clone(), child.id());
+        }
         let _ = todos::update(&todo_id, "doing", None);
         return Ok(RunTodoOutcome {
             message: match invocation {
                 Some(_) => format!(
-                    "已启动 {} 的非交互任务。它按契约写入 todo_update done 后待办才会结束，不再仅凭退出码判定完成。",
+                    "已启动 {} 的非交互任务。它按契约写入 todo_update done 后待办才会结束；Agent 退出但未回写时会提示失败。",
                     agent.name
                 ),
                 None => format!(
