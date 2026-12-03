@@ -95,12 +95,15 @@ pub const AGENTS: &[AgentDef] = &[
     agent!(
         "continue", "Continue", "Continue", "global", "extension",
         "开源 IDE 助手，规则位于 .continue/rules。",
-        &["~/.continue"], &["cn"], ".continue/rules/agent-ledger.md", false
+        &["~/.continue", "%APPDATA%/Continue"], &[], ".continue/rules/agent-ledger.md", false
     ),
     agent!(
         "copilot-cli", "GitHub Copilot CLI", "GitHub", "global", "cli",
-        "Copilot 终端 Agent，配置位于 ~/.copilot。",
-        &["~/.copilot"], &["copilot"], ".github/copilot-instructions.md", false
+        "Copilot 终端/桌面 Agent，会话与配置位于 ~/.copilot。",
+        &["~/.copilot", "~/.copilot/session-store.db",
+          "%LOCALAPPDATA%/Programs/GitHub Copilot", "%APPDATA%/GitHub Copilot",
+          "%LOCALAPPDATA%/GitHub Copilot"],
+        &["copilot"], ".github/copilot-instructions.md", false
     ),
     agent!(
         "aider", "Aider", "Aider", "global", "cli",
@@ -200,7 +203,7 @@ pub const AGENTS: &[AgentDef] = &[
     ),
     agent!(
         "workbuddy", "WorkBuddy", "腾讯", "cn", "desktop",
-        "腾讯 CodeBuddy 桌面 Agent，会话位于 ~/.workbuddy/projects。",
+        "腾讯桌面 AI 助手，会话位于 ~/.workbuddy/projects；与 CodeBuddy IDE 分开统计。",
         &["~/.workbuddy", "%APPDATA%/WorkBuddy", "%LOCALAPPDATA%/Programs/WorkBuddy"],
         &["workbuddy", "work-buddy"], "AGENTS.md", false
     ),
@@ -211,9 +214,10 @@ pub const AGENTS: &[AgentDef] = &[
     ),
     agent!(
         "doubao", "豆包", "字节跳动", "cn", "desktop",
-        "豆包桌面助手，检测安装目录；聊天客户端不读取项目指令。",
-        &["%LOCALAPPDATA%/Doubao", "%APPDATA%/Doubao"], &["doubao"],
-        "AGENTS.md", false
+        "豆包桌面助手：读取本机安装、~/Doubao/chats 导出目录；聊天正文多在云端。",
+        &["%LOCALAPPDATA%/Doubao", "%APPDATA%/Doubao", "~/Doubao", "~/.doubao",
+          "%PUBLIC%/Desktop/豆包.lnk", "~/Desktop/豆包.lnk"],
+        &["doubao"], "AGENTS.md", false
     ),
     agent!(
         "marscode", "豆包 MarsCode", "字节跳动", "cn", "ide",
@@ -344,11 +348,6 @@ pub const AGENTS: &[AgentDef] = &[
         "craft", "Craft Agents", "Craft", "global", "cli",
         "Craft 系列 Agent，读取 AGENTS.md。",
         &["~/.craft"], &["craft"], "AGENTS.md", false
-    ),
-    agent!(
-        "tuanjie", "Tuanjie Cowork", "Tuanjie", "cn", "cli",
-        "协作式编程 Agent，读取 AGENTS.md。",
-        &["~/.tuanjie"], &["tuanjie"], "AGENTS.md", false
     ),
     agent!(
         "morph", "Mister Morph", "Morph", "global", "cli",
@@ -556,13 +555,13 @@ fn slug(raw: &str) -> String {
 
 /// Distinctive words that almost always mean an AI coding agent / assistant.
 const AGENT_WORDS: &[&str] = &[
-    "claude", "codex", "copilot", "cursor", "windsurf", "cline", "kilo code", "continue",
+    "claude", "codex", "copilot", "cursor", "windsurf", "cline", "kilo code",
     "aider", "opencode", "open code", "goose", "kiro", "junie", "warp", "augment", "amazon q",
     "openhands", "crush", "devin", "mistral vibe", "trae", "workbuddy", "work buddy",
     "codebuddy", "marscode", "mars code", "doubao", "豆包", "qoder", "qwen", "通义", "lingma",
     "灵码", "comate", "文心", "iflow", "心流", "kimi", "minimax", "mimo", "zcode", "codegeex",
     "deepseek", "cindy", "iflycode", "讯飞", "deveco", "grok", "hermes", "muse code",
-    "atomcode", "tuanjie", "nanobot", "shelley", "paimon", "miniq", "empryo", "hanako",
+    "atomcode", "nanobot", "shelley", "paimon", "miniq", "empryo", "hanako",
     "智能体", "编程助手", "代码助手", "ai coding", "ai code", "ai ide", "ai agent",
 ];
 
@@ -848,6 +847,15 @@ fn discover_local_apps() -> Vec<DiscoveredApp> {
             &mut out,
             0,
         );
+    }
+    // Desktop shortcuts are how many domestic desktop agents (豆包, Copilot)
+    // are actually launched; without this, detection saw the install path but
+    // could not open the app.
+    for base in [env::var("PUBLIC").ok(), env::var("USERPROFILE").ok()]
+        .into_iter()
+        .flatten()
+    {
+        collect_shortcuts(&Path::new(&base).join("Desktop"), &mut out, 0);
     }
     if let Ok(local) = env::var("LOCALAPPDATA") {
         collect_children(&Path::new(&local).join("Programs"), "安装目录", &mut out);
