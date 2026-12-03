@@ -37,6 +37,21 @@ export function fmtTime(iso: string): string {
   return t.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 }
 
+export function projectLabel(
+  projects: { name: string; alias?: string }[],
+  name: string,
+): string {
+  if (!name) return "";
+  return projects.find((p) => p.name === name)?.alias || name;
+}
+
+export function fmtTokens(value: number): string {
+  if (!value || value <= 0) return "—";
+  if (value < 1000) return `${value}`;
+  if (value < 1_000_000) return `${(value / 1000).toFixed(value < 10_000 ? 1 : 0)}k`;
+  return `${(value / 1_000_000).toFixed(2)}M`;
+}
+
 export function shortPath(path: string, max = 56): string {
   const home = path.replace(/^[A-Za-z]:\\Users\\[^\\]+/i, "~");
   if (home.length <= max) return home;
