@@ -9,8 +9,12 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct GithubConfig {
-    #[serde(default)]
+    /// Runtime-only token; never serialized to github.json.
+    #[serde(skip)]
     token: String,
+    /// Old plaintext field, read once and migrated into the OS credential store.
+    #[serde(default, rename = "token", skip_serializing)]
+    legacy_token: String,
     #[serde(default)]
     sync_repo: String,
     #[serde(default)]
@@ -20,15 +24,50 @@ struct GithubConfig {
     mode: String,
 }
 
+const KEYRING_SERVICE: &str = "com.agentledger.workbench";
+const KEYRING_USER: &str = "github-token";
+
+fn keyring_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .map_err(|e| format!("无法访问系统凭据管理器：{e}"))
+}
+
 fn load() -> GithubConfig {
-    fs::read_to_string(paths::github_config_file())
+    let mut cfg = fs::read_to_string(paths::github_config_file())
         .ok()
-        .and_then(|c| serde_json::from_str(&c).ok())
-        .unwrap_or_default()
+        .and_then(|c| serde_json::from_str::<GithubConfig>(&c).ok())
+        .unwrap_or_default();
+    if let Ok(entry) = keyring_entry() {
+        if let Ok(token) = entry.get_password() {
+            cfg.token = token;
+        }
+    }
+    if !cfg.legacy_token.is_empty() {
+        // Migrate the old plaintext token once, then rewrite github.json
+        // without it. If the credential store is unavailable, keep using the
+        // in-memory token but do not silently delete the only copy.
+        cfg.token = cfg.legacy_token.clone();
+        if let Ok(entry) = keyring_entry() {
+            if entry.set_password(&cfg.token).is_ok() {
+                cfg.legacy_token.clear();
+                let _ = save(&cfg);
+            }
+        }
+    }
+    cfg
 }
 
 fn save(cfg: &GithubConfig) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    if !cfg.token.is_empty() {
+        let entry = keyring_entry()?;
+        entry
+            .set_password(&cfg.token)
+            .map_err(|e| format!("保存 GitHub Token 到系统凭据管理器失败：{e}"))?;
+    }
+    let mut stored = cfg.clone();
+    stored.token.clear();
+    stored.legacy_token.clear();
+    let json = serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?;
     fs::write(paths::github_config_file(), json).map_err(|e| format!("保存 GitHub 配置失败：{e}"))
 }
 
@@ -142,10 +181,14 @@ pub fn view() -> GithubConfigView {
     let mode = active_mode(&cfg).to_string();
     GithubConfigView {
         token_set: !cfg.token.is_empty(),
-        token_hint: if cfg.token.len() >= 4 {
-            format!("••••{}", &cfg.token[cfg.token.len() - 4..])
-        } else {
-            String::new()
+        token_hint: {
+            let tail: String = cfg.token.chars().rev().take(4).collect::<Vec<_>>()
+                .into_iter().rev().collect();
+            if cfg.token.chars().count() >= 4 {
+                format!("••••{tail}")
+            } else {
+                String::new()
+            }
         },
         sync_repo: cfg.sync_repo,
         login: if cfg.login.is_empty() { login.clone() } else { cfg.login },
