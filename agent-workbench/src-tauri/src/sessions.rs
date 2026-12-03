@@ -1218,18 +1218,86 @@ fn scan_minimax(out: &mut Vec<AgentSession>) {
             updated_at: modified_iso(&dir),
             message_count: 0,
             source: dir.to_string_lossy().into_owned(),
+            tokens: 0,
         });
     }
 }
 
-fn scan_qoder(out: &mut Vec<AgentSession>) {
-    let root = paths::home().join(".qoder-cn").join("projects");
-    for file in newest_files(&root, "jsonl", 80) {
-        if let Some(s) = parse_qoder_file(&file) {
-            out.push(s);
+/// Doubao chat history lives on its server, but the desktop app writes files
+/// produced in each chat under `~/Doubao/chats/<date>/<chat>`. Those folders
+/// are surfaced as "workspace" entries rather than pretending to be chats.
+fn scan_doubao(out: &mut Vec<AgentSession>) {
+    let root = paths::home().join("Doubao").join("chats");
+    let Ok(dates) = fs::read_dir(&root) else { return };
+    for date in dates.flatten().take(40) {
+        let date_dir = date.path();
+        if !date_dir.is_dir() {
+            continue;
+        }
+        let date_name = date.file_name().to_string_lossy().into_owned();
+        let Ok(chats) = fs::read_dir(&date_dir) else { continue };
+        for chat in chats.flatten().take(20) {
+            let chat_dir = chat.path();
+            if !chat_dir.is_dir() {
+                continue;
+            }
+            let chat_name = chat.file_name().to_string_lossy().into_owned();
+            if chat_name.starts_with('.') {
+                continue;
+            }
+            let mut files = 0usize;
+            let mut newest = chat_dir.clone();
+            let mut stack = vec![(chat_dir.clone(), 0usize)];
+            while let Some((folder, depth)) = stack.pop() {
+                if depth > 3 {
+                    continue;
+                }
+                let Ok(entries) = fs::read_dir(&folder) else { continue };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push((path, depth + 1));
+                    } else {
+                        files += 1;
+                        if modified_iso(&path) > modified_iso(&newest) {
+                            newest = path;
+                        }
+                    }
+                }
+            }
+            if files == 0 {
+                continue;
+            }
+            out.push(AgentSession {
+                id: format!("doubao-{date_name}-{chat_name}"),
+                agent_id: "doubao".into(),
+                agent: "豆包".into(),
+                title: format!("豆包工作区 · {date_name} / {chat_name}"),
+                project: chat_name.clone(),
+                cwd: chat_dir.to_string_lossy().into_owned(),
+                updated_at: modified_iso(&newest),
+                message_count: files,
+                source: chat_dir.to_string_lossy().into_owned(),
+                tokens: 0,
+            });
         }
     }
 }
+
+fn scan_qoder(out: &mut Vec<AgentSession>) {
+    for (home_dir, id, name) in [
+        (".qoder-cn", "qoder-cn", "Qoder CN"),
+        (".qoder", "qoder", "Qoder"),
+    ] {
+        let root = paths::home().join(home_dir).join("projects");
+        for file in newest_files(&root, "jsonl", 80) {
+            if let Some(s) = parse_qoder_file(&file, id, name) {
+                out.push(s);
+            }
+        }
+    }
+}
+
 fn decode_file_uri(raw: &str) -> String {
     let trimmed = raw
         .strip_prefix("file://")
@@ -1422,6 +1490,42 @@ pub fn scan() -> Vec<AgentSession> {
     scan_antigravity(&mut out);
     scan_minimax(&mut out);
     scan_qoder(&mut out);
+    scan_doubao(&mut out);
+    for (root, id, name) in [
+        (
+            paths::expand("%APPDATA%/Trae CN/User/workspaceStorage"),
+            "trae-cn",
+            "Trae CN",
+        ),
+        (
+            paths::expand("%APPDATA%/Trae/User/workspaceStorage"),
+            "trae",
+            "Trae",
+        ),
+    ] {
+        scan_trae(&mut out, root, id, name);
+    }
+    let mut trae_seen: HashSet<String> = out
+        .iter()
+        .filter(|s| s.agent_id == "trae-cn" || s.agent_id == "trae")
+        .map(|s| s.cwd.replace('/', "\\").to_lowercase())
+        .collect();
+    for (db, id, name) in [
+        (
+            paths::expand("%APPDATA%/Trae CN/User/globalStorage/state.vscdb"),
+            "trae-cn",
+            "Trae CN",
+        ),
+        (
+            paths::expand("%APPDATA%/Trae/User/globalStorage/state.vscdb"),
+            "trae",
+            "Trae",
+        ),
+    ] {
+        if db.is_file() {
+            scan_trae_trust(&mut out, &mut trae_seen, db, id, name);
+        }
+    }
     // Keep the displayed agent name in sync with its id. This prevents a
     // session from showing "Codex" (and the OpenAI logo) under ZCode/OpenCode
     // just because the underlying store used a shared schema.
