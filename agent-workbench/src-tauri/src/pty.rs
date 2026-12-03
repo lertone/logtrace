@@ -138,3 +138,126 @@ pub fn start(
         }
         if let Some(app) = app() {
             let _ = app.emit("pty-exit", serde_json::json!({ "id": read_id }));
+        }
+    });
+
+    let wait_id = id.clone();
+    let marker_path = marker.clone();
+    std::thread::spawn(move || {
+        let code = child.wait().map(|status| status.exit_code()).unwrap_or(1);
+        if let Ok(mut map) = sessions().lock() {
+            if let Some(session) = map.get_mut(&wait_id) {
+                session.exited = true;
+            }
+        }
+        let _ = std::fs::write(&marker_path, format!("{code}"));
+        if let Some(app) = app() {
+            let _ = app.emit(
+                "pty-exit",
+                serde_json::json!({ "id": wait_id, "code": code }),
+            );
+        }
+    });
+
+    Ok(())
+}
+
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if let Some('[') = chars.peek() {
+                chars.next();
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            }
+        } else if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub fn output(todo_id: &str) -> PtyStatus {
+    if let Ok(map) = sessions().lock() {
+        if let Some(session) = map.get(todo_id) {
+            return PtyStatus {
+                running: !session.exited,
+                output: session.output.clone(),
+            };
+        }
+    }
+    PtyStatus {
+        running: false,
+        output: String::new(),
+    }
+}
+
+pub fn write(todo_id: &str, input: &str) -> Result<(), String> {
+    let mut map = sessions().lock().map_err(|_| "PTY 状态锁失败")?;
+    let session = map.get_mut(todo_id).ok_or("该待办没有运行中的 PTY")?;
+    session
+        .writer
+        .write_all(input.as_bytes())
+        .map_err(|e| format!("写入 PTY 失败：{e}"))?;
+    session
+        .writer
+        .write_all(b"\r")
+        .map_err(|e| format!("写入 PTY 失败：{e}"))?;
+    let _ = session.writer.flush();
+    Ok(())
+}
+
+pub fn stop(todo_id: &str) -> Result<(), String> {
+    let mut map = sessions().lock().map_err(|_| "PTY 状态锁失败")?;
+    if let Some(mut session) = map.remove(todo_id) {
+        let _ = session.writer.write_all(b"\x03");
+        let _ = session.writer.flush();
+        if let Some(pid) = session.pid {
+            let mut cmd = std::process::Command::new("taskkill");
+            cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let _ = cmd.status();
+        }
+        return Ok(());
+    }
+    Err("该待办没有运行中的 PTY".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn pty_streams_output_and_marks_exit() {
+        let marker = std::env::temp_dir().join("logtrace-pty-test.exit");
+        let _ = std::fs::remove_file(&marker);
+        start(
+            "pty-test",
+            "cmd.exe",
+            &["/c".into(), "echo logtrace-pty-ok".into()],
+            &std::env::temp_dir().to_string_lossy(),
+            &[],
+            &marker,
+        )
+        .expect("start pty");
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(100));
+            if marker.exists() {
+                break;
+            }
+        }
+        let status = output("pty-test");
+        assert!(status.output.contains("logtrace-pty-ok"), "{}", status.output);
+        assert!(marker.exists(), "exit marker should be written");
+    }
+}
