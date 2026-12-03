@@ -2561,6 +2561,94 @@ fn manager_execute(
             let path = manager_arg(args, "path").ok_or("缺少 path")?;
             read_local_text(&path)
         }
+        "run_shell" => {
+            let command = manager_arg(args, "command").ok_or("缺少 command")?;
+            run_shell_command(&command, manager_arg(args, "cwd"))
+        }
+        "write_file" => {
+            let path = manager_arg(args, "path").ok_or("缺少 path")?;
+            let content = manager_arg(args, "content").ok_or("缺少 content")?;
+            let target = manager_write_path(&path)?;
+            if content.len() > 1024 * 1024 {
+                return Err("文件内容超过 1 MB，请分块写入".into());
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+            }
+            fs::write(&target, content).map_err(|e| format!("写入失败：{e}"))?;
+            Ok(format!("已写入 {}", target.to_string_lossy()))
+        }
+        "fetch_url" => {
+            let url = manager_arg(args, "url").ok_or("缺少 url")?;
+            Ok(fetch_url_text(&url)?
+                .chars()
+                .take(20000)
+                .collect::<String>())
+        }
+        "pty_read" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
+            let status = crate::pty::output(&todo_id);
+            let tail = status
+                .output
+                .chars()
+                .rev()
+                .take(12000)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>();
+            Ok(format!("running={}\n{tail}", status.running))
+        }
+        "pty_write" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
+            let input = manager_arg(args, "input").ok_or("缺少 input")?;
+            crate::pty::write(&todo_id, &input)?;
+            Ok("已写入 PTY".into())
+        }
+        "pty_stop" => {
+            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
+            crate::pty::stop(&todo_id)?;
+            let _ = todos::update(&todo_id, "failed", None);
+            Ok("已停止 PTY 进程".into())
+        }
+        "install_skill_from_url" => {
+            let url = manager_arg(args, "url").ok_or("缺少 url")?;
+            let content = fetch_url_text(&url)?;
+            if content.trim().is_empty() {
+                return Err("下载内容为空".into());
+            }
+            let fallback = url
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or("downloaded-skill")
+                .trim_end_matches(".md")
+                .to_string();
+            let name = manager_arg(args, "name").unwrap_or(fallback);
+            let agents = args
+                .get("agents")
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let skill = SkillView {
+                id: String::new(),
+                name,
+                description: manager_arg(args, "description")
+                    .unwrap_or_else(|| format!("从 {url} 安装")),
+                triggers: manager_arg(args, "triggers").unwrap_or_default(),
+                agents,
+                content,
+                path: String::new(),
+                updated_at: String::new(),
+            };
+            let saved = crate::skills::save(skill)?;
+            Ok(format!("已安装技能「{}」（{}）", saved.name, saved.id))
+        }
         "get_task_persona" => {
             let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
             let persona = crate::task_personas::get(&todo_id);
