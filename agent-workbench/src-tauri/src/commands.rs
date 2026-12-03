@@ -150,16 +150,150 @@ pub fn auto_commit_tick() -> usize {
         if projects::is_container_blocked(project) {
             continue;
         }
-        if git_guard::execute_proposal(project, proposal, &config, None).is_ok() {
+        if git_guard::execute_proposal(project, proposal, &config, None, true).is_ok() {
             done += 1;
         }
     }
     done
 }
 
+/// Aggregate locally readable sessions for one project into a Markdown file.
+/// Remote-only agents (Trae cloud chats, Doubao cloud history) contribute
+/// metadata only; the export states that explicitly instead of inventing text.
+#[tauri::command]
+pub fn export_project_conversations(project_id: String) -> Result<String, String> {
+    let project = projects::get_project(&project_id).ok_or("项目不存在")?;
+    let base = project.path.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let sessions: Vec<_> = sessions::scan()
+        .into_iter()
+        .filter(|s| {
+            let cwd = s.cwd.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+            (!cwd.is_empty() && (cwd == base || cwd.starts_with(&format!("{base}\\"))))
+                || s.project == project.name
+        })
+        .collect();
+    let entries = ledger::load_entries();
+    let title = if project.alias.trim().is_empty() {
+        project.name.clone()
+    } else {
+        project.alias.clone()
+    };
+    let mut text = format!(
+        "# {} · 对话与账本整合\n\n导出时间：{}\n项目路径：{}\n\n## 本地会话（{} 条）\n\n",
+        title,
+        paths::now_iso(),
+        project.path,
+        sessions.len()
+    );
+    if sessions.is_empty() {
+        text.push_str("没有找到可读的本地会话。Trae 云端会话与豆包云端聊天不会写入本地，只能看到元数据。\n\n");
+    }
+    for s in &sessions {
+        text.push_str(&format!(
+            "- **{}** · {} · {} 条消息 · {} tok\n  - 标题：{}\n  - 目录：{}\n  - 来源：{}\n\n",
+            s.agent,
+            s.updated_at,
+            s.message_count,
+            s.tokens,
+            s.title,
+            s.cwd,
+            s.source
+        ));
+    }
+    text.push_str("## 账本记录\n\n");
+    let mut count = 0;
+    for e in entries.iter().rev().filter(|e| e.project == project.name).take(120) {
+        if e.kind == "injection" {
+            continue;
+        }
+        count += 1;
+        text.push_str(&format!(
+            "- {} · {} · {} · {}\n",
+            e.timestamp,
+            if e.agent.is_empty() { "—" } else { &e.agent },
+            e.kind,
+            e.summary.replace('\n', " ")
+        ));
+    }
+    if count == 0 {
+        text.push_str("暂无账本记录。\n");
+    }
+    let safe: String = project
+        .name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    let dir = paths::ledger_home().join("exports");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建导出目录失败：{e}"))?;
+    let file = dir.join(format!("{safe}-conversations.md"));
+    fs::write(&file, text).map_err(|e| format!("写入整合文件失败：{e}"))?;
+    Ok(file.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub fn remove_project(id: String) -> Result<(), String> {
     projects::remove_project(&id)
+}
+
+/// Move the project directory to the Windows Recycle Bin and drop its ledger
+/// history (with a ledger backup first). The UI runs this only after its
+/// 4-second undo window expires.
+#[tauri::command]
+pub fn trash_project(id: String, delete_files: bool) -> Result<String, String> {
+    let project = projects::get_project(&id).ok_or("项目不存在")?;
+    let mut moved = false;
+    if delete_files {
+        let raw = project.path.trim();
+        let path = Path::new(raw);
+        let normalized = raw.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+        let home = paths::home().to_string_lossy().replace('/', "\\").to_lowercase();
+        let is_drive_root = normalized.len() <= 2 && normalized.ends_with(':');
+        if !path.is_dir() {
+            return Err("项目目录不存在，无法移入回收站".into());
+        }
+        if is_drive_root || normalized == home || normalized.is_empty() {
+            return Err("拒绝删除磁盘根目录或用户主目录".into());
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let app_dir = dir.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+                if normalized == app_dir || app_dir.starts_with(&format!("{normalized}\\")) {
+                    return Err("拒绝删除正在运行的 Log Trace 自身目录".into());
+                }
+            }
+        }
+        let escaped = raw.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('{escaped}','OnlyErrorDialogs','SendToRecycleBin')"
+        );
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd.output().map_err(|e| format!("调用回收站失败：{e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "移入回收站失败：{}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        moved = true;
+    }
+    let removed = ledger::purge_project(&project.name).unwrap_or(0);
+    projects::remove_project(&id)?;
+    Ok(if moved {
+        format!(
+            "已把「{}」移入系统回收站，并删除 {removed} 条账本记录（账本已备份）。可从回收站还原文件。",
+            project.name
+        )
+    } else {
+        format!(
+            "已移除项目登记，并删除 {removed} 条账本记录（账本已备份）。磁盘文件未改动。"
+        )
+    })
 }
 
 #[tauri::command]
@@ -902,8 +1036,10 @@ fn spawn_assistant_dispatch(app: tauri::AppHandle, todo_id: String) -> Result<St
 #[tauri::command]
 pub async fn assistant_dispatch_todo(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     todo_id: String,
 ) -> Result<String, String> {
+    require_main_window(&window)?;
     spawn_assistant_dispatch(app, todo_id)
 }
 
@@ -1542,7 +1678,7 @@ fn manager_execute(
             let pool_id = manager_arg(args, "pool_id");
             personas::assign_agent(&agent_id, pool_id.as_deref());
             if pool_id.is_some() {
-                sync_agent_persona_projects(&agent_id, 5);
+                sync_agent_persona_projects(&agent_id, 5, true);
             }
             refresh_all_contracts();
             Ok(match pool_id {
