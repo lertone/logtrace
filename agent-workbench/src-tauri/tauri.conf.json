@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Log Trace",
   "mainBinaryName": "Log Trace",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "identifier": "com.agentledger.workbench",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -19,7 +19,8 @@
         "minWidth": 980,
         "minHeight": 520,
         "center": true,
-        "theme": "Dark"
+        "theme": "Dark",
+        "dragDropEnabled": false
       },
       {
         "label": "widget",
