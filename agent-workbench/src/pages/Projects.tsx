@@ -867,12 +867,38 @@ export function Projects({
                     <span>{shortPath(p.path, 82)}</span>
                     <ChevronRight size={11} />
                   </div>
+                  {p.note && (
+                    <div className="muted small" style={{ marginTop: 4, lineHeight: 1.6 }}>
+                      备注：{p.note}
+                    </div>
+                  )}
                   {p.remote && (
                     <div className="path-line" title={p.remote}>
                       <CloudUpload size={11} />
                       <span>{shortPath(p.remote, 82)}</span>
                     </div>
                   )}
+                  <div className="row" style={{ marginTop: 7, gap: 7 }}>
+                    <span className="chip muted">执行 Agent</span>
+                    <select
+                      className="input"
+                      style={{ width: 210, height: 28, padding: "0 8px" }}
+                      value={p.executorAgent || ""}
+                      onChange={(e) => saveExecutor(p, e.target.value)}
+                      title="只影响待办启动时优先使用哪个 Agent，不改变契约注入目标"
+                    >
+                      <option value="">自动选择</option>
+                      {snapshot.agents
+                        .filter((a) => a.installed)
+                        .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))
+                        .map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                    </select>
+                    <span className="hint">只改任务执行，不改契约注入</span>
+                  </div>
                   {p.containerWarning && (
                     <div className="path-line" style={{ color: "var(--warn)" }}>
                       <ShieldX size={11} />
@@ -897,25 +923,44 @@ export function Projects({
                   <button className="btn ghost sm" onClick={() => onOpenPath(p.path)}>
                     <FolderOpen size={12} /> 目录
                   </button>
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => editLabel(p)}
+                    title="改显示名称或备注，不改磁盘目录"
+                  >
+                    改名/备注
+                  </button>
                   <button className="btn sm" onClick={() => setBriefTarget(p)}>
                     <MessageSquare size={12} /> 项目指令
+                  </button>
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => exportConversations(p)}
+                    title="把该项目的本地 Agent 会话与账本整合成 Markdown"
+                  >
+                    <MessageSquare size={12} /> 对话整合
                   </button>
                   <button className="btn sm" onClick={() => setInjectTarget(p)} disabled={p.containerBlocked}>
                     <FileCode2 size={12} /> 注入契约
                   </button>
                   {p.isGit && (
                     <>
-                      <button
-                        className="btn sm"
-                        onClick={() => installGuard(p)}
-                        disabled={installingId === p.id || p.containerBlocked}
-                      >
-                        <ShieldCheck size={12} />{" "}
-                        {installingId === p.id ? "安装中…" : "安装 / 修复守卫"}
-                      </button>
-                      {p.guardState !== "missing" && (
-                        <button className="btn ghost sm" onClick={() => uninstallGuard(p)}>
+                      {p.guardState === "installed" ? (
+                        <button className="btn sm danger" onClick={() => uninstallGuard(p)}>
                           <ShieldOff size={12} /> 卸载守卫
+                        </button>
+                      ) : (
+                        <button
+                          className="btn sm ok"
+                          onClick={() => installGuard(p)}
+                          disabled={installingId === p.id || p.containerBlocked}
+                        >
+                          <ShieldCheck size={12} />{" "}
+                          {installingId === p.id
+                            ? "安装中…"
+                            : p.guardState === "partial"
+                              ? "修复守卫"
+                              : "安装守卫"}
                         </button>
                       )}
                       <button
