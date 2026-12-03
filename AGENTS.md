@@ -16,6 +16,14 @@
 
 **技能索引（按需读取，不要一次性展开全部技能）**
 
+- **agents-sdk**：Build, debug, or review Cloudflare Agents SDK applications using the agents package.（触发：当用户需要使用 Cloudflare Agents SDK 或 agents 包构建、调试、审查 Agent 应用时触发。）
+  - `C:\Users\HP\.agent-ledger\skills\agents-sdk\SKILL.md`
+- **basin**：Build and troubleshoot Cloudflare Basin analytics workflows with Basin Pipelines, Basin Catalog, and Basin SQL.（触发：当用户需要构建或排查 Cloudflare Basin、Basin Pipelines、Basin Catalog、Basin SQL、流式数据写入 R2 Iceberg 表等分析流程时触发。）
+  - `C:\Users\HP\.agent-ledger\skills\basin\SKILL.md`
+- **cf-cli**：Cloudflare's official cf CLI (beta) for the public Cloudflare API and Workers projects. Use for finding and running Cloudflare commands from the terminal.（触发：当用户询问 Cloudflare 官方 cf CLI、公共 Cloudflare API 命令、Workers 项目命令或终端中的 Cloudflare 操作时触发。）
+  - `C:\Users\HP\.agent-ledger\skills\cf-cli\SKILL.md`
+- **cloudflare**：Discover and choose Cloudflare products for apps, APIs, AI agents, storage, networking, and security.（触发：当用户需要为应用、API、AI Agent、存储、网络或安全场景选择 Cloudflare 产品，或进行 Cloudflare 架构与产品选型时触发。）
+  - `C:\Users\HP\.agent-ledger\skills\cloudflare\SKILL.md`
 - **practical-code-review**：对代码变更进行以正确性、回归风险、安全性、性能和可维护性为核心的实用审查，并给出可定位、可执行的修改建议。（触发：代码审查, review, code review, PR review, 检查改动, 找 bug, 风险评估, diff 审查）
   - `C:\Users\HP\.agent-ledger\skills\practical-code-review\SKILL.md`
 - **secure-change-review**：审查代码和配置中的常见安全风险，重点覆盖身份认证、授权、输入处理、敏感信息、依赖和危险操作。（触发：安全审查, security review, 漏洞, 权限, 鉴权, 注入, XSS, CSRF, SSRF, 密钥泄露, 安全检查）
