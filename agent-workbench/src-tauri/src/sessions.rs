@@ -1535,24 +1535,64 @@ pub fn scan() -> Vec<AgentSession> {
         }
     }
     scan_codex(&mut out);
-    scan_workbuddy(
-        &mut out,
-        paths::home().join(".workbuddy").join("projects"),
-        "workbuddy",
-        "WorkBuddy",
-    );
-    scan_workbuddy(
-        &mut out,
-        paths::home().join(".workbuddy-ai").join("projects"),
-        "workbuddy-ai",
-        "WorkBuddy AI",
-    );
-    scan_workbuddy(
-        &mut out,
-        paths::home().join(".codebuddy").join("projects"),
-        "codebuddy",
-        "CodeBuddy",
-    );
+    scan_copilot(&mut out);
+    // Different installs use different data roots. Try the common per-user
+    // locations instead of assuming this machine's layout.
+    let mut workbuddy_dirs: HashSet<String> = HashSet::new();
+    for (dir, id, name) in [
+        (
+            paths::home().join(".workbuddy").join("projects"),
+            "workbuddy",
+            "WorkBuddy",
+        ),
+        (
+            paths::expand("%APPDATA%/WorkBuddy/projects"),
+            "workbuddy",
+            "WorkBuddy",
+        ),
+        (
+            paths::expand("%LOCALAPPDATA%/WorkBuddy/projects"),
+            "workbuddy",
+            "WorkBuddy",
+        ),
+        (
+            paths::home().join(".workbuddy-ai").join("projects"),
+            "workbuddy-ai",
+            "WorkBuddy AI",
+        ),
+        (
+            paths::home().join(".codebuddy").join("projects"),
+            "codebuddy",
+            "CodeBuddy",
+        ),
+        (
+            paths::expand("%APPDATA%/CodeBuddy/projects"),
+            "codebuddy",
+            "CodeBuddy",
+        ),
+        (
+            paths::expand("%LOCALAPPDATA%/CodeBuddy/projects"),
+            "codebuddy",
+            "CodeBuddy",
+        ),
+    ] {
+        if dir.is_dir() && workbuddy_dirs.insert(dir.to_string_lossy().to_lowercase()) {
+            scan_workbuddy(&mut out, dir, id, name);
+        }
+    }
+    let mut codebuddy_ids: HashSet<String> = HashSet::new();
+    for db in [
+        paths::expand("%APPDATA%/CodeBuddy CN/codebuddy-sessions.vscdb"),
+        paths::expand("%APPDATA%/CodeBuddy/codebuddy-sessions.vscdb"),
+        paths::expand("%LOCALAPPDATA%/CodeBuddy/codebuddy-sessions.vscdb"),
+        paths::home()
+            .join(".codebuddy")
+            .join("codebuddy-sessions.vscdb"),
+    ] {
+        if db.is_file() {
+            scan_codebuddy_db(&mut out, db, &mut codebuddy_ids);
+        }
+    }
     scan_opencode_db(
         &mut out,
         paths::home().join(".zcode").join("cli").join("db").join("db.sqlite"),
