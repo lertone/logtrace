@@ -11,9 +11,11 @@ import {
 } from "lucide-react";
 import type { ProposalView, ScanReport, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
+import { useDialog } from "../components/Dialog";
 import {
   decisionMeta,
   fmtDateTime,
+  projectLabel,
   statusMeta,
   timeAgo,
 } from "../lib/format";
@@ -34,6 +36,9 @@ export function Approvals({
   const [busyId, setBusyId] = useState("");
   const [suggestingId, setSuggestingId] = useState("");
   const [messages, setMessages] = useState<Record<string, string>>({});
+  const [reviseId, setReviseId] = useState("");
+  const [requirements, setRequirements] = useState<Record<string, string>>({});
+  const dialog = useDialog();
 
   useEffect(() => {
     if (!gitProjects.some((p) => p.id === scanProjectId)) {
@@ -48,6 +53,23 @@ export function Approvals({
     .filter((e) => e.kind === "security_event")
     .slice(-5)
     .reverse();
+
+  const rejectStale = async () => {
+    const ok = await dialog.confirm({
+      title: "清理过期建议",
+      message:
+        "每个项目只保留最新一条待审批建议，旧建议会标记为拒绝。它不会改动代码或暂存区。",
+      confirmText: "清理",
+    });
+    if (!ok) return;
+    try {
+      const count = await api.rejectSupersededProposals();
+      notify("ok", count ? `已清理 ${count} 条过期建议` : "没有过期建议");
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
 
   const scan = async () => {
     if (!scanProjectId) return;
@@ -76,8 +98,21 @@ export function Approvals({
     }
   };
 
-  const suggest = async (p: ProposalView) => {
-    const project = snapshot.projects.find((pr) => pr.name === p.project);
+  const sendToAgent = async (p: ProposalView) => {
+    setBusyId(p.id);
+    try {
+      const r = await api.sendProposalToAgent(p.id, requirements[p.id] || undefined);
+      notify(r.ok ? "ok" : "error", r.message);
+      setReviseId("");
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const suggest = async (p: ProposalView) => {    const project = snapshot.projects.find((pr) => pr.name === p.project);
     if (!project) {
       notify("info", "该项目未登记，无法读取 diff");
       return;
@@ -150,8 +185,8 @@ export function Approvals({
             >
               {gitProjects.length === 0 && <option value="">没有 Git 项目</option>}
               {gitProjects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
+                <option key={p.id} value={p.id} title={p.name}>
+                  {p.alias || p.name}
                 </option>
               ))}
             </select>
@@ -204,12 +239,46 @@ export function Approvals({
         </div>
       </div>
 
+      <details className="panel" style={{ marginBottom: 18, padding: "12px 14px" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 12.5 }}>
+          这四个按钮到底做什么？点开看一个例子
+        </summary>
+        <div className="muted small" style={{ lineHeight: 1.9, marginTop: 10 }}>
+          <p>
+            <strong>批准并受控提交：</strong>只提交这张建议列出的文件，提交前再跑一次密钥扫描；
+            不会 push。适合规模在阈值内、你已经看过的改动。
+          </p>
+          <p>
+            <strong>交给 Agent 拆分：</strong>按当前阈值或你写的补充要求创建一条待办，交给项目当前执行 Agent；
+            它在项目里拆分/修改并回写 todo done，之后新的提交建议会重新进入审批。不会自动 push。
+          </p>
+          <p>
+            <strong>AI 建议：</strong>用设置里的 API 模型读当前 diff，生成一条 commit message
+            填到输入框；它不改代码、不提交。
+          </p>
+          <p>
+            <strong>拒绝：</strong>关闭这张建议，不动工作区。适合重复建议或你决定不提交的改动。
+          </p>
+          <p>
+            示例：截图里 194 行 / 8 文件，超过 150 行阈值 → 判定「强制拆分」。点「交给 Agent 拆分」会创建一条待办，
+            要求按功能或目录拆成 2–3 次提交；Agent 回写 done 后，新的建议会重新进入审批。
+          </p>
+        </div>
+      </details>
+
       <div className="section-head">
         <h2>
           <ShieldCheck size={15} /> 待审批提交建议{" "}
           <span className="count">{pending.length}</span>
         </h2>
-        <span className="hint">Agent 只写建议，exe 决定是否、何时、如何提交</span>
+        <div className="row" style={{ gap: 8 }}>
+          <span className="hint">Agent 只写建议，exe 决定是否、何时、如何提交</span>
+          {pending.length > 1 && (
+            <button className="btn ghost sm" onClick={rejectStale}>
+              清理过期建议
+            </button>
+          )}
+        </div>
       </div>
 
       {pending.length === 0 ? (
@@ -238,7 +307,7 @@ export function Approvals({
                   <div className="approval-title">
                     <span className={`chip ${dm.tone}`}>{dm.label}</span>
                     <span className={`chip ${sm.tone}`}>{sm.label}</span>
-                    <strong>{p.project}</strong>
+                    <strong title={p.project}>{projectLabel(snapshot.projects, p.project)}</strong>
                     <span className="muted small">来自 {p.sourceAgent || "Agent"}</span>
                   </div>
                   <input
@@ -315,8 +384,13 @@ export function Approvals({
                     <Check size={14} /> {busy ? "执行中…" : "批准并受控提交"}
                   </button>
                 )}
-                <button className="btn ghost" disabled={busy} onClick={() => act(p, "split")}>
-                  <Split size={13} /> 标记待拆分
+                <button
+                  className="btn ghost"
+                  disabled={busy}
+                  onClick={() => setReviseId((id) => (id === p.id ? "" : p.id))}
+                  title="创建一条待办，把拆分/修改要求交给项目当前 Agent"
+                >
+                  <Split size={13} /> 交给 Agent 拆分
                 </button>
                 <button
                   className="btn ghost"
@@ -332,6 +406,33 @@ export function Approvals({
                   <X size={13} /> 拒绝
                 </button>
               </div>
+
+              {reviseId === p.id && (
+                <div className="approval-revise">
+                  <textarea
+                    className="textarea"
+                    rows={3}
+                    placeholder={`给项目 Agent 的要求（留空则按当前阈值自动拆：>${snapshot.config.splitAboveLines} 行 / >${snapshot.config.splitAboveFiles} 文件）`}
+                    value={requirements[p.id] ?? ""}
+                    onChange={(e) =>
+                      setRequirements((r) => ({ ...r, [p.id]: e.target.value }))
+                    }
+                  />
+                  <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+                    <button className="btn ghost sm" onClick={() => setReviseId("")}>
+                      取消
+                    </button>
+                    <button
+                      className="btn primary sm"
+                      disabled={busy}
+                      onClick={() => sendToAgent(p)}
+                    >
+                      {busy ? "发送中…" : "创建待办并交给 Agent"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
             </div>
           );
         })
