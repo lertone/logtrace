@@ -139,6 +139,11 @@ export function Agents({
             检测依据：配置目录 / 安装路径 / PATH 命令；注入目标为项目内指令文件
           </span>
         </div>
+        <p className="hint" style={{ padding: "0 14px 10px", lineHeight: 1.7 }}>
+          CLI / IDE / Desktop 只表示产品形态，不代表共享记忆。各产品只读自己的指令文件
+          （CLAUDE.md、AGENTS.md、CODEBUDDY.md 等）；Log Trace 通过同一份人设与账本契约分别注入来对齐，
+          不会把一个产品的私有记忆自动同步给另一个。
+        </p>
         <div className="agent-table">
           {list.length === 0 ? (
             <div className="panel-body muted small">没有匹配的 Agent。</div>
