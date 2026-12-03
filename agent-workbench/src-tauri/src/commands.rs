@@ -2291,6 +2291,18 @@ fn manager_execute(
                 crate::skills::excerpt(&skill.content, 3000)
             ))
         }
+        "search_skills" => {
+            let query = manager_arg(args, "query").unwrap_or_default();
+            Ok(search_skill_files(&query))
+        }
+        "search_files" => {
+            let query = manager_arg(args, "query").ok_or("缺少 query")?;
+            search_local_files(&query, manager_arg(args, "root"))
+        }
+        "read_file" => {
+            let path = manager_arg(args, "path").ok_or("缺少 path")?;
+            read_local_text(&path)
+        }
         "get_task_persona" => {
             let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
             let persona = crate::task_personas::get(&todo_id);
@@ -2369,17 +2381,16 @@ fn manager_execute(
         }
         "set_project_agent" => {
             let project = manager_project(args)?;
-            let agent_id = manager_arg(args, "agent_id").ok_or("缺少 agent_id")?;
-            let mut all = projects::load_projects();
-            if let Some(item) = all.iter_mut().find(|p| p.id == project.id) {
-                item.agents = vec![agent_id.clone()];
-            }
-            projects::save_projects(&all)?;
-            refresh_all_contracts();
-            Ok(format!(
-                "已把项目「{}」的执行 Agent 设为 {agent_id}",
-                project.name
-            ))
+            let agent_id = manager_arg(args, "agent_id").unwrap_or_default();
+            projects::set_executor(&project.id, &agent_id)?;
+            Ok(if agent_id.is_empty() {
+                format!("已把项目「{}」的执行 Agent 恢复为自动选择", project.name)
+            } else {
+                format!(
+                    "已把项目「{}」的执行 Agent 设为 {agent_id}（不影响已注入的契约目标）",
+                    project.name
+                )
+            })
         }
         "preview_todo_agent" => {
             let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
@@ -2414,11 +2425,27 @@ pub async fn assistant_manage(
     let system = format!(
         r#"你是 Log Trace 的 Agent 管理者。当前权限：{mode}（{mode_hint}）
 你可以查看项目/待办/Agent/会话/人设池/技能库，管理待办、人设、技能和任务人设，并在执行权限下启动项目 Agent。你不能删除项目、不能写密钥、不能 push、不能执行任意 shell。
+管理类任务（整理/创建技能、修改人设记忆）优先直接调用 create_skill、update_skill、save_persona_file 等工具完成，不要创建待办再派发；只有需要改动项目代码或运行项目任务时才创建待办并派发。
+你可以连续多轮调用工具：每一轮拿到结果后继续，直到任务完成或确实需要用户补充信息；不要只做一步就停。
+创建待办时必须显式传 project，项目从用户这句话或最近对话推断；用户没说项目时先 list_projects 并询问，禁止默认选「Log Trace」。执行 Agent 用项目自己的 executor/contracts，不要默认 Trae。
 每次回复必须是严格 JSON，不要 Markdown 代码块：
 {{"thinking":["一两句简短推理，最多 4 条"],"reply":"用中文说明你做了什么和下一步","actions":[{{"tool":"工具名","args":{{...}}}}]}}
 可用工具：
 - list_projects / list_todos / list_agents / list_personas / list_sessions / list_skills / list_entries {{}}
 - read_skill {{"skill_id":"..."}}
+- create_persona_pool {{"name":"池名"}}
+- rename_persona_pool {{"pool_id":"...","name":"新名字"}}
+- delete_persona_pool {{"pool_id":"..."}}
+- read_persona_file {{"pool_id":"...","name":"PERSONA.md"}}
+- save_persona_file {{"pool_id":"...","name":"PERSONA.md","content":"完整内容"}}
+- delete_persona_file {{"pool_id":"...","name":"PERSONA.md"}}
+- create_skill {{"name":"...","description":"...","triggers":"...","agents":["agent-id"],"content":"SKILL 正文"}}
+- update_skill {{"skill_id":"...","name":"可选","description":"可选","triggers":"可选","agents":["agent-id"],"content":"可选"}}
+- delete_skill {{"skill_id":"..."}}
+- assign_skill {{"skill_id":"...","agent_id":"...","attached":true}}
+- search_skills {{"query":"可选关键词"}}（搜索本机 Agent 与项目的 skills / SKILL.md）
+- search_files {{"query":"文件名关键词","root":"可选，用户目录或项目路径"}}
+- read_file {{"path":"绝对路径"}}（只读，拒绝凭据文件）
 - get_task_persona {{"todo_id":"..."}}
 - preview_todo_agent {{"todo_id":"..."}}
 - set_project_agent {{"project":"项目名或 id","agent_id":"..."}}
@@ -2522,7 +2549,12 @@ pub async fn suggest_commit_message(project_id: String) -> Result<String, String
 }
 
 #[tauri::command]
-pub fn import_git_history(project_id: String, limit: Option<usize>) -> Result<usize, String> {
+pub fn import_git_history(
+    window: tauri::WebviewWindow,
+    project_id: String,
+    limit: Option<usize>,
+) -> Result<usize, String> {
+    require_main_window(&window)?;
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
     ensure_project_allowed(&project)?;
     git_guard::import_git_history(&project, limit.unwrap_or(100))
@@ -2679,10 +2711,11 @@ fn sync_agent_persona_projects(agent_id: &str, limit: usize, allow_create: bool)
                 .find(|p| p.path.replace('/', "\\").to_lowercase() == key)
             {
                 Some(p) => p,
-                None => match projects::add_project(cwd) {
+                None if allow_create => match projects::add_project(cwd) {
                     Ok(p) => p,
                     Err(_) => continue,
                 },
+                None => continue,
             }
         };
         if projects::is_container_blocked(&project) {
@@ -2700,6 +2733,17 @@ fn sync_agent_persona_projects(agent_id: &str, limit: usize, allow_create: bool)
         let _ = projects::save_projects(&all);
         added.push(project.name);
     }
+    // Also refresh projects where the user already injected this agent, even
+    // if there is no recent session (e.g. GitHub Copilot CLI). This keeps the
+    // persona file in sync once the agent has been explicitly linked.
+    for project in projects::load_projects() {
+        if !project.agents.iter().any(|id| id == agent_id)
+            || projects::is_container_blocked(&project)
+        {
+            continue;
+        }
+        let _ = injector::inject(&project, &[agent_id.to_string()], true);
+    }
     added
 }
 
@@ -2710,10 +2754,10 @@ pub fn assign_persona_pool(
 ) -> Vec<crate::models::PersonaPoolView> {
     let views = personas::assign_agent(&agent_id, pool_id.as_deref());
     if pool_id.is_some() {
-        // Make the pool actually reach an agent that hasn't been registered in
-        // Log Trace yet: register its recent session working directories and
-        // inject the contract (including the persona text) right away.
-        sync_agent_persona_projects(&agent_id, 5);
+        // Explicit drag-to-pool is a user action, so registering the agent's
+        // recent session directories here is expected; startup sync stays
+        // opt-in via auto_register_session_projects.
+        sync_agent_persona_projects(&agent_id, 5, true);
     }
     refresh_all_contracts();
     views
@@ -2723,9 +2767,10 @@ pub fn assign_persona_pool(
 /// after the drag-to-pool action.
 #[tauri::command]
 pub fn sync_persona_projects() -> usize {
+    let auto_register = ledger::load_config().auto_register_session_projects;
     let mut added = 0usize;
     for agent_id in personas::assigned_agents() {
-        added += sync_agent_persona_projects(&agent_id, 5).len();
+        added += sync_agent_persona_projects(&agent_id, 5, auto_register).len();
     }
     refresh_all_contracts();
     added
@@ -2855,16 +2900,58 @@ pub async fn github_pull() -> Result<usize, String> {
 }
 
 #[tauri::command]
+pub fn reject_superseded_proposals(window: tauri::WebviewWindow) -> Result<usize, String> {
+    require_main_window(&window)?;
+    let config = ledger::load_config();
+    let projects_list = projects::load_projects();
+    let entries = ledger::load_entries();
+    let proposals = ledger::build_proposals(&projects_list, &entries, &config);
+    let mut newest: HashMap<String, (String, String)> = HashMap::new();
+    for p in proposals.iter().filter(|p| p.status == "pending") {
+        let replace = newest
+            .get(&p.project)
+            .map(|(created, _)| p.created_at > *created)
+            .unwrap_or(true);
+        if replace {
+            newest.insert(p.project.clone(), (p.created_at.clone(), p.id.clone()));
+        }
+    }
+    let mut rejected = 0usize;
+    for p in proposals.iter().filter(|p| p.status == "pending") {
+        let keep = newest
+            .get(&p.project)
+            .map(|(_, id)| *id == p.id)
+            .unwrap_or(false);
+        if keep {
+            continue;
+        }
+        ledger::set_proposal_state(
+            &p.id,
+            ProposalState {
+                status: "rejected".into(),
+                decided_at: paths::now_iso(),
+                commit_hash: String::new(),
+                note: "已被更新的同项目建议取代".into(),
+            },
+        )?;
+        rejected += 1;
+    }
+    Ok(rejected)
+}
+
+#[tauri::command]
 pub async fn github_check_update() -> Result<String, String> {
     github::check_update().await
 }
 
 #[tauri::command]
 pub fn decide_proposal(
+    window: tauri::WebviewWindow,
     proposal_id: String,
     action: String,
     message: Option<String>,
 ) -> Result<ActionResult, String> {
+    require_main_window(&window)?;
     let config = ledger::load_config();
     let projects_list = projects::load_projects();
     let entries = ledger::load_entries();
@@ -2885,7 +2972,7 @@ pub fn decide_proposal(
                 .or_else(|| projects_list.iter().find(|p| p.name == proposal.project))
                 .ok_or("未找到该建议对应的已登记项目，请先在设置中登记项目")?;
             ensure_project_allowed(project)?;
-            git_guard::execute_proposal(project, proposal, &config, message)
+            git_guard::execute_proposal(project, proposal, &config, message, false)
         }
         "reject" => {
             ledger::set_proposal_state(
