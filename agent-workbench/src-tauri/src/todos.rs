@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 
 fn valid(status: &str) -> bool {
-    matches!(status, "open" | "doing" | "done")
+    matches!(status, "open" | "doing" | "done" | "failed")
 }
 
 pub fn load_states() -> HashMap<String, TodoState> {
@@ -50,6 +50,7 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
                     "agent".into()
                 },
                 supervised: false,
+                executor_agent: String::new(),
             });
         } else if entry.kind == "todo_update" && !entry.todo_id.is_empty() && valid(&entry.status) {
             if let Some(t) = todos.iter_mut().find(|t| t.id == entry.todo_id) {
@@ -84,6 +85,7 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
     }
 
     let rank = |s: &str| match s {
+        "failed" => 0,
         "doing" => 0,
         "open" => 1,
         _ => 2,
@@ -151,7 +153,13 @@ pub fn sync_project_file(project_name: &str, todos: &[TodoView]) -> Result<(), S
     }
     let mut text = format!("# {project_name} · 当前待办\n\n");
     for todo in open {
-        let mark = if todo.status == "doing" { "[~]" } else { "[ ]" };
+        let mark = if todo.status == "doing" {
+            "[~]"
+        } else if todo.status == "failed" {
+            "[!]"
+        } else {
+            "[ ]"
+        };
         text.push_str(&format!(
             "- {mark} (todo:{}) {}\n",
             todo.id,
