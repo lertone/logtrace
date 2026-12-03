@@ -31,7 +31,7 @@ import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { Modal } from "../components/Modal";
 import { AgentIcon } from "../components/AgentIcon";
-import { shortPath, timeAgo } from "../lib/format";
+import { fmtTokens, shortPath, timeAgo } from "../lib/format";
 
 const UNIVERSAL = "__universal__";
 
@@ -412,7 +412,30 @@ export function Projects({
   const [widgetBusy, setWidgetBusy] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
   const [installingAll, setInstallingAll] = useState(false);
+  const [trash, setTrash] = useState<{ project: ProjectView; until: number } | null>(null);
+  const [trashLeft, setTrashLeft] = useState(4);
   const dialog = useDialog();
+
+  useEffect(() => {
+    if (!trash) return;
+    const tick = () => {
+      const left = Math.max(0, trash.until - Date.now());
+      setTrashLeft(Math.ceil(left / 1000));
+      if (left > 0) return;
+      const target = trash.project;
+      setTrash(null);
+      api
+        .trashProject(target.id, true)
+        .then(async (message) => {
+          notify("ok", message);
+          await refresh();
+        })
+        .catch((e) => notify("error", errText(e)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 200);
+    return () => window.clearInterval(timer);
+  }, [trash]);
 
   const gitProjects = snapshot.projects.filter((p) => p.isGit);
   const guarded = snapshot.projects.filter((p) => p.guardInstalled).length;
@@ -421,6 +444,50 @@ export function Projects({
     (n, p) => n + p.injected.filter((i) => i.outdated).length,
     0,
   );
+
+  const editLabel = async (project: ProjectView) => {
+    const alias = await dialog.prompt({
+      title: "项目显示名称",
+      message:
+        "只改界面显示，不改磁盘目录，也不会断开账本/待办关联。留空恢复文件夹名。",
+      defaultValue: project.alias ?? "",
+      placeholder: project.name,
+      confirmText: "下一步",
+      allowEmpty: true,
+    });
+    if (alias === null) return;
+    const note = await dialog.prompt({
+      title: "项目备注",
+      message: "例如：客户、版本、用途。留空可清除。",
+      defaultValue: project.note ?? "",
+      placeholder: "这个项目是做什么的",
+      confirmText: "保存",
+      allowEmpty: true,
+    });
+    if (note === null) return;
+    try {
+      await api.updateProjectLabel(project.id, alias.trim(), note.trim());
+      notify("ok", "项目名称/备注已更新");
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const saveExecutor = async (project: ProjectView, agentId: string) => {
+    try {
+      await api.setProjectExecutor(project.id, agentId || null);
+      notify(
+        "ok",
+        agentId
+          ? `「${project.name}」的任务将优先交给 ${snapshot.agents.find((a) => a.id === agentId)?.name ?? agentId}`
+          : `「${project.name}」已恢复自动选择执行 Agent`,
+      );
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
 
   const installAllGuards = async () => {
     const targets = snapshot.projects.filter((p) => p.isGit && !p.guardInstalled);
@@ -583,17 +650,15 @@ export function Projects({
   };
 
   const remove = async (p: ProjectView) => {
-    const ok = await dialog.confirm({
-      title: "移除项目登记",
-      message: `从工作台移除「${p.name}」？\n只删除登记记录，不会改动项目文件与账本。`,
-      confirmText: "移除",
-      danger: true,
-    });
-    if (!ok) return;
+    setTrashLeft(4);
+    setTrash({ project: p, until: Date.now() + 4000 });
+  };
+
+  const exportConversations = async (p: ProjectView) => {
     try {
-      await api.removeProject(p.id);
-      notify("ok", "已移除项目登记");
-      await refresh();
+      const path = await api.exportProjectConversations(p.id);
+      notify("ok", "已整合本地会话与账本");
+      onOpenPath(path);
     } catch (e) {
       notify("error", errText(e));
     }
@@ -671,6 +736,19 @@ export function Projects({
 
   return (
     <div>
+      {trash && (
+        <div className="trash-toast">
+          <div>
+            <strong>「{trash.project.alias || trash.project.name}」将在 {trashLeft} 秒后移入项目垃圾桶</strong>
+            <span>
+              会把目录移入系统回收站，并删除该项目的账本记录（账本已备份）。文件可从回收站还原。
+            </span>
+          </div>
+          <button className="btn primary sm" onClick={() => setTrash(null)}>
+            撤回
+          </button>
+        </div>
+      )}
       <div className="toolbar">
         <div className="toolbar-left">
           <span className="chip mono">{snapshot.stats.totalProjects} 个项目</span>
@@ -728,7 +806,12 @@ export function Projects({
               <div className="project-detail-head">
                 <div style={{ minWidth: 0 }}>
                   <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: 15 }}>{p.name}</strong>
+                    <strong style={{ fontSize: 15 }}>{p.alias || p.name}</strong>
+                    {p.alias && (
+                      <span className="muted small" title={p.path}>
+                        {p.name}
+                      </span>
+                    )}
                     {p.isGit ? (
                       <>
                         <span className="chip accent">
@@ -741,21 +824,37 @@ export function Projects({
                       <span className="chip muted">非 Git 仓库</span>
                     )}
                     <span
-                      className={`chip ${
+                      className={`chip guard-strong ${
                         p.guardState === "installed"
                           ? "ok"
                           : p.guardState === "partial"
                             ? "warn"
-                            : "muted"
+                            : "danger"
                       }`}
                     >
-                      {p.guardState === "installed"
-                        ? "双钩子已挂"
-                        : p.guardState === "partial"
-                          ? "守卫待补全"
-                          : "无守卫"}
+                      {p.guardState === "installed" ? (
+                        <>
+                          <ShieldCheck size={11} /> 守卫已安装
+                        </>
+                      ) : p.guardState === "partial" ? (
+                        <>
+                          <ShieldX size={11} /> 守卫待补全
+                        </>
+                      ) : (
+                        <>
+                          <ShieldOff size={11} /> 守卫未安装
+                        </>
+                      )}
                     </span>
-                    <span className="chip muted">{injectedCount} 个契约</span>
+                    <span className={`chip ${injectedCount > 0 ? "accent" : "warn"}`}>
+                      {injectedCount > 0 ? `契约 ${injectedCount} 文件` : "契约缺失"}
+                    </span>
+                    <span
+                      className={`chip ${p.tokens > 0 ? "violet" : "muted"}`}
+                      title={`来自 ${p.tokenSessions} 个本地 Agent 会话`}
+                    >
+                      {fmtTokens(p.tokens)} tok
+                    </span>
                     {p.containerWarning && (
                       <span className="chip danger" title={p.containerWarning}>
                         容器目录
