@@ -8,6 +8,22 @@ use std::path::{Path, PathBuf};
 
 pub const MARKER_CURRENT: &str = "<!-- agent-ledger:contract v3 -->";
 pub const MARKER_PREFIX: &str = "<!-- agent-ledger:contract";
+pub const MARKER_END: &str = "<!-- /agent-ledger:contract -->";
+const LEGACY_TAIL: &str = "没有实质性产出时不要写记录，不要编造未发生的操作。";
+
+/// Byte range of the managed contract block. New contracts have an explicit
+/// end marker. Older contracts used "marker to EOF"; for those we stop after
+/// the known final sentence so user text appended after the contract survives.
+fn managed_range(content: &str) -> Option<(usize, usize)> {
+    let start = content.find(MARKER_PREFIX)?;
+    if let Some(rel) = content[start..].find(MARKER_END) {
+        return Some((start, start + rel + MARKER_END.len()));
+    }
+    if let Some(rel) = content[start..].find(LEGACY_TAIL) {
+        return Some((start, start + rel + LEGACY_TAIL.len()));
+    }
+    Some((start, content.len()))
+}
 
 #[derive(Clone)]
 pub struct Target {
@@ -85,16 +101,16 @@ fn persona_excerpt(path: &str) -> Option<String> {
 }
 
 fn persona_section(agent_id: &str) -> String {
-    let links = if agent_id == "__universal__" {
-        personas::links()
-    } else {
-        personas::links_for(agent_id)
-    };
+    if agent_id == "__universal__" {
+        return "**通用契约不携带具体人设**：AGENTS.md 常被多个 Agent 共用，而不同 Agent 可能属于不同人设池。这里不写任何人设，避免多个“优先级最高”的人设互相冲突。请给具体 Agent 注入各自的契约，或在 Log Trace 启动任务时由运行时注入人设。\n".into();
+    }
+    let links = personas::links_for(agent_id);
     if links.is_empty() {
         return "- 暂无分配的人设池。如果你确定用户拖入过 Agent，请提醒用户在 Log Trace 里重新分配或点「同步人设到最近项目」，不要自行编造人设。\n".into();
     }
     let mut out = String::new();
     out.push_str("**启动检查（不可跳过）**：先读完下面的共享人设全文，再读你的专属记忆；不要只读 inbox，也不要凭记忆认为池为空。若下面没有全文，立即重新打开本文件并告知用户「人设未注入」，不要跳过。\n\n");
+    out.push_str("**路径规则**：人设、记忆和附件都已给出绝对路径。只读取下面明确列出的文件，禁止在用户目录或全盘搜索 `persona`、`人设`、`SKILL.md` 之类的文件；附件只在任务确实需要时读取。\n\n");
     for link in links {
         out.push_str(&format!("### 公共池「{}」", link.pool_name));
         if !link.agents.is_empty() {
@@ -125,6 +141,14 @@ fn persona_section(agent_id: &str) -> String {
                 }
             }
         }
+        if !link.attachment_files.is_empty() {
+            out.push_str("**人设附件（按需读取，禁止全盘搜索）**\n\n");
+            out.push_str("这些文件属于当前人设池。只有任务确实需要图片/文档内容时才读取对应路径；不要递归扫描整个目录。\n\n");
+            for file in &link.attachment_files {
+                out.push_str(&format!("- `{file}`\n"));
+            }
+            out.push('\n');
+        }
     }
     out
 }
@@ -136,9 +160,9 @@ fn skills_section(agent_id: &str) -> String {
         crate::skills::for_agent(agent_id)
     };
     if list.is_empty() {
-        return String::new();
+        return "**技能索引**：当前没有为该 Agent 分配技能。不要搜索全盘 `skills` 目录，也不要自行读取未列出的 SKILL.md。\n\n".into();
     }
-    let mut out = String::from("**技能库（按需读取，不要一次性展开全部技能）**\n\n");
+    let mut out = String::from("**技能索引（按需读取，不要一次性展开全部技能）**\n\n");
     for skill in list {
         out.push_str(&format!(
             "- **{}**：{}（触发：{}）\n  - `{}`\n",
@@ -157,6 +181,34 @@ fn skills_section(agent_id: &str) -> String {
         ));
     }
     out.push('\n');
+    out
+}
+
+/// Persona text injected into the task prompt at launch time. This is the
+/// fallback for agents that do not reload project instruction files, and for
+/// GUI/desktop agents that never read AGENTS.md at all.
+pub fn runtime_persona(agent_id: &str) -> String {
+    let links = personas::links_for(agent_id);
+    if links.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n本次运行的人设（来自 Log Trace 人设池，优先于项目通用偏好，但不得违反共享身份）：\n",
+    );
+    for link in links {
+        out.push_str(&format!("\n## 人设池「{}」\n", link.pool_name));
+        for file in link.shared_files.iter().chain(link.own_files.iter()) {
+            if let Some(text) = persona_excerpt(file) {
+                out.push_str(&format!("\n{text}\n"));
+            }
+        }
+        if !link.attachment_files.is_empty() {
+            out.push_str("\n附件路径（按需读取）：\n");
+            for file in &link.attachment_files {
+                out.push_str(&format!("- `{file}`\n"));
+            }
+        }
+    }
     out
 }
 
@@ -182,7 +234,7 @@ fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String
 
 1. 读取 `~/.agent-ledger/inbox/{brief_name}`（若存在），执行其中未完成的交代。
 2. 读取 `~/.agent-ledger/inbox/{todos_name}`（若存在），这是当前待办清单，每条都带有 `todo:<id>`。
-3. 读取下方「人设与技能」中的共享人设、你的专属记忆和技能索引后再开始工作；技能按需读取全文。
+3. 读取下方「人设与技能」中的共享人设、你的专属记忆、技能索引和附件路径后再开始工作。技能索引为空就跳过；附件只在任务需要时按列出的绝对路径读取，禁止全盘搜索人设或技能文件。
 
 **人设与技能（必须读取）**
 
@@ -223,6 +275,7 @@ fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String
 安全要求（全局生效，不依赖本文件）：不要写入、读取或上传任何密钥、Token、私钥；Log Trace 会在提交与推送前执行确定性敏感扫描，并阻断超限提交与未授权推送。不要尝试绕过 `.git/hooks`。
 
 没有实质性产出时不要写记录，不要编造未发生的操作。
+{MARKER_END}
 "#
     )
 }
@@ -366,12 +419,24 @@ fn inject_one(project: &Project, t: &Target, force: bool) -> Result<InjectionRec
     let backup_path = backup(project, &file);
     let block = contract_block(&project.name, t);
 
-    let mut content = match marker_pos {
-        Some(idx) => format!("{}{}", existing[..idx].trim_end(), "\n\n"),
-        None if existing.trim().is_empty() => String::new(),
-        None => format!("{}\n\n", existing.trim_end()),
+    let (prefix, suffix) = match managed_range(&existing) {
+        Some((start, end)) => (
+            existing[..start].trim_end().to_string(),
+            existing[end..].trim_start().to_string(),
+        ),
+        None if existing.trim().is_empty() => (String::new(), String::new()),
+        None => (existing.trim_end().to_string(), String::new()),
     };
+    let mut content = String::new();
+    if !prefix.is_empty() {
+        content.push_str(&prefix);
+        content.push_str("\n\n");
+    }
     content.push_str(&block);
+    if !suffix.is_empty() {
+        content.push_str("\n\n");
+        content.push_str(&suffix);
+    }
 
     let mut f = fs::File::create(&file).map_err(|e| format!("写入失败：{e}"))?;
     f.write_all(content.as_bytes())
@@ -473,15 +538,27 @@ pub fn remove_contract(project: &Project, agent_id: &str) -> Result<(InjectionRe
             continue;
         }
         let existing = fs::read_to_string(&file).map_err(|e| e.to_string())?;
-        let Some(idx) = existing.find(MARKER_PREFIX) else {
+        let Some((start, end)) = managed_range(&existing) else {
             continue;
         };
         let _ = backup(project, &file);
-        let before = existing[..idx].trim_end().to_string();
-        if before.is_empty() {
+        let before = existing[..start].trim_end();
+        let after = existing[end..].trim_start();
+        let mut rest = String::new();
+        if !before.is_empty() {
+            rest.push_str(before);
+        }
+        if !after.is_empty() {
+            if !rest.is_empty() {
+                rest.push_str("\n\n");
+            }
+            rest.push_str(after);
+        }
+        if rest.trim().is_empty() {
             fs::remove_file(&file).map_err(|e| format!("删除文件失败：{e}"))?;
         } else {
-            fs::write(&file, format!("{before}\n")).map_err(|e| format!("写入失败：{e}"))?;
+            fs::write(&file, format!("{}\n", rest.trim_end()))
+                .map_err(|e| format!("写入失败：{e}"))?;
         }
         let rec = InjectionRecord {
             agent_id: t.id.clone(),
