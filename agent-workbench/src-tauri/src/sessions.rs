@@ -1433,6 +1433,91 @@ fn scan_trae_trust(
     let Ok(conn) = rusqlite::Connection::open_with_flags(
         &db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return;
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(400));
+    let Ok(raw) = conn.query_row(
+        "SELECT value FROM ItemTable WHERE key='content.trust.model.key'",
+        [],
+        |r| r.get::<_, String>(0),
+    ) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    let Some(items) = value.get("uriTrustInfo").and_then(|x| x.as_array()) else {
+        return;
+    };
+    let home = paths::home();
+    let desktop = home.join("Desktop");
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for item in items {
+        let Some(uri) = item.get("uri") else {
+            continue;
+        };
+        let mut raw_path = uri
+            .get("fsPath")
+            .and_then(|x| x.as_str())
+            .or_else(|| uri.get("path").and_then(|x| x.as_str()))
+            .unwrap_or("");
+        if raw_path.starts_with('/') && raw_path.chars().nth(2) == Some(':') {
+            raw_path = &raw_path[1..];
+        }
+        if raw_path.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(raw_path);
+        if !path.is_dir()
+            || path == home
+            || path == desktop
+            || path.parent().is_none()
+            || path.to_string_lossy().contains("Trae CN\\ProjectWorkspaces")
+            || path.starts_with(home.join(".trae-cn"))
+            || path.starts_with(home.join(".trae"))
+        {
+            continue;
+        }
+        folders.push(path);
+    }
+    folders.sort_by(|a, b| {
+        let ma = fs::metadata(a).and_then(|m| m.modified()).ok();
+        let mb = fs::metadata(b).and_then(|m| m.modified()).ok();
+        mb.cmp(&ma)
+    });
+    folders.truncate(40);
+    for path in folders {
+        let key = path
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let folder = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for byte in path.to_string_lossy().bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        out.push(AgentSession {
+            id: format!("trust-{hash:x}"),
+            agent_id: agent_id.into(),
+            agent: agent_name.into(),
+            title: format!("{agent_name} 工作区 · {folder}"),
+            project: folder,
+            cwd: path.to_string_lossy().into_owned(),
+            updated_at: iso_mtime(&path),
+            message_count: 0,
+            source: db_path.to_string_lossy().into_owned(),
+            tokens: 0,
+        });
+    }
+}
 
 pub fn scan() -> Vec<AgentSession> {
     if let Ok(c) = cache().lock() {
