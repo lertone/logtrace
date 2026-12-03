@@ -1108,9 +1108,63 @@ fn run_todo_inner(
     };
 
     if let Some(exe) = &agent.command {
+        let marker = scripts.join(format!("todo-{stem}.exit"));
+        let _ = fs::remove_file(&marker);
+        let invocation = stdin_invocation(&agent.id);
+        // Preferred path: run the agent inside a ConPTY so output is streamed,
+        // input can be sent mid-run, and Stop can terminate it without a
+        // separate console window. Long prompts fall back to the script path.
+        if let Some(mut args) = invocation.clone() {
+            if args.last().map(|a| a == "-").unwrap_or(false) {
+                args.pop();
+            }
+            if prompt.len() < 28_000 {
+                args.push(prompt.clone());
+                let exe_path = exe.replace("''", "'");
+                let is_shim = exe_path.to_lowercase().ends_with(".cmd")
+                    || exe_path.to_lowercase().ends_with(".bat");
+                let (program, mut full_args) = if is_shim {
+                    ("cmd.exe".to_string(), vec!["/c".to_string(), exe_path.clone()])
+                } else {
+                    (exe_path.clone(), Vec::new())
+                };
+                full_args.append(&mut args);
+                let mut envs = vec![
+                    ("LOGTRACE_TODO_ID".to_string(), todo_id.clone()),
+                    ("LOGTRACE_PROJECT".to_string(), project.name.clone()),
+                ];
+                if let Some((openai, anthropic)) = crate::gateway::agent_env(&project.name) {
+                    envs.push(("OPENAI_BASE_URL".into(), openai.clone()));
+                    envs.push(("OPENAI_API_BASE".into(), openai));
+                    envs.push(("ANTHROPIC_BASE_URL".into(), anthropic));
+                }
+                if crate::pty::start(
+                    &todo_id,
+                    &program,
+                    &full_args,
+                    &project.path,
+                    &envs,
+                    &marker,
+                )
+                .is_ok()
+                {
+                    let _ = todos::update(&todo_id, "doing", None);
+                    return Ok(RunTodoOutcome {
+                        message: format!(
+                            "已在后台 PTY 启动 {}。打开待办里的「终端」可看实时输出、输入指令或停止；回写 todo done 后自动结束。",
+                            agent.name
+                        ),
+                        agent: agent.name.clone(),
+                        mode: "cli",
+                        exit_marker: Some(marker.to_string_lossy().into_owned()),
+                        project_path: project.path.clone(),
+                        project_name: project.name.clone(),
+                    });
+                }
+            }
+        }
         let exe = exe.replace('\'', "''");
         let prompt_path = prompt_file.to_string_lossy().replace('\'', "''");
-        let invocation = stdin_invocation(&agent.id);
         let invoke = if let Some(args) = invocation.as_ref() {
             let mut s = format!(
                 "Get-Content -Raw -Encoding UTF8 -LiteralPath '{prompt_path}' | & '{exe}'"
@@ -2492,13 +2546,13 @@ pub async fn assistant_manage(
     let mode_hint = match mode {
         "read" => "只读：只能查询，不能修改任何东西。",
         "manage" => "管理：可以建/改/删待办、分配人设和技能、写任务人设和项目简报，但不能启动 Agent。",
-        _ => "执行：可以派发或直接启动 IDE/CLI Agent 执行待办。",
+        _ => "执行：可以完整接管本机。可运行 shell、读写用户目录和项目文件、联网下载、安装技能、启动 IDE/CLI Agent；只有凭据、push、删项目仍受保护。",
     };
     let system = format!(
         r#"你是 Log Trace 的 Agent 管理者。当前权限：{mode}（{mode_hint}）
-你可以查看项目/待办/Agent/会话/人设池/技能库，管理待办、人设、技能和任务人设，并在执行权限下启动项目 Agent。你不能删除项目、不能写密钥、不能 push、不能执行任意 shell。
+你可以查看项目/待办/Agent/会话/人设池/技能库，管理待办、人设、技能和任务人设。执行权限下你可以直接操作这台电脑：运行命令、浏览网页、克隆/学习 GitHub 项目、安装技能、修改文件，而不是只给用户列步骤。
 管理类任务（整理/创建技能、修改人设记忆）优先直接调用 create_skill、update_skill、save_persona_file 等工具完成，不要创建待办再派发；只有需要改动项目代码或运行项目任务时才创建待办并派发。
-你可以连续多轮调用工具：每一轮拿到结果后继续，直到任务完成或确实需要用户补充信息；不要只做一步就停。
+你可以连续多轮调用工具：每一轮拿到结果后继续，直到任务完成或确实需要用户补充信息；不要只做一步就停，也不要把可以自己完成的步骤推给用户。
 创建待办时必须显式传 project，项目从用户这句话或最近对话推断；用户没说项目时先 list_projects 并询问，禁止默认选「Log Trace」。执行 Agent 用项目自己的 executor/contracts，不要默认 Trae。
 每次回复必须是严格 JSON，不要 Markdown 代码块：
 {{"thinking":["一两句简短推理，最多 4 条"],"reply":"用中文说明你做了什么和下一步","actions":[{{"tool":"工具名","args":{{...}}}}]}}
@@ -2518,6 +2572,13 @@ pub async fn assistant_manage(
 - search_skills {{"query":"可选关键词"}}（搜索本机 Agent 与项目的 skills / SKILL.md）
 - search_files {{"query":"文件名关键词","root":"可选，用户目录或项目路径"}}
 - read_file {{"path":"绝对路径"}}（只读，拒绝凭据文件）
+- run_shell {{"command":"PowerShell 命令","cwd":"可选目录"}}（执行权限；120 秒超时）
+- write_file {{"path":"绝对路径","content":"文本"}}（执行权限；用户目录或项目内）
+- fetch_url {{"url":"https://..."}}（执行权限；抓取网页/API 文本）
+- install_skill_from_url {{"url":"https://.../SKILL.md","name":"可选","description":"可选","agents":["agent-id"]}}（下载并安装技能）
+- pty_read {{"todo_id":"..."}}（读取 CLI 的实时输出）
+- pty_write {{"todo_id":"...","input":"..."}}（向 CLI 输入；execute 权限）
+- pty_stop {{"todo_id":"..."}}（停止 CLI；execute 权限）
 - get_task_persona {{"todo_id":"..."}}
 - preview_todo_agent {{"todo_id":"..."}}
 - set_project_agent {{"project":"项目名或 id","agent_id":"..."}}
@@ -2545,7 +2606,16 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
     let mut actions: Vec<ManagerAction> = Vec::new();
     let mut thinking: Vec<String> = Vec::new();
     let mut reply = String::new();
-    for _round in 0..12 {
+    let max_rounds = if mode == "execute" { 200 } else if mode == "manage" { 12 } else { 6 };
+    let max_actions = if mode == "execute" { 10 } else { 6 };
+    let started = std::time::Instant::now();
+    for _round in 0..max_rounds {
+        // Execute mode is intentionally not step-limited in practice; only a
+        // 15-minute wall clock guard prevents a runaway model.
+        if mode == "execute" && started.elapsed() > std::time::Duration::from_secs(900) {
+            reply = "执行已超过 15 分钟，先停在这里；可以继续对话让我接着做。".into();
+            break;
+        }
         let text = crate::assistant::chat_with_system(&working, &config, &system).await?;
         let (next_reply, next_thinking, planned) = manager_parse(&text);
         if !next_reply.trim().is_empty() {
@@ -2559,7 +2629,7 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
         if planned.is_empty() {
             break;
         }
-        for action in planned.into_iter().take(6) {
+        for action in planned.into_iter().take(max_actions) {
             let tool = action
                 .get("tool")
                 .and_then(|v| v.as_str())
@@ -2651,6 +2721,9 @@ pub fn update_config(config: Config) -> Result<Config, String> {
         return Err("阈值不合法：拆分阈值必须大于自动放行阈值，频率上限至少为 1".into());
     }
     config.backup_keep = config.backup_keep.clamp(1, 50);
+    if config.gateway_port < 1024 {
+        config.gateway_port = 8787;
+    }
     let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     fs::write(paths::config_file(), json).map_err(|e| format!("保存配置失败：{e}"))?;
     Ok(config)
@@ -3402,15 +3475,17 @@ pub fn open_path(path: String) -> Result<(), String> {
         return Err("路径不存在".into());
     }
     let canonical = fs::canonicalize(p).map_err(|_| "路径不存在")?;
-    let ledger = paths::ledger_home();
+    let ledger = fs::canonicalize(paths::ledger_home()).unwrap_or_else(|_| paths::ledger_home());
     // User-initiated folder open is safe for any existing local directory
     // (session cwds often are not registered projects). Files stay restricted
     // to registered projects / the ledger data directory.
     let allowed = canonical.is_dir()
         || canonical.starts_with(&ledger)
-        || projects::load_projects()
-            .iter()
-            .any(|project| canonical.starts_with(Path::new(&project.path)));
+        || projects::load_projects().iter().any(|project| {
+            fs::canonicalize(&project.path)
+                .map(|root| canonical.starts_with(root))
+                .unwrap_or(false)
+        });
     if !allowed {
         return Err("只能打开本地目录、已登记项目或 Log Trace 数据目录".into());
     }
