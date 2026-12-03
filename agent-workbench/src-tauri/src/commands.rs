@@ -1042,6 +1042,141 @@ pub async fn assistant_chat(
     }
     crate::assistant::chat(&messages, &config, &context).await
 }
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
+fn forbidden_local_path(path: &Path) -> bool {
+    let text = path_text(path);
+    [
+        "\\.ssh\\",
+        "\\.aws\\",
+        "\\.gnupg\\",
+        "\\.config\\gcloud\\",
+        "\\.git\\",
+        "\\appdata\\local\\microsoft\\",
+        "\\node_modules\\",
+        "\\target\\debug\\",
+        "\\target\\release\\",
+        "\\$recycle.bin\\",
+        "\\system volume information\\",
+        "\\appdata\\local\\google\\chrome\\",
+        "\\appdata\\local\\microsoft\\edge\\",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+fn access_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = projects::load_projects()
+        .iter()
+        .map(|p| PathBuf::from(&p.path))
+        .collect();
+    roots.extend(skill_roots());
+    roots.push(paths::personas_dir());
+    roots.push(paths::personas_assets_dir());
+    roots
+}
+
+fn under_root(path: &Path, root: &Path) -> bool {
+    let Ok(path) = fs::canonicalize(path) else {
+        return false;
+    };
+    let Ok(root) = fs::canonicalize(root) else {
+        return false;
+    };
+    path == root || path.starts_with(&root)
+}
+
+fn allowed_local_path(path: &Path) -> bool {
+    if forbidden_local_path(path) {
+        return false;
+    }
+    access_roots().iter().any(|root| under_root(path, root))
+}
+
+fn walk_files<F: Fn(&Path) -> bool>(
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<PathBuf>,
+    limit: usize,
+    predicate: &F,
+) {
+    if depth > 5 || out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            if forbidden_local_path(&path) {
+                continue;
+            }
+            walk_files(&path, depth + 1, out, limit, predicate);
+        } else if predicate(&path) {
+            out.push(path);
+        }
+    }
+}
+
+fn skill_roots() -> Vec<PathBuf> {
+    let home = paths::home();
+    let mut roots = vec![
+        home.join(".agent-ledger").join("skills"),
+        home.join(".claude").join("skills"),
+        home.join(".claude").join("plugins"),
+        home.join(".codex").join("skills"),
+        home.join(".codex").join("plugins"),
+        home.join(".qoder").join("skills"),
+        home.join(".qoder-cn").join("skills"),
+        home.join(".trae").join("skills"),
+        home.join(".windsurf").join("skills"),
+        home.join(".cursor").join("skills"),
+        home.join(".config").join("opencode").join("skills"),
+    ];
+    for project in projects::load_projects() {
+        for rel in [".trae/skills", ".claude/skills", ".agent/skills"] {
+            roots.push(Path::new(&project.path).join(rel));
+        }
+    }
+    roots
+}
+
+fn skill_meta(path: &Path) -> String {
+    let head = fs::read_to_string(path)
+        .unwrap_or_default()
+        .chars()
+        .take(1200)
+        .collect::<String>();
+    let mut name = String::new();
+    let mut description = String::new();
+    for line in head.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("name:") {
+            name = value.trim().trim_matches('"').to_string();
+        } else if let Some(value) = line.strip_prefix("description:") {
+            description = value.trim().trim_matches('"').to_string();
+        }
+        if !name.is_empty() && !description.is_empty() {
+            break;
+        }
+    }
+    if name.is_empty() {
+        name = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+    }
+    format!(
+        "{} | {} | {}",
+        name,
+        path.to_string_lossy(),
+        description.chars().take(160).collect::<String>()
+    )
 
 fn manager_context() -> String {
     let mut out = String::new();
