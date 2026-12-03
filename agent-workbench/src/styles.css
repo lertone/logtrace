@@ -5064,9 +5064,23 @@ body.widget-body::before {
 .assistant-context {
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding-bottom: 22px;
+  scrollbar-width: thin;
+}
+
+.assistant-context .assistant-side-card {
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.assistant-context .assistant-task-content,
+.assistant-context .assistant-task-meta,
+.assistant-context .assistant-action-row {
+  overflow-wrap: anywhere;
 }
 
 .assistant-setup-inline {
