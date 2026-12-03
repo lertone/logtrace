@@ -9,7 +9,7 @@ use crate::models::{
     DevCleanupItem, DevCleanupResult, DiscoveredProject, GithubConfigView, GithubRepoData,
     GitCommit, GuardResult, HookInstallResult, InjectionRecord, LedgerEntry, ManagerAction,
     ManagerReply, PersonaFile, Project, ProposalState, ScanReport, SkillView, Snapshot, Stats,
-    TaskPersona,
+    TaskPersona, TodoView,
 };
 use crate::personas;
 use crate::projects;
@@ -17,14 +17,26 @@ use crate::security;
 use crate::sessions;
 use crate::todos;
 use crate::paths;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Manager};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+
+/// High-impact commands are only callable from the main window. The desktop
+/// widget is a small always-on-top surface and must not start agents, push,
+/// commit or rewrite global configuration.
+fn require_main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("该操作只能在 Log Trace 主窗口执行".into())
+    }
+}
 
 fn entry_is_recent(ts: &str, days: i64) -> bool {
     chrono::DateTime::parse_from_rfc3339(ts)
@@ -68,7 +80,12 @@ pub fn get_snapshot() -> Result<Snapshot, String> {
     let proposals = ledger::build_proposals(&projects_list, &entries_all, &config);
     let project_views = projects::project_views(&entries_visible, &proposals);
     let agents = detection::detect_all_cached();
-    let todos = todos::build(&entries_all);
+    let mut todos = todos::build(&entries_all);
+    for todo in &mut todos {
+        if let Some(project) = projects_list.iter().find(|p| p.name == todo.project) {
+            todo.executor_agent = project.executor_agent.clone();
+        }
+    }
     todos::sync_all(&projects_list, &todos);
 
     let start = entries_visible.len().saturating_sub(800);
@@ -275,6 +292,20 @@ pub fn update_todo(id: String, status: String, content: Option<String>) -> Resul
 }
 
 #[tauri::command]
+pub fn set_project_executor(project_id: String, agent_id: Option<String>) -> Result<(), String> {
+    projects::set_executor(&project_id, agent_id.as_deref().unwrap_or(""))
+}
+
+#[tauri::command]
+pub fn update_project_label(
+    project_id: String,
+    alias: String,
+    note: String,
+) -> Result<(), String> {
+    projects::set_label(&project_id, &alias, &note)
+}
+
+#[tauri::command]
 pub fn delete_entry(entry_id: String) -> Result<(), String> {
     ledger::delete_entry(&entry_id)?;
     todos::delete_state(&entry_id);
@@ -302,8 +333,36 @@ pub fn delete_todo(id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn scan_agent_sessions() -> Vec<AgentSession> {
-    sessions::scan()
+pub fn cleanup_todos(status: String) -> Result<usize, String> {
+    if status != "done" && status != "failed" {
+        return Err("只支持清理 done 或 failed 待办".into());
+    }
+    let todo_list = todos::build(&ledger::load_entries());
+    let ids: HashSet<String> = todo_list
+        .iter()
+        .filter(|t| t.status == status)
+        .map(|t| t.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let removed = ledger::delete_entries(&ids)?;
+    for id in &ids {
+        todos::delete_state(id);
+        crate::task_personas::remove(id);
+    }
+    let view = todos::build(&ledger::load_entries());
+    todos::sync_all(&projects::load_projects(), &view);
+    Ok(removed)
+}
+
+#[tauri::command]
+pub async fn scan_agent_sessions() -> Vec<AgentSession> {
+    // Claude/Codex/WorkBuddy logs can be large; keep the blocking file walk
+    // off the IPC worker and await it asynchronously.
+    tauri::async_runtime::spawn_blocking(sessions::scan)
+        .await
+        .unwrap_or_default()
 }
 
 fn recent_project_agent(project_path: &str) -> Option<String> {
@@ -324,15 +383,23 @@ fn recent_project_agent(project_path: &str) -> Option<String> {
         .map(|s| s.agent_id)
 }
 
-fn copy_file_to_clipboard(path: &Path) {
-    let escaped = path.to_string_lossy().replace('\'', "''");
+/// GUI agents paste plain text, not a file. Keep it to the task plus the two
+/// completion writes so the clipboard never carries the full contract/persona.
+fn copy_text_to_clipboard(text: &str) {
+    let scripts = paths::ledger_home().join("scripts");
+    let _ = fs::create_dir_all(&scripts);
+    let tmp = scripts.join("clipboard-task.txt");
+    if fs::write(&tmp, text).is_err() {
+        return;
+    }
+    let escaped = tmp.to_string_lossy().replace('\'', "''");
     let mut cmd = std::process::Command::new("powershell");
     cmd.args([
         "-NoProfile",
         "-WindowStyle",
         "Hidden",
         "-Command",
-        &format!("Get-Content -Raw -LiteralPath '{escaped}' | Set-Clipboard"),
+        &format!("Get-Content -Raw -Encoding UTF8 -LiteralPath '{escaped}' | Set-Clipboard"),
     ]);
     #[cfg(windows)]
     {
@@ -399,15 +466,45 @@ pub fn list_assistant_tasks() -> Vec<AssistantTaskView> {
     list
 }
 
-fn noninteractive_invocation(agent_id: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+/// CLIs that can read the task from stdin. The prompt never becomes a command
+/// line argument, so `.cmd` shims cannot re-parse it through cmd.exe.
+///
+/// The ledger home is granted explicitly:
+/// - Claude Code: `--add-dir` lets the sandbox read inbox/personas and append
+///   todo_update records; `--dangerously-skip-permissions` is required because
+///   `--print` cannot answer permission prompts.
+/// - Codex: `--skip-git-repo-check` allows session-export folders that are not
+///   git repos; `--add-dir` makes the ledger writable alongside the workspace.
+fn stdin_invocation(agent_id: &str) -> Option<Vec<String>> {
+    let ledger = paths::ledger_home().to_string_lossy().into_owned();
     match agent_id {
-        "claude-code" => Some((&["-p"] as &[&str], &[] as &[&str])),
-        "codex" => Some((&["exec"] as &[&str], &[] as &[&str])),
-        "opencode" => Some((&["run"] as &[&str], &[] as &[&str])),
-        "gemini-cli" => Some((&["-p"] as &[&str], &[] as &[&str])),
-        "aider" => Some((&["--message"] as &[&str], &["--yes"] as &[&str])),
+        "claude-code" => Some(vec![
+            "--print".into(),
+            "--dangerously-skip-permissions".into(),
+            "--add-dir".into(),
+            ledger,
+        ]),
+        "codex" => Some(vec![
+            "exec".into(),
+            "--skip-git-repo-check".into(),
+            "--sandbox".into(),
+            "workspace-write".into(),
+            "--add-dir".into(),
+            ledger,
+            "-".into(),
+        ]),
+        // OpenCode reads the task from stdin when no message argument is given.
+        // --auto is required because non-interactive runs cannot answer its
+        // permission prompts.
+        "opencode" => Some(vec!["run".into(), "--auto".into()]),
         _ => None,
     }
+}
+
+fn shell_unsafe(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '\n' | '\r'))
 }
 
 /// Resolve the Agent that would execute this project's todo, without launching.
@@ -425,6 +522,8 @@ fn choose_todo_agent(
     if let Some(id) = agent_id {
         push_candidate(&mut candidates, id);
     }
+    // The user's explicit executor always comes before inferred candidates.
+    push_candidate(&mut candidates, project.executor_agent.clone());
     for id in &project.agents {
         push_candidate(&mut candidates, id.clone());
     }
@@ -517,6 +616,13 @@ fn run_todo_inner(
     // The project's declared Agent always wins; a stray recent Claude Code
     // session must never hijack another project.
     let chosen = choose_todo_agent(&project, agent_id);
+    // Runtime persona injection: even if the agent never reloads AGENTS.md
+    // (Doubao, an already-open session, or a GUI agent receiving the task via
+    // clipboard), the assigned persona still travels with this task prompt.
+    let runtime_persona = chosen
+        .as_ref()
+        .map(|agent| injector::runtime_persona(&agent.id))
+        .unwrap_or_default();
 
     let mut contract_files: Vec<String> = Vec::new();
     for id in &project.agents {
@@ -560,10 +666,11 @@ fn run_todo_inner(
         out
     };
     let prompt = format!(
-        "执行 Log Trace 待办：{}\n\n项目：{}\n工作目录：{}\n{brief_block}{task_block}{skill_block}\n完成标准：完成待办描述的工作，检查改动，按{contract_hint}向 ~/.agent-ledger/ledger.jsonl 追加一条本次任务的汇总记录，并追加 todo_update 把 todo:{} 标记为 done。不要自行 commit / push。\n\n注意：这是按任务执行的一次记录，不要按文件改动逐条记录；完成后必须回写 todo_update done，Log Trace 才会结束这条待办。",
+        "执行 Log Trace 待办：{}\n\n项目：{}\n工作目录：{}\n{brief_block}{runtime_persona}{task_block}{skill_block}\n完成标准：完成待办描述的工作，检查改动，按{contract_hint}向 ~/.agent-ledger/ledger.jsonl 追加一条本次任务的汇总记录，并追加 todo_update 把 todo:{} 标记为 done。如果无法写用户目录，就在项目根目录创建 .logtrace/todo-{}.json，内容 {{\"status\":\"done\",\"summary\":\"一句话结果\"}}。不要自行 commit / push。\n\n注意：这是按任务执行的一次记录，不要按文件改动逐条记录；完成后必须回写 done，Log Trace 才会结束这条待办。",
         todo.content.replace('\n', " "),
         project.name,
         project.path,
+        todo.id,
         todo.id
     );
 
@@ -774,6 +881,8 @@ fn spawn_assistant_dispatch(app: tauri::AppHandle, todo_id: String) -> Result<St
                     project_name,
                     todo_content,
                     outcome.agent,
+                    outcome.exit_marker,
+                    outcome.project_path,
                 );
             }
             Err(err) => {
@@ -1042,6 +1151,7 @@ pub async fn assistant_chat(
     }
     crate::assistant::chat(&messages, &config, &context).await
 }
+
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().replace('/', "\\").to_lowercase()
 }
