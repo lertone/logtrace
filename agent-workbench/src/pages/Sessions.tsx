@@ -10,7 +10,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type { AgentSession, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { AgentIcon } from "../components/AgentIcon";
-import { fmtDateTime, timeAgo } from "../lib/format";
+import { categoryLabel, fmtDateTime, fmtTokens, timeAgo } from "../lib/format";
 
 export function Sessions({
   snapshot,
@@ -81,6 +81,18 @@ export function Sessions({
       await api.appendNote(project.id, "todo", `继续：${s.title}`);
       notify("ok", "已从会话创建待办");
       await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const openFolder = async (s: AgentSession) => {
+    if (!s.cwd) {
+      notify("info", "该会话没有记录工作目录");
+      return;
+    }
+    try {
+      await api.openPath(s.cwd);
     } catch (e) {
       notify("error", errText(e));
     }
@@ -213,7 +225,7 @@ export function Sessions({
                 <RefreshCw size={20} className="spin" />
               </div>
               <h3>正在扫描 Agent 会话…</h3>
-              <p>读取 Claude Code / Codex / WorkBuddy / CodeBuddy 的本地会话索引，只读。</p>
+              <p>读取本机 Agent 的本地会话索引，只读；Trae 以工作区最近输入代替会话。</p>
             </div>
           ) : list.length === 0 ? (
             <div className="empty" style={{ padding: 40 }}>
@@ -232,7 +244,17 @@ export function Sessions({
                     <div className="session-title">{s.title}</div>
                     <div className="session-meta">
                       <span>{s.agent}</span>
-                      {s.project && <span className="chip muted">{s.project}</span>}
+                      {(() => {
+                        const category = snapshot.agents.find((a) => a.id === s.agentId)?.category;
+                        return category ? (
+                          <span className="chip muted">{categoryLabel(category)}</span>
+                        ) : null;
+                      })()}
+                      {s.project && (
+                        <span className="chip muted" title={s.project}>
+                          {findProject(s)?.alias || s.project}
+                        </span>
+                      )}
                       {s.cwd && (
                         <span className="mono" title={s.cwd}>
                           {s.cwd}
@@ -240,6 +262,9 @@ export function Sessions({
                       )}
                       <span>· {timeAgo(s.updatedAt)}</span>
                       {s.messageCount > 0 && <span>· {s.messageCount} 条消息</span>}
+                      {s.tokens > 0 && (
+                        <span className="chip violet">{fmtTokens(s.tokens)} tok</span>
+                      )}
                     </div>
                   </div>
                   <div className="session-actions">
@@ -262,9 +287,7 @@ export function Sessions({
                     )}
                     <button
                       className="btn ghost sm"
-                      onClick={() =>
-                        s.cwd ? api.openPath(s.cwd) : notify("info", "该会话没有记录工作目录")
-                      }
+                      onClick={() => openFolder(s)}
                       title="打开工作目录"
                     >
                       <FolderOpen size={12} />
