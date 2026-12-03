@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   CheckCircle2,
   Cloud,
@@ -10,6 +11,7 @@ import {
   Save,
   Settings2,
   ShieldCheck,
+  ShieldX,
   Trash2,
   Unlock,
 } from "lucide-react";
@@ -30,6 +32,89 @@ function fmtSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function HelpTip({ text }: { text: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; width: number } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!pos) return;
+    // Close on outside press/scroll without a full-screen backdrop: a backdrop
+    // swallows wheel events and makes the settings page impossible to scroll.
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && ref.current?.contains(target)) return;
+      setPos(null);
+    };
+    const close = () => setPos(null);
+    document.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [pos]);
+
+  const toggle = () => {
+    if (pos) {
+      setPos(null);
+      return;
+    }
+    const rect = ref.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = Math.min(300, window.innerWidth - 24);
+    const left = Math.min(
+      Math.max(12, rect.left + rect.width / 2 - width / 2),
+      window.innerWidth - width - 12,
+    );
+    // Flip above the trigger when there is no room below, so the card never
+    // forces a fixed full-page layer.
+    const below = rect.bottom + 8;
+    const top = below + 120 > window.innerHeight ? Math.max(12, rect.top - 128) : below;
+    setPos({ left, top, width });
+  };
+
+  return (
+    <>
+      <span
+        ref={ref}
+        className={`help-tip${pos ? " open" : ""}`}
+        role="button"
+        tabIndex={0}
+        aria-label={text}
+        aria-expanded={Boolean(pos)}
+        title="点击查看说明"
+        onClick={(event) => {
+          event.stopPropagation();
+          toggle();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            toggle();
+          }
+        }}
+      >
+        ?
+      </span>
+      {pos &&
+        createPortal(
+          <div
+            className="help-tip-card"
+            style={{ left: pos.left, top: pos.top, width: pos.width }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            {text}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
 }
 
 const MODEL_PRESETS = [
@@ -80,12 +165,10 @@ export function Settings({
   snapshot,
   refresh,
   notify,
-  onCleanup,
 }: {
   snapshot: Snapshot;
   refresh: () => Promise<void>;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
-  onCleanup: () => void;
 }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [draft, setDraft] = useState<Config>(snapshot.config);
@@ -403,17 +486,14 @@ export function Settings({
               <button className="btn sm" onClick={() => api.openPath(info?.dataDir ?? "")}>
                 <FolderOpen size={12} /> 打开数据目录
               </button>
-              <button className="btn sm" onClick={onCleanup}>
-                <Trash2 size={12} /> 清理加速
-              </button>
               <button className="btn sm" onClick={checkUpdate} disabled={ghBusy === "update"}>
                 <RefreshCw size={12} className={ghBusy === "update" ? "spin" : ""} /> 检查更新
               </button>
             </div>
-            <p className="muted small" style={{ lineHeight: 1.7, marginTop: 10 }}>
-              检查更新使用下方「账本同步仓库」（owner/repo）的 Releases/Tags；该仓库没有 Release 时会
-              回退到 Tags，不再报 404。当前版本 {info?.version ?? "—"}。
-            </p>
+            <div className="row" style={{ marginTop: 8 }}>
+              <span className="muted small">当前版本 {info?.version ?? "—"}</span>
+              <HelpTip text="检查更新会读取下方「账本同步仓库」的 Releases/Tags；没有 Release 时回退 Tags。" />
+            </div>
           </div>
         </div>
 
@@ -451,13 +531,17 @@ export function Settings({
                 </div>
               ))}
             </div>
+            <p className="muted small" style={{ marginTop: 10, lineHeight: 1.8 }}>
+              例子：一次改 20 行 / 2 个文件 → 自动放行；改 40 行 / 3 个文件 → 人工确认；
+              改 200 行 / 12 个文件 → 判定超限，需先拆分。阈值按「行数或文件数任一超过」计算。
+            </p>
             <div className="divider" />
             <div className="switch-row">
               <div>
                 <strong style={{ fontSize: 12.5 }}>工作区变更兜底记录</strong>
                 <p className="muted small" style={{ marginTop: 2 }}>
-                  Agent 不写账本时，Log Trace 监听项目文件变化，安静 15 秒后自动记一条
-                  workspace_change（忽略契约文件与 .git / node_modules）。
+                  Agent 不写账本时，文件安静 15 秒后自动补一条记录。
+                  <HelpTip text="忽略契约文件、.git、node_modules；用于兜底，不替代 Agent 自己写的任务汇总。" />
                 </p>
               </div>
               <label className="check">
@@ -471,9 +555,28 @@ export function Settings({
             </div>
             <div className="switch-row">
               <div>
+                <strong style={{ fontSize: 12.5 }}>启动时自动登记人设 Agent 的最近项目</strong>
+                <p className="muted small" style={{ marginTop: 2 }}>
+                  默认关闭。关闭时启动只同步已登记项目，不会在第三方仓库里新建登记或写契约。
+                  <HelpTip text="例子：Codex 最近在 D:\demo 工作过。开启后，下次启动会把 D:\demo 自动登记成项目并注入契约；关闭时只有你手动把 Codex 拖进人设池，才会登记它最近的目录。豆包/Codex 的聊天导出目录也会因此被当成项目，所以默认关闭。" />
+                </p>
+              </div>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={draft.autoRegisterSessionProjects}
+                  onChange={(e) =>
+                    setDraft({ ...draft, autoRegisterSessionProjects: e.target.checked })
+                  }
+                />
+                启用
+              </label>
+            </div>
+            <div className="switch-row">
+              <div>
                 <strong style={{ fontSize: 12.5 }}>推送拦截策略</strong>
                 <p className="muted small" style={{ marginTop: 2 }}>
-                  记录当前偏好；实际拦截由每个项目安装的 pre-push 钩子执行。
+                  实际拦截由各项目已安装的 pre-push 钩子执行。
                 </p>
               </div>
               <label className="check">
@@ -489,8 +592,8 @@ export function Settings({
               <div>
                 <strong style={{ fontSize: 12.5 }}>无人值守自动提交</strong>
                 <p className="muted small" style={{ marginTop: 2 }}>
-                  仅自动执行阈值引擎判定为「自动放行」的提交建议；超过自动阈值的一律留在审批闸门。
-                  后台每 30 秒检查一次，提交前仍会跑密钥扫描。
+                  只自动执行判定为「自动放行」的建议，其余留在审批。
+                  <HelpTip text="后台每 30 秒检查一次；提交前仍会跑密钥扫描，超过拆分阈值的一律人工处理。" />
                 </p>
               </div>
               <label className="check">
@@ -758,7 +861,7 @@ export function Settings({
                 )}
               </div>
             </div>
-          </div>
+          </details>
           <div className="row" style={{ flexWrap: "wrap", marginTop: 10 }}>
             <button className="btn primary" onClick={() => saveGithub(true)} disabled={ghBusy === "save"}>
               <Lock size={12} /> 保存配置
