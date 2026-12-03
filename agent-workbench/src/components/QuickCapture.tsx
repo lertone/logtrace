@@ -73,8 +73,8 @@ export function QuickCapture({
             <label>归属项目</label>
             <select className="select" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
               {snapshot.projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
+                <option key={p.id} value={p.id} title={p.name}>
+                  {p.alias || p.name}
                 </option>
               ))}
             </select>
