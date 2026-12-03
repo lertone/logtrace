@@ -16,6 +16,7 @@ import type {
   DetectedAgent,
   DevCleanupResult,
   DiscoveredProject,
+  GatewayStatus,
   GitCommit,
   GithubConfigView,
   GithubRepoData,
@@ -27,6 +28,7 @@ import type {
   PersonaFile,
   PersonaPoolView,
   Project,
+  PtyStatus,
   ScanReport,
   Snapshot,
 } from "./types";
@@ -85,6 +87,12 @@ export const api = {
   runTodo: (todoId: string, agentId?: string) =>
     invoke<string>("run_todo", { todoId, agentId }),
   stopTodo: (todoId: string) => invoke<string>("stop_todo", { todoId }),
+  ptyOutput: (todoId: string) => invoke<PtyStatus>("pty_output", { todoId }),
+  ptyWrite: (todoId: string, input: string) =>
+    invoke<void>("pty_write", { todoId, input }),
+  ptyStop: (todoId: string) => invoke<void>("pty_stop", { todoId }),
+  gatewayStatus: () => invoke<GatewayStatus>("gateway_status"),
+  gatewayRestart: () => invoke<GatewayStatus>("gateway_restart"),
   assistantDispatchTodo: (todoId: string) =>
     invoke<string>("assistant_dispatch_todo", { todoId }),
   scanSessions: () => invoke<AgentSession[]>("scan_agent_sessions"),
