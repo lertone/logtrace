@@ -41,8 +41,8 @@ export function CleanupModal({
 
   return (
     <Modal
-      title="清理加速"
-      subtitle="清理 Debug/Release 编译缓存、Vite 缓存、前端构建产物和旧备份；不会触碰账本正文、项目文件或测试数据"
+      title="清理开发缓存"
+      subtitle="源码目录下清理 Debug/Release 编译缓存、Vite 缓存和 dist；安装版只清理旧备份。不会删除账本正文或项目文件。"
       onClose={onClose}
       footer={
         phase === "done" ? (
@@ -87,10 +87,10 @@ export function CleanupModal({
           </span>
         </div>
         <div>
-          <strong>src-tauri/target/release/build</strong>
+          <strong>src-tauri/target/release/build + deps</strong>
           <span>
-            Release 旧构建脚本产物。每次重新构建都会留下新的 hash 目录和旧 exe 副本，通常占 2–3GB；
-            清理它不会删除当前的 <span className="mono">target/release/Log Trace.exe</span>，应用照常运行。
+            Release 构建脚本与依赖编译缓存，通常占 150–200MB；清理不会删除当前的{" "}
+            <span className="mono">target/release/Log Trace.exe</span>，下次构建会重新生成。
           </span>
         </div>
         <div>
