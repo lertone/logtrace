@@ -59,7 +59,7 @@ fn mask(preview: &str) -> String {
     }
 }
 
-fn scan_line(line: &str) -> Option<(&'static str, String)> {
+pub fn scan_line(line: &str) -> Option<(&'static str, String)> {
     for (rule, pattern) in PATTERNS {
         let Ok(re) = Regex::new(pattern) else {
             continue;
@@ -281,22 +281,22 @@ if [ "$CHANGED_LINES" -gt "$MAX_LINES" ] || [ "$FILES_CHANGED" -gt "$MAX_FILES" 
   exit 1
 fi
 
-FILES_LIST=$(git diff --cached --name-only)
-OLDIFS=$IFS
-IFS=$(printf '\n')
-for f in $FILES_LIST; do
+FILES_LIST="${{TMPDIR:-/tmp}}/logtrace-staged.$$"
+git diff --cached --name-only > "$FILES_LIST"
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
   base=$(basename "$f" | tr 'A-Z' 'a-z')
   case "$base" in
     .env.example|.env.sample|.env.template) ;;
     .env|.env.*|*.pem|*.key|*.p12|*.pfx|*.keystore|id_rsa|id_ed25519)
       echo "" >&2
       echo "[Log Trace] 提交被阻断：检测到敏感文件 $f。请移出暂存区或加入 .gitignore。" >&2
-      IFS=$OLDIFS
+      rm -f "$FILES_LIST"
       exit 1
       ;;
   esac
-done
-IFS=$OLDIFS
+done < "$FILES_LIST"
+rm -f "$FILES_LIST"
 
 ADDED=$(git diff --cached --unified=0 --no-color | grep '^+' | grep -v '^+++')
 if printf '%s' "$ADDED" | grep -Eq 'BEGIN (RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY|AKIA[0-9A-Z]{{16}}|gh[pousr]_[A-Za-z0-9]{{36,}}|github_pat_[A-Za-z0-9_]{{22,}}|sk-ant-[A-Za-z0-9_-]{{20,}}|sk-[A-Za-z0-9]{{20,}}|AIza[0-9A-Za-z_-]{{35}}|xox[baprs]-[0-9A-Za-z-]{{10,}}|sk_live_[0-9A-Za-z]{{10,}}'; then
@@ -306,7 +306,7 @@ if printf '%s' "$ADDED" | grep -Eq 'BEGIN (RSA |OPENSSH |EC |DSA |PGP )?PRIVATE 
 fi
 
 if [ -f "$BACKUP" ]; then
-  sh "$BACKUP" "$@" || exit $?
+  if [ -x "$BACKUP" ]; then "$BACKUP" "$@" || exit $?; else sh "$BACKUP" "$@" || exit $?; fi
 fi
 exit 0
 # <<< agent-ledger guard v1 <<<
@@ -379,7 +379,7 @@ if [ "$LOGTRACE_ALLOW_PUSH" != "1" ]; then
 fi
 BACKUP="$(git rev-parse --git-path hooks/pre-push.agentledger-backup 2>/dev/null)"
 if [ -f "$BACKUP" ]; then
-  sh "$BACKUP" "$@" || exit $?
+  if [ -x "$BACKUP" ]; then "$BACKUP" "$@" || exit $?; else sh "$BACKUP" "$@" || exit $?; fi
 fi
 exit 0
 # <<< agent-ledger push guard v1 <<<
@@ -697,7 +697,7 @@ pub fn harden_data_acl() -> Result<String, String> {
         let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
         let grant = format!("{user}:(OI)(CI)F");
         run_icacls(&[&path, "/grant:r", &grant])?;
-        Ok("已禁用继承并确保当前用户对数据目录拥有完全控制".into())
+        Ok("已关闭权限继承并确保当前用户完全控制；注意：这不是拒绝其他本机账号的安全边界".into())
     }
     #[cfg(not(windows))]
     {
