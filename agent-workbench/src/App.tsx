@@ -23,8 +23,8 @@ import type { ProjectView, Snapshot } from "./lib/types";
 
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
   overview: { title: "总览", subtitle: "项目、待办与今天的进展" },
-  sessions: { title: "Agent 会话", subtitle: "扫描本机 Agent 的最近任务" },
-  progress: { title: "进度", subtitle: "任务记录与 Git 版本节点" },
+  sessions: { title: "Agent 会话", subtitle: "本机会话、工作区与 token" },
+  progress: { title: "进度", subtitle: "改动强度与 Git 版本节点" },
   todos: { title: "待办", subtitle: "执行、派发与任务级人设" },
   approvals: { title: "审批", subtitle: "提交建议与受控执行" },
   agents: { title: "Agent 检测", subtitle: "本机 Agent 与指令目标" },
@@ -44,6 +44,8 @@ export default function App() {
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [selectedProject, setSelectedProject] = useState("");
+  const [trash, setTrash] = useState<{ project: ProjectView; until: number } | null>(null);
+  const [trashLeft, setTrashLeft] = useState(4);
   const toastId = useRef(0);
   const dialog = useDialog();
 
@@ -68,6 +70,27 @@ export default function App() {
       setRefreshing(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!trash) return;
+    const tick = () => {
+      const left = Math.max(0, trash.until - Date.now());
+      setTrashLeft(Math.ceil(left / 1000));
+      if (left > 0) return;
+      const target = trash.project;
+      setTrash(null);
+      api
+        .trashProject(target.id, true)
+        .then(async (message) => {
+          notify("ok", message);
+          await refresh();
+        })
+        .catch((e) => notify("error", errText(e)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 200);
+    return () => window.clearInterval(timer);
+  }, [trash, notify, refresh]);
 
   useEffect(() => {
     refresh();
@@ -157,25 +180,40 @@ export default function App() {
     [dialog, notify, refresh],
   );
 
-  const removeProjectFlow = useCallback(
-    async (project: ProjectView) => {
-      const ok = await dialog.confirm({
-        title: "从账本移除项目",
-        message: `移除「${project.name}」？\n\n只解除 Log Trace 的登记与契约，不会删除磁盘上的任何文件；账本历史会保留。`,
-        confirmText: "移除",
-        danger: true,
-      });
-      if (!ok) return;
+  const renameTodo = useCallback(
+    async (id: string, content: string) => {
+      const todo = snapshot?.todos.find((t) => t.id === id);
+      if (!todo) return;
       try {
-        await api.removeProject(project.id);
-        setSelectedProject((prev) => (prev === project.id ? "" : prev));
-        notify("ok", `已移除项目「${project.name}」`);
+        await api.updateTodo(id, todo.status as "open" | "doing" | "done", content);
+        notify("ok", "待办已重命名");
         await refresh();
       } catch (e) {
         notify("error", errText(e));
       }
     },
-    [dialog, notify, refresh],
+    [snapshot, notify, refresh],
+  );
+
+  const removeProjectFlow = useCallback(
+    async (project: ProjectView) => {
+      setTrashLeft(4);
+      setTrash({ project, until: Date.now() + 4000 });
+    },
+    [],
+  );
+
+  const exportConversations = useCallback(
+    async (project: ProjectView) => {
+      try {
+        const path = await api.exportProjectConversations(project.id);
+        notify("ok", `已整合「${project.alias || project.name}」的会话与账本`);
+        await openPath(path);
+      } catch (e) {
+        notify("error", errText(e));
+      }
+    },
+    [notify, openPath],
   );
 
   const meta = PAGE_META[page];
@@ -207,7 +245,27 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <Sidebar page={page} snapshot={snapshot} onNavigate={setPage} />
+      {trash && (
+        <div className="trash-toast">
+          <div>
+            <strong>
+              「{trash.project.alias || trash.project.name}」将在 {trashLeft} 秒后移入项目垃圾桶
+            </strong>
+            <span>
+              会把目录移入系统回收站，并删除该项目的账本记录（账本已备份）。文件可从回收站还原。
+            </span>
+          </div>
+          <button className="btn primary sm" onClick={() => setTrash(null)}>
+            撤回
+          </button>
+        </div>
+      )}
+      <Sidebar
+        page={page}
+        snapshot={snapshot}
+        onNavigate={setPage}
+        onCleanup={() => setCleanupOpen(true)}
+      />
       <div className="main">
         <TopBar
           title={meta.title}
@@ -238,6 +296,8 @@ export default function App() {
               onSelectProject={setSelectedProject}
               onDeleteEntry={deleteEntry}
               onRemoveProject={removeProjectFlow}
+              onConversations={exportConversations}
+              onRenameTodo={renameTodo}
             />
           )}
           {page === "sessions" && (
@@ -288,12 +348,7 @@ export default function App() {
             />
           )}
           {page === "settings" && (
-            <Settings
-              snapshot={snapshot}
-              refresh={refresh}
-              notify={notify}
-              onCleanup={() => setCleanupOpen(true)}
-            />
+            <Settings snapshot={snapshot} refresh={refresh} notify={notify} />
           )}
         </div>
       </div>
