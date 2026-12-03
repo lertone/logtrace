@@ -137,6 +137,7 @@ fn usage_today() -> (usize, i64) {
 
 fn record(project: &str, model: &str, input: i64, output: i64, agent: &str) {
     let entry = serde_json::json!({
+        "timestamp": paths::now_iso(),
         "project": project,
         "agent": agent,
         "model": model,
@@ -277,4 +278,128 @@ fn handle(mut request: tiny_http::Request) {
     let is_anthropic = forward_path.starts_with("/v1/messages")
         || forward_path.starts_with("/v1/complete");
     let upstream = if is_anthropic {
-        "timestamp": paths::now_iso(),
+        config.gateway_anthropic_upstream.trim_end_matches('/').to_string()
+    } else {
+        config.gateway_openai_upstream.trim_end_matches('/').to_string()
+    };
+    let target = format!("{upstream}{forward_path}");
+
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => {
+            let _ = request.respond(json_response(500, serde_json::json!({ "error": e.to_string() })));
+            return;
+        }
+    };
+    let method = match request.method().as_str() {
+        "POST" => reqwest::Method::POST,
+        "GET" => reqwest::Method::GET,
+        "PUT" => reqwest::Method::PUT,
+        "DELETE" => reqwest::Method::DELETE,
+        _ => reqwest::Method::POST,
+    };
+    let mut builder = client.request(method, &target);
+    for (name, value) in [
+        ("authorization", header(&request, "authorization")),
+        ("x-api-key", header(&request, "x-api-key")),
+        ("anthropic-version", header(&request, "anthropic-version")),
+        ("content-type", header(&request, "content-type")),
+        ("accept", header(&request, "accept")),
+        ("user-agent", header(&request, "user-agent")),
+        ("openai-organization", header(&request, "openai-organization")),
+        ("openai-beta", header(&request, "openai-beta")),
+    ] {
+        if let Some(value) = value {
+            builder = builder.header(name, value);
+        }
+    }
+    if !body.is_empty() {
+        builder = builder.body(body.clone());
+    }
+    let response = match builder.send() {
+        Ok(response) => response,
+        Err(e) => {
+            let _ = request.respond(json_response(
+                502,
+                serde_json::json!({ "error": format!("upstream failed: {e}") }),
+            ));
+            return;
+        }
+    };
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json")
+        .to_string();
+    let is_stream = content_type.contains("text/event-stream");
+    let mut bytes = Vec::new();
+    if let Err(e) = response.take(20 * 1024 * 1024).read_to_end(&mut bytes) {
+        let _ = request.respond(json_response(
+            502,
+            serde_json::json!({ "error": format!("read upstream: {e}") }),
+        ));
+        return;
+    }
+
+    let mut model = "unknown".to_string();
+    let mut input = 0i64;
+    let mut output = 0i64;
+    if !is_stream {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            model = v
+                .get("model")
+                .and_then(|x| x.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            if let Some(usage) = v.get("usage") {
+                input = usage
+                    .get("prompt_tokens")
+                    .or_else(|| usage.get("input_tokens"))
+                    .and_then(|x| x.as_i64())
+                    .unwrap_or(0);
+                output = usage
+                    .get("completion_tokens")
+                    .or_else(|| usage.get("output_tokens"))
+                    .and_then(|x| x.as_i64())
+                    .unwrap_or(0);
+            }
+        }
+    }
+    record(
+        if project.is_empty() { "未归属" } else { &project },
+        &model,
+        input,
+        output,
+        "Gateway",
+    );
+
+    let mut response = tiny_http::Response::from_data(bytes);
+    response = response.with_status_code(tiny_http::StatusCode(status));
+    if let Ok(value) = tiny_http::Header::from_bytes(
+        b"content-type".as_slice(),
+        content_type.as_bytes(),
+    ) {
+        let _ = response.add_header(value);
+    }
+    let _ = request.respond(response);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_endpoint_responds() {
+        let port = start(18987).expect("gateway start");
+        let text = reqwest::blocking::get(format!("http://127.0.0.1:{port}/logtrace/health"))
+            .expect("health request")
+            .text()
+            .expect("health text");
+        assert!(text.contains("logtrace-gateway"), "{text}");
+    }
+}
