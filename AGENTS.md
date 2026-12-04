@@ -14,24 +14,7 @@
 
 **通用契约不携带具体人设**：AGENTS.md 常被多个 Agent 共用，而不同 Agent 可能属于不同人设池。这里不写任何人设，避免多个“优先级最高”的人设互相冲突。请给具体 Agent 注入各自的契约，或在 Log Trace 启动任务时由运行时注入人设。
 
-**技能索引（按需读取，不要一次性展开全部技能）**
-
-- **agents-sdk**：Build, debug, or review Cloudflare Agents SDK applications using the agents package.（触发：当用户需要使用 Cloudflare Agents SDK 或 agents 包构建、调试、审查 Agent 应用时触发。）
-  - `C:\Users\HP\.agent-ledger\skills\agents-sdk\SKILL.md`
-- **basin**：Build and troubleshoot Cloudflare Basin analytics workflows with Basin Pipelines, Basin Catalog, and Basin SQL.（触发：当用户需要构建或排查 Cloudflare Basin、Basin Pipelines、Basin Catalog、Basin SQL、流式数据写入 R2 Iceberg 表等分析流程时触发。）
-  - `C:\Users\HP\.agent-ledger\skills\basin\SKILL.md`
-- **cf-cli**：Cloudflare's official cf CLI (beta) for the public Cloudflare API and Workers projects. Use for finding and running Cloudflare commands from the terminal.（触发：当用户询问 Cloudflare 官方 cf CLI、公共 Cloudflare API 命令、Workers 项目命令或终端中的 Cloudflare 操作时触发。）
-  - `C:\Users\HP\.agent-ledger\skills\cf-cli\SKILL.md`
-- **cloudflare**：Discover and choose Cloudflare products for apps, APIs, AI agents, storage, networking, and security.（触发：当用户需要为应用、API、AI Agent、存储、网络或安全场景选择 Cloudflare 产品，或进行 Cloudflare 架构与产品选型时触发。）
-  - `C:\Users\HP\.agent-ledger\skills\cloudflare\SKILL.md`
-- **practical-code-review**：对代码变更进行以正确性、回归风险、安全性、性能和可维护性为核心的实用审查，并给出可定位、可执行的修改建议。（触发：代码审查, review, code review, PR review, 检查改动, 找 bug, 风险评估, diff 审查）
-  - `C:\Users\HP\.agent-ledger\skills\practical-code-review\SKILL.md`
-- **secure-change-review**：审查代码和配置中的常见安全风险，重点覆盖身份认证、授权、输入处理、敏感信息、依赖和危险操作。（触发：安全审查, security review, 漏洞, 权限, 鉴权, 注入, XSS, CSRF, SSRF, 密钥泄露, 安全检查）
-  - `C:\Users\HP\.agent-ledger\skills\secure-change-review\SKILL.md`
-- **systematic-debugging**：使用证据驱动、可复现、逐层缩小范围的方法排查软件故障，避免盲目修改和症状式修补。（触发：调试, debug, 排查, 报错, 崩溃, 不工作, 异常, 定位问题, 修复 bug, 日志分析）
-  - `C:\Users\HP\.agent-ledger\skills\systematic-debugging\SKILL.md`
-- **test-design-and-regression**：为功能、缺陷修复和重构设计高价值测试，覆盖行为边界、失败路径和回归风险，减少脆弱或重复测试。（触发：写测试, 补测试, test, unit test, integration test, e2e, 回归测试, 测试用例, 覆盖率）
-  - `C:\Users\HP\.agent-ledger\skills\test-design-and-regression\SKILL.md`
+**技能索引**：通用契约不绑定专属技能。按任务需要读取即可，不要一次性展开全部。
 
 
 **待办状态回写**：开始处理某条待办时，追加一条

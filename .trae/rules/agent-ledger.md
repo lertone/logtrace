@@ -16,7 +16,7 @@
 
 **路径规则**：人设、记忆和附件都已给出绝对路径。只读取下面明确列出的文件，禁止在用户目录或全盘搜索 `persona`、`人设`、`SKILL.md` 之类的文件；附件只在任务确实需要时读取。
 
-### 公共池「话少的专家」（成员：GitHub Copilot CLI、Trae CN）
+### 公共池「话少的专家」（成员：豆包、Trae CN）
 
 **共享人设（所有成员必须全部读取，优先级最高）**
 
@@ -59,7 +59,26 @@
 </persona-file>
 
 
-**技能索引**：当前没有为该 Agent 分配技能。不要搜索全盘 `skills` 目录，也不要自行读取未列出的 SKILL.md。
+**技能索引（下列技能分配给你；触发条件匹配时按对应 SKILL.md 执行。其他技能确有必要可以读取，但不要默认加载全部，也不要把别的 Agent 的专属技能当成自己的）**
+
+- **better-interface（UI设计）**：系统审查和改进界面的视觉层级、组件细节、一致性与交互质量。（触发：按任务需要）
+  - `C:\Users\HP\.agent-ledger\skills\better-interface\SKILL.md`
+- **better-layout（网页设计）**：改进网页布局、分组、对齐、间距和响应式适配。（触发：按任务需要）
+  - `C:\Users\HP\.agent-ledger\skills\better-layout\SKILL.md`
+- **scroll-world（网页3D镜头感）**：创建具有电影化镜头、滚动驱动动画和沉浸式 3D 体验的网页。（触发：按任务需要）
+  - `C:\Users\HP\.agent-ledger\skills\scroll-world\SKILL.md`
+- **secure-change-review（信息安全审核）**：审查代码和配置中的常见安全风险，重点覆盖身份认证、授权、输入处理、敏感信息、依赖和危险操作。（触发：安全审查, security review, 漏洞, 权限, 鉴权, 注入, XSS, CSRF, SSRF, 密钥泄露, 安全检查）
+  - `C:\Users\HP\.agent-ledger\skills\secure-change-review\SKILL.md`
+- **stitch-react-components（Google Stitch 设计React组件）**：将 Google Stitch 设计结果转化为结构良好、可复用且经过验证的 React 组件。（触发：按任务需要）
+  - `C:\Users\HP\.agent-ledger\skills\stitch-react-components\SKILL.md`
+- **stitch-react-vite-dashboard(Google Stitch构建界面)**：基于 Google Stitch 设计构建 React、Vite 和 Dashboard 界面。（触发：按任务需要）
+  - `C:\Users\HP\.agent-ledger\skills\stitch-react-vite-dashboard\SKILL.md`
+- **systematic-debugging（故障检查调试）**：使用证据驱动、可复现、逐层缩小范围的方法排查软件故障，避免盲目修改和症状式修补。（触发：调试, debug, 排查, 报错, 崩溃, 不工作, 异常, 定位问题, 修复 bug, 日志分析）
+  - `C:\Users\HP\.agent-ledger\skills\systematic-debugging\SKILL.md`
+- **taste-skill（打磨审美感，拒绝Aides味）**：为网页和产品界面提供艺术指导、视觉构图、排版、层级、动效与细节打磨，避免常见 AI 模板感。（触发：按任务需要）
+  - `C:\Users\HP\.agent-ledger\skills\taste-skill\SKILL.md`
+- **test-design-and-regression（检查项目边界问题和风险）**：为功能、缺陷修复和重构设计高价值测试，覆盖行为边界、失败路径和回归风险，减少脆弱或重复测试。（触发：写测试, 补测试, test, unit test, integration test, e2e, 回归测试, 测试用例, 覆盖率）
+  - `C:\Users\HP\.agent-ledger\skills\test-design-and-regression\SKILL.md`
 
 
 **待办状态回写**：开始处理某条待办时，追加一条
