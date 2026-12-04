@@ -191,7 +191,7 @@ pub fn export_project_conversations(project_id: String) -> Result<String, String
         project.alias.clone()
     };
     let mut text = format!(
-        "# {} · 对话与账本整合\n\n导出时间：{}\n项目路径：{}\n\n## 本地会话（{} 条）\n\n",
+        "# {} · 对话整合\n\n导出时间：{}\n项目路径：{}\n\n本文件按会话导出本地可读的对话正文。只存在云端的 Agent 会明确标注，不会用账本日志冒充对话。\n\n## 会话（{} 条）\n\n",
         title,
         paths::now_iso(),
         project.path,
@@ -200,24 +200,48 @@ pub fn export_project_conversations(project_id: String) -> Result<String, String
     if sessions.is_empty() {
         text.push_str("没有找到可读的本地会话。Trae 云端会话与豆包云端聊天不会写入本地，只能看到元数据。\n\n");
     }
-    for s in &sessions {
+    let mut budget = 400_000usize;
+    for s in sessions.iter().take(30) {
         text.push_str(&format!(
-            "- **{}** · {} · {} 条消息 · {} tok\n  - 标题：{}\n  - 目录：{}\n  - 来源：{}\n\n",
-            s.agent,
-            s.updated_at,
-            s.message_count,
-            s.tokens,
-            s.title,
-            s.cwd,
-            s.source
+            "## {} · {}\n\n- 更新时间：{}\n- 消息数：{}\n- Token：{}\n- 目录：{}\n\n",
+            s.agent, s.title, s.updated_at, s.message_count, s.tokens, s.cwd
         ));
-    }
-    text.push_str("## 账本记录\n\n");
-    let mut count = 0;
-    for e in entries.iter().rev().filter(|e| e.project == project.name).take(120) {
-        if e.kind == "injection" {
+        if budget == 0 {
+            text.push_str("> 导出内容已达上限，后续会话省略。\n\n");
+            break;
+        }
+        let messages = crate::sessions::read_messages(s, 150);
+        if messages.is_empty() {
+            text.push_str("> 该 Agent 的对话正文不落本地（仅在云端，或本地只有工作区元数据）。\n\n");
             continue;
         }
+        for message in messages {
+            if budget == 0 {
+                text.push_str("> 导出内容已达上限，后续消息省略。\n\n");
+                break;
+            }
+            let body: String = message.text.chars().take(budget).collect();
+            budget = budget.saturating_sub(body.chars().count());
+            let label = if message.role == "user" { "用户" } else { "AI" };
+            text.push_str(&format!("**{}**\n\n{}\n\n---\n\n", label, body));
+        }
+    }
+    text.push_str("## 附录：账本事件（最近 40 条）\n\n");
+    let skipped = [
+        "injection",
+        "workspace_change",
+        "todo_update",
+        "usage_event",
+        "git_commit",
+        "commit_proposal",
+    ];
+    let mut count = 0;
+    for e in entries
+        .iter()
+        .rev()
+        .filter(|e| e.project == project.name && !skipped.contains(&e.kind.as_str()))
+        .take(40)
+    {
         count += 1;
         text.push_str(&format!(
             "- {} · {} · {} · {}\n",
@@ -569,9 +593,14 @@ fn copy_text_to_clipboard(text: &str) {
     let _ = cmd.status();
 }
 
-fn clipboard_task_text(todo: &TodoView, project: &Project, todo_id: &str) -> String {
+fn clipboard_task_text(
+    todo: &TodoView,
+    project: &Project,
+    todo_id: &str,
+    extra: &str,
+) -> String {
     format!(
-        "Log Trace 待办 todo:{id}\n项目：{project}\n目录：{path}\n\n任务：{content}\n\n完成后：\n1. 在项目根目录写 .logtrace/todo-{id}.json，内容 {{\"status\":\"done\",\"summary\":\"一句话结果\"}}\n2. 向 ~/.agent-ledger/ledger.jsonl 追加一行 {{\"type\":\"todo_update\",\"project\":\"{project}\",\"agent\":\"<你的名称>\",\"todo_id\":\"{id}\",\"status\":\"done\"}}\n不要 commit / push。",
+        "Log Trace 待办 todo:{id}\n项目：{project}\n目录：{path}\n{extra}\n任务：{content}\n\n完成后：\n1. 在项目根目录写 .logtrace/todo-{id}.json，内容 {{\"status\":\"done\",\"summary\":\"一句话结果\"}}\n2. 向 ~/.agent-ledger/ledger.jsonl 追加一行 {{\"type\":\"todo_update\",\"project\":\"{project}\",\"agent\":\"<你的名称>\",\"todo_id\":\"{id}\",\"status\":\"done\"}}\n不要 commit / push。",
         id = todo_id,
         project = project.name,
         path = project.path,
@@ -826,6 +855,18 @@ fn stdin_invocation(agent_id: &str) -> Option<Vec<String>> {
     }
 }
 
+/// Build a PowerShell command line for a `.cmd`/`.bat` shim. Every argument is
+/// a single-quoted literal, so JSON quotes and newlines in the prompt survive
+/// instead of being re-parsed by cmd.exe.
+fn powershell_command_line(exe: &str, args: &[String], prompt: &str) -> String {
+    let mut command = format!("& '{}'", exe.replace('\'', "''"));
+    for arg in args {
+        command.push_str(&format!(" '{}'", arg.replace('\'', "''")));
+    }
+    command.push_str(&format!(" '{}'", prompt.replace('\'', "''")));
+    command
+}
+
 fn shell_unsafe(value: &str) -> bool {
     value
         .chars()
@@ -975,11 +1016,19 @@ fn watch_manual_todo_exit(
             if !Path::new(&marker).exists() {
                 continue;
             }
-            // One grace poll so a late ledger write is not overwritten.
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let entries = ledger::load_entries();
-            if let Some(t) = todos::build(&entries).into_iter().find(|t| t.id == todo_id) {
-                if t.status == "done" {
+            // Agents may exit before their ledger append is flushed. Poll for
+            // up to 30 seconds instead of failing on the first 2-second check;
+            // this was marking successful OpenCode runs as failed.
+            for _ in 0..15 {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let entries = ledger::load_entries();
+                if let Some(t) = todos::build(&entries).into_iter().find(|t| t.id == todo_id) {
+                    if t.status == "done" {
+                        return;
+                    }
+                }
+                if consume_project_result(&todo_id, &project_path, &project_name) {
+                    let _ = app.emit("ledger-changed", ());
                     return;
                 }
             }
@@ -1088,7 +1137,15 @@ fn run_todo_inner(
     let prompt_file = scripts.join(format!("todo-{stem}.md"));
     fs::write(&prompt_file, &prompt).map_err(|e| format!("写入任务文件失败：{e}"))?;
 
-    let clipboard_text = clipboard_task_text(&todo, &project, &todo_id);
+    // GUI agents never read AGENTS.md and cannot open skill files reliably.
+    // Put the same persona, memory and skills inline in the clipboard prompt so
+    // Doubao and other desktop agents receive them with the task itself.
+    let agent_skills = chosen
+        .as_ref()
+        .map(|agent| injector::runtime_skills(&agent.id))
+        .unwrap_or_default();
+    let gui_extra = format!("{runtime_persona}{agent_skills}{task_block}{skill_block}");
+    let clipboard_text = clipboard_task_text(&todo, &project, &todo_id, &gui_extra);
 
     let Some(agent) = chosen else {
         // Nothing runnable: never jump to Explorer on its own. Mark the todo
@@ -1125,12 +1182,24 @@ fn run_todo_inner(
                 let exe_path = exe.replace("''", "'");
                 let is_shim = exe_path.to_lowercase().ends_with(".cmd")
                     || exe_path.to_lowercase().ends_with(".bat");
-                let (program, mut full_args) = if is_shim {
-                    ("cmd.exe".to_string(), vec!["/c".to_string(), exe_path.clone()])
+                let (program, full_args) = if is_shim {
+                    // cmd.exe re-parses `.cmd` shims, so a prompt containing JSON
+                    // quotes or newlines gets mangled and the agent exits with no
+                    // output. PowerShell keeps the whole prompt as one literal.
+                    (
+                        "powershell.exe".to_string(),
+                        vec![
+                            "-NoProfile".to_string(),
+                            "-ExecutionPolicy".to_string(),
+                            "Bypass".to_string(),
+                            "-Command".to_string(),
+                            powershell_command_line(&exe_path, &args, &prompt),
+                        ],
+                    )
                 } else {
-                    (exe_path.clone(), Vec::new())
+                    args.push(prompt.clone());
+                    (exe_path.clone(), args)
                 };
-                full_args.append(&mut args);
                 let mut envs = vec![
                     ("LOGTRACE_TODO_ID".to_string(), todo_id.clone()),
                     ("LOGTRACE_PROJECT".to_string(), project.name.clone()),
@@ -1234,7 +1303,15 @@ fn run_todo_inner(
 
     // GUI / IDE agent: open the project, put the task on the clipboard.
     let launcher = detection::find_launcher(&agent.id);
+    let desktop = agent.category == "desktop";
     let opened = match launcher {
+        // Desktop assistants (Doubao) take no project argument. Passing the
+        // folder made the vendor browser open a file:// listing instead of the
+        // chat window, so launch them bare.
+        Some(path) if desktop && !shell_unsafe(&path) => std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path])
+            .spawn()
+            .is_ok(),
         Some(path)
             if path.to_lowercase().ends_with(".lnk")
                 && !shell_unsafe(&project.path)
@@ -3744,4 +3821,21 @@ pub fn get_config() -> Config {
 pub fn get_guard_state(project_id: String) -> Result<GuardResult, String> {
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
     Ok(security::guard_status(&project))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shim_prompt_keeps_json_quotes_and_apostrophes() {
+        let line = powershell_command_line(
+            "C:\\Users\\HP\\AppData\\Roaming\\npm\\opencode.cmd",
+            &["run".into(), "--auto".into()],
+            "写入 {\"status\":\"done\"}，it's ok",
+        );
+        assert!(line.contains("'run' '--auto'"));
+        assert!(line.contains("{\"status\":\"done\"}"));
+        assert!(line.contains("it''s ok"));
+    }
 }
