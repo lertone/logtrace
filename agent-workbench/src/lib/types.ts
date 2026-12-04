@@ -88,6 +88,17 @@ export interface ProjectUsage {
   lastAt: string;
 }
 
+export interface ProjectTiming {
+  project: string;
+  projectId: string;
+  openTodos: number;
+  doingTodos: number;
+  doneTodos: number;
+  avgMinutes: number;
+  lastDoneAt: string;
+  lastMinutes: number;
+}
+
 export interface DiscoveredProject {
   path: string;
   name: string;
@@ -372,6 +383,7 @@ export interface Snapshot {
   config: Config;
   ledgerPath: string;
   usage: ProjectUsage[];
+  timing: ProjectTiming[];
 }
 
 export interface ScanHit {

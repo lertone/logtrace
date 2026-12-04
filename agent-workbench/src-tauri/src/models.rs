@@ -167,6 +167,20 @@ pub struct ProjectUsage {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ProjectTiming {
+    pub project: String,
+    pub project_id: String,
+    pub open_todos: usize,
+    pub doing_todos: usize,
+    pub done_todos: usize,
+    /// Average created_at -> done time for completed todos, in minutes.
+    pub avg_minutes: i64,
+    pub last_done_at: String,
+    pub last_minutes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct Stats {
     pub total_projects: usize,
     pub total_entries: usize,
@@ -627,6 +641,9 @@ pub struct Snapshot {
     /// Per-project accumulated gateway usage.
     #[serde(default)]
     pub usage: Vec<ProjectUsage>,
+    /// Per-project todo cycle time.
+    #[serde(default)]
+    pub timing: Vec<ProjectTiming>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
