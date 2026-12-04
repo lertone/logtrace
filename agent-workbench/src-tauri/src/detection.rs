@@ -951,7 +951,13 @@ pub fn find_launcher(agent_id: &str) -> Option<String> {
     index_path(&mut index);
     for cmd in def.commands {
         if let Some(path) = index.get(&cmd.to_lowercase()) {
-            return Some(path.clone());
+            // Vendor "browsers" (e.g. 豆包浏览器) register the same stem as the
+            // desktop app. Opening one with a project path just browses a
+            // file:// directory, so never treat it as the Agent launcher.
+            let lower = path.to_lowercase();
+            if !lower.contains("browser") && !path.contains("浏览器") {
+                return Some(path.clone());
+            }
         }
     }
     let apps = discover_local_apps();
@@ -982,6 +988,13 @@ pub fn find_launcher(agent_id: &str) -> Option<String> {
             return Some(exe);
         }
     }
+    shortcuts.retain(|p| {
+        let name = Path::new(p)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        !name.contains("浏览器") && !name.contains("browser")
+    });
     shortcuts.into_iter().next()
 }
 
