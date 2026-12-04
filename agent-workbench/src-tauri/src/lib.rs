@@ -17,6 +17,7 @@ mod sessions;
 mod skills;
 mod task_personas;
 mod todos;
+mod usage;
 mod watcher;
 mod workspace_watcher;
 
