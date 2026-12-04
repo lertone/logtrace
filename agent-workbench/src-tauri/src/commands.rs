@@ -98,6 +98,7 @@ fn build_snapshot() -> Result<Snapshot, String> {
     }
     todos::sync_all(&projects_list, &todos);
     let usage = crate::usage::project_summaries();
+    let timing = build_timings(&projects_list, &todos);
 
     let start = entries_visible.len().saturating_sub(800);
     let entries = entries_visible[start..].to_vec();
@@ -127,7 +128,70 @@ fn build_snapshot() -> Result<Snapshot, String> {
         config,
         ledger_path: paths::ledger_file().to_string_lossy().into_owned(),
         usage,
+        timing,
     })
+}
+
+/// Todo cycle time per project: created_at -> done. This is derivable from the
+/// ledger, so it works for every project without extra instrumentation.
+fn build_timings(
+    projects: &[Project],
+    todos: &[crate::models::TodoView],
+) -> Vec<crate::models::ProjectTiming> {
+    let mut out = Vec::new();
+    for project in projects {
+        let mut open = 0usize;
+        let mut doing = 0usize;
+        let mut done = 0usize;
+        let mut total_minutes = 0i64;
+        let mut counted = 0i64;
+        let mut last_at = String::new();
+        let mut last_minutes = 0i64;
+        for todo in todos.iter().filter(|t| t.project == project.name) {
+            match todo.status.as_str() {
+                "open" => open += 1,
+                "doing" => doing += 1,
+                "done" => done += 1,
+                _ => {}
+            }
+            if todo.status != "done" {
+                continue;
+            }
+            let (Ok(created), Ok(updated)) = (
+                chrono::DateTime::parse_from_rfc3339(&todo.created_at),
+                chrono::DateTime::parse_from_rfc3339(&todo.updated_at),
+            ) else {
+                continue;
+            };
+            let minutes = (updated - created).num_minutes().max(0);
+            total_minutes += minutes;
+            counted += 1;
+            if todo.updated_at > last_at {
+                last_at = todo.updated_at.clone();
+                last_minutes = minutes;
+            }
+        }
+        if open + doing + done == 0 {
+            continue;
+        }
+        out.push(crate::models::ProjectTiming {
+            project: project.name.clone(),
+            project_id: project.id.clone(),
+            open_todos: open,
+            doing_todos: doing,
+            done_todos: done,
+            avg_minutes: if counted > 0 { total_minutes / counted } else { 0 },
+            last_done_at: last_at,
+            last_minutes,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.doing_todos
+            .cmp(&a.doing_todos)
+            .then(b.open_todos.cmp(&a.open_todos))
+            .then(b.avg_minutes.cmp(&a.avg_minutes))
+    });
+    out
 }
 
 #[tauri::command]
@@ -1232,6 +1296,52 @@ fn run_todo_inner(
                         project_name: project.name.clone(),
                     });
                 }
+            }
+        }
+        // Unknown CLI: launch it in the PTY and auto-send a short instruction
+        // that points at the task file. This removes the manual clipboard
+        // paste step for interactive agents without non-interactive flags.
+        {
+            let _ = fs::remove_file(&marker);
+            let exe_path = exe.replace("''", "'");
+            let is_shim = exe_path.to_lowercase().ends_with(".cmd")
+                || exe_path.to_lowercase().ends_with(".bat");
+            let (program, args) = if is_shim {
+                ("cmd.exe".to_string(), vec!["/c".to_string(), exe_path.clone()])
+            } else {
+                (exe_path.clone(), Vec::new())
+            };
+            let mut envs = vec![
+                ("LOGTRACE_TODO_ID".to_string(), todo_id.clone()),
+                ("LOGTRACE_PROJECT".to_string(), project.name.clone()),
+            ];
+            if let Some((openai, anthropic)) = crate::gateway::agent_env(&project.name) {
+                envs.push(("OPENAI_BASE_URL".into(), openai.clone()));
+                envs.push(("OPENAI_API_BASE".into(), openai));
+                envs.push(("ANTHROPIC_BASE_URL".into(), anthropic));
+            }
+            if crate::pty::start(&todo_id, &program, &args, &project.path, &envs, &marker).is_ok() {
+                let id = todo_id.clone();
+                let instruction = format!(
+                    "请读取并执行任务文件：{}（按文件要求完成，并回写 todo done）",
+                    prompt_file.to_string_lossy()
+                );
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1800));
+                    let _ = crate::pty::write(&id, &instruction);
+                });
+                let _ = todos::update(&todo_id, "doing", None);
+                return Ok(RunTodoOutcome {
+                    message: format!(
+                        "已在后台 PTY 启动 {}，并自动发送任务文件路径；打开「终端」可看实时输出或停止。",
+                        agent.name
+                    ),
+                    agent: agent.name.clone(),
+                    mode: "cli",
+                    exit_marker: Some(marker.to_string_lossy().into_owned()),
+                    project_path: project.path.clone(),
+                    project_name: project.name.clone(),
+                });
             }
         }
         let exe = exe.replace('\'', "''");
@@ -3837,5 +3947,34 @@ mod tests {
         assert!(line.contains("'run' '--auto'"));
         assert!(line.contains("{\"status\":\"done\"}"));
         assert!(line.contains("it''s ok"));
+    }
+
+    #[test]
+    fn timing_averages_completed_todos() {
+        let project = Project {
+            id: "p1".into(),
+            name: "demo".into(),
+            path: "C:\\demo".into(),
+            ..Default::default()
+        };
+        let todo = |status: &str, created: &str, updated: &str| crate::models::TodoView {
+            id: created.into(),
+            project: "demo".into(),
+            status: status.into(),
+            created_at: created.into(),
+            updated_at: updated.into(),
+            ..Default::default()
+        };
+        let todos = vec![
+            todo("done", "2026-12-04T10:00:00+08:00", "2026-12-04T10:30:00+08:00"),
+            todo("done", "2026-12-04T11:00:00+08:00", "2026-12-04T12:30:00+08:00"),
+            todo("doing", "2026-12-04T09:00:00+08:00", "2026-12-04T09:00:00+08:00"),
+        ];
+        let timing = build_timings(&[project], &todos);
+        assert_eq!(timing.len(), 1);
+        assert_eq!(timing[0].avg_minutes, 60);
+        assert_eq!(timing[0].last_minutes, 90);
+        assert_eq!(timing[0].doing_todos, 1);
+        assert_eq!(timing[0].done_todos, 2);
     }
 }
