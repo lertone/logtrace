@@ -1,0 +1,186 @@
+import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type {
+  AclStatus,
+  ActionResult,
+  AgentSession,
+  AppInfo,
+  AssistantStatus,
+  AssistantChatMessage,
+  AssistantMode,
+  AssistantTask,
+  SkillView,
+  TaskPersona,
+  CleanupResult,
+  Config,
+  DetectedAgent,
+  DevCleanupResult,
+  DiscoveredProject,
+  GatewayStatus,
+  GitCommit,
+  GithubConfigView,
+  GithubRepoData,
+  GuardResult,
+  HookInstallResult,
+  InjectionRecord,
+  LedgerEntry,
+  ManagerReply,
+  PersonaFile,
+  PersonaPoolView,
+  Project,
+  PtyStatus,
+  ScanReport,
+  Snapshot,
+} from "./types";
+
+export const api = {
+  snapshot: () => invoke<Snapshot>("get_snapshot"),
+  addProject: (path: string) => invoke<Project>("add_project", { path }),
+  discoverProjects: () => invoke<DiscoveredProject[]>("discover_projects"),
+  removeContract: (projectId: string, agentId: string) =>
+    invoke<InjectionRecord>("remove_contract", { projectId, agentId }),
+  removeAllContracts: (projectId: string) =>
+    invoke<number>("remove_all_contracts", { projectId }),
+  contractTemplate: (projectName?: string) =>
+    invoke<string>("get_contract_template", { projectName }),
+  getBrief: (projectId: string) => invoke<string>("get_project_brief", { projectId }),
+  saveBrief: (projectId: string, content: string) =>
+    invoke<string>("save_project_brief", { projectId, content }),
+  appendBrief: (projectId: string, content: string) =>
+    invoke<string>("append_project_brief", { projectId, content }),
+  pushProject: (projectId: string) => invoke<ActionResult>("push_project", { projectId }),
+  setWidgetVisible: (visible: boolean) => invoke<void>("set_widget_visible", { visible }),
+  setWidgetPinned: (pinned: boolean) => invoke<void>("set_widget_pinned", { pinned }),
+  setWidgetMini: (mini: boolean) => invoke<void>("set_widget_mini", { mini }),
+  setWidgetClickThrough: (enabled: boolean) =>
+    invoke<void>("set_widget_click_through", { enabled }),
+  setWidgetExpanded: (expanded: boolean) =>
+    invoke<void>("set_widget_expanded", { expanded }),
+  showMain: () => invoke<void>("show_main"),
+  removeProject: (id: string) => invoke<void>("remove_project", { id }),
+  trashProject: (id: string, deleteFiles: boolean) =>
+    invoke<string>("trash_project", { id, deleteFiles }),
+  exportProjectConversations: (projectId: string) =>
+    invoke<string>("export_project_conversations", { projectId }),
+  injectContract: (projectId: string, agentIds: string[], force: boolean) =>
+    invoke<InjectionRecord[]>("inject_contract", { projectId, agentIds, force }),
+  appendNote: (projectId: string, kind: "todo" | "quick_note", content: string) =>
+    invoke<LedgerEntry>("append_note", { projectId, kind, content }),
+  updateTodo: (
+    id: string,
+    status: "open" | "doing" | "done" | "failed",
+    content?: string,
+  ) =>
+    invoke<void>("update_todo", { id, status, content }),
+  setProjectExecutor: (projectId: string, agentId: string | null) =>
+    invoke<void>("set_project_executor", { projectId, agentId }),
+  updateProjectLabel: (projectId: string, alias: string, note: string) =>
+    invoke<void>("update_project_label", { projectId, alias, note }),
+  deleteEntry: (entryId: string) => invoke<void>("delete_entry", { entryId }),
+  updateNote: (entryId: string, content: string) =>
+    invoke<void>("update_note", { entryId, content }),
+  deleteTodo: (id: string) => invoke<void>("delete_todo", { id }),
+  cleanupTodos: (status: "done" | "failed") =>
+    invoke<number>("cleanup_todos", { status }),
+  previewTodoAgent: (todoId: string) =>
+    invoke<string>("preview_todo_agent", { todoId }),
+  runTodo: (todoId: string, agentId?: string) =>
+    invoke<string>("run_todo", { todoId, agentId }),
+  stopTodo: (todoId: string) => invoke<string>("stop_todo", { todoId }),
+  ptyOutput: (todoId: string) => invoke<PtyStatus>("pty_output", { todoId }),
+  ptyWrite: (todoId: string, input: string) =>
+    invoke<void>("pty_write", { todoId, input }),
+  ptyStop: (todoId: string) => invoke<void>("pty_stop", { todoId }),
+  gatewayStatus: () => invoke<GatewayStatus>("gateway_status"),
+  gatewayRestart: () => invoke<GatewayStatus>("gateway_restart"),
+  assistantDispatchTodo: (todoId: string) =>
+    invoke<string>("assistant_dispatch_todo", { todoId }),
+  scanSessions: () => invoke<AgentSession[]>("scan_agent_sessions"),
+  cleanupDevArtifacts: () => invoke<DevCleanupResult>("cleanup_dev_artifacts"),
+  rescanAgents: () => invoke<DetectedAgent[]>("rescan_agents"),
+  setContainerPolicy: (projectId: string, allow: boolean) =>
+    invoke<void>("set_container_policy", { projectId, allow }),
+  uninstallGuard: (projectId: string) =>
+    invoke<GuardResult>("uninstall_guard", { projectId }),
+  aclStatus: () => invoke<AclStatus>("acl_status"),
+  hardenDataAcl: () => invoke<string>("harden_data_acl"),
+  relaxDataAcl: () => invoke<string>("relax_data_acl"),
+  assistantStatus: () => invoke<AssistantStatus>("assistant_status"),
+  assistantSetKey: (key: string | null) =>
+    invoke<AssistantStatus>("assistant_set_key", { key }),
+  assistantChat: (messages: AssistantChatMessage[]) =>
+    invoke<string>("assistant_chat", { messages }),
+  assistantManage: (messages: AssistantChatMessage[], mode: AssistantMode) =>
+    invoke<ManagerReply>("assistant_manage", { messages, mode }),
+  listAssistantTasks: () => invoke<AssistantTask[]>("list_assistant_tasks"),
+  listSkills: () => invoke<SkillView[]>("list_skills"),
+  readSkill: (id: string) => invoke<SkillView>("read_skill", { id }),
+  saveSkill: (skill: SkillView) => invoke<SkillView>("save_skill", { skill }),
+  deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),
+  assignSkillAgent: (id: string, agentId: string, attached: boolean) =>
+    invoke<SkillView>("assign_skill_agent", { id, agentId, attached }),
+  getTaskPersona: (todoId: string) =>
+    invoke<TaskPersona>("get_task_persona", { todoId }),
+  saveTaskPersona: (todoId: string, persona: TaskPersona) =>
+    invoke<TaskPersona>("save_task_persona", { todoId, persona }),
+  suggestCommitMessage: (projectId: string) =>
+    invoke<string>("suggest_commit_message", { projectId }),
+  importGitHistory: (projectId: string, limit = 100) =>
+    invoke<number>("import_git_history", { projectId, limit }),
+  cleanupBackups: (keep: number) => invoke<CleanupResult>("cleanup_backups", { keep }),
+  updateConfig: (config: Config) => invoke<Config>("update_config", { config }),
+  appInfo: () => invoke<AppInfo>("get_app_info"),
+  listPersonas: () => invoke<PersonaFile[]>("list_personas"),
+  readPersona: (name: string) => invoke<string>("read_persona", { name }),
+  savePersona: (name: string, content: string) =>
+    invoke<PersonaFile>("save_persona", { name, content }),
+  deletePersona: (name: string) => invoke<void>("delete_persona", { name }),
+  attachPersona: (source: string) => invoke<PersonaFile>("attach_persona", { source }),
+  listPersonaPools: () => invoke<PersonaPoolView[]>("list_persona_pools"),
+  createPersonaPool: (name: string) => invoke<PersonaPoolView>("create_persona_pool", { name }),
+  renamePersonaPool: (poolId: string, name: string) =>
+    invoke<PersonaPoolView>("rename_persona_pool", { poolId, name }),
+  deletePersonaPool: (poolId: string) => invoke<void>("delete_persona_pool", { poolId }),
+  assignPersonaPool: (agentId: string, poolId: string | null) =>
+    invoke<PersonaPoolView[]>("assign_persona_pool", { agentId, poolId }),
+  syncPersonaProjects: () => invoke<number>("sync_persona_projects"),
+  readPoolPersona: (poolId: string, name: string) =>
+    invoke<string>("read_pool_persona", { poolId, name }),
+  savePoolPersona: (poolId: string, name: string, content: string, base?: string) =>
+    invoke<PersonaFile>("save_pool_persona", { poolId, name, content, base }),
+  deletePoolPersona: (poolId: string, name: string) =>
+    invoke<void>("delete_pool_persona", { poolId, name }),
+  attachPoolPersona: (poolId: string, source: string) =>
+    invoke<PersonaFile>("attach_pool_persona", { poolId, source }),
+  githubConfig: () => invoke<GithubConfigView>("github_config"),
+  githubSave: (token?: string, syncRepo?: string) =>
+    invoke<GithubConfigView>("github_save", { token, syncRepo }),
+  githubUseGh: () => invoke<GithubConfigView>("github_use_gh"),
+  githubTest: () => invoke<string>("github_test"),
+  githubRepo: (projectId: string) => invoke<GithubRepoData>("github_repo", { projectId }),
+  githubSync: () => invoke<string>("github_sync"),
+  githubPull: () => invoke<number>("github_pull"),
+  githubCheckUpdate: () => invoke<string>("github_check_update"),
+  decideProposal: (proposalId: string, action: "approve" | "reject" | "split", message?: string) =>
+    invoke<ActionResult>("decide_proposal", { proposalId, action, message }),
+  rejectSupersededProposals: () => invoke<number>("reject_superseded_proposals"),
+  sendProposalToAgent: (proposalId: string, requirement?: string) =>
+    invoke<ActionResult>("send_proposal_to_agent", { proposalId, requirement }),
+  scan: (projectId: string) => invoke<ScanReport>("run_secret_scan", { projectId }),
+  installGuard: (projectId: string) => invoke<GuardResult>("install_guard", { projectId }),
+  installClaudeGuard: () => invoke<HookInstallResult>("install_claude_guard"),
+  commits: (projectId: string, limit = 20) =>
+    invoke<GitCommit[]>("get_commits", { projectId, limit }),
+  openPath: (path: string) => invoke<void>("open_path", { path }),
+  openUrl: (url: string) => openUrl(url),
+};
+
+export function errText(e: unknown): string {
+  if (typeof e === "string") return e;
+  if (e instanceof Error) return e.message;
+  try {
+    return JSON.stringify(e);
+  } catch {
+    return "未知错误";
+  }
+}

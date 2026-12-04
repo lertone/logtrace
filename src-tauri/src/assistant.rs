@@ -1,0 +1,301 @@
+use crate::models::{AssistantMessage, AssistantStatus, Config};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+const KEY_ENV: &str = "LOGTRACE_API_KEY";
+
+/// The key is intentionally kept in memory only. It never touches disk,
+/// project files or the ledger, and disappears when the app exits.
+fn memory_key() -> &'static Mutex<Option<String>> {
+    static KEY: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    KEY.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_key(key: Option<String>) {
+    let cleaned = key
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    if let Ok(mut slot) = memory_key().lock() {
+        *slot = cleaned;
+    }
+}
+
+fn resolve_key() -> Option<String> {
+    if let Ok(slot) = memory_key().lock() {
+        if let Some(key) = slot.as_ref() {
+            return Some(key.clone());
+        }
+    }
+    std::env::var(KEY_ENV)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn key_source(config: &Config) -> &'static str {
+    if resolve_key().is_some() {
+        if let Ok(slot) = memory_key().lock() {
+            if slot.is_some() {
+                return "memory";
+            }
+        }
+        return "env";
+    }
+    if is_local_endpoint(&config.assistant_base_url) {
+        return "local";
+    }
+    "none"
+}
+
+fn is_local_endpoint(base_url: &str) -> bool {
+    let lower = base_url.to_lowercase();
+    lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("[::1]")
+}
+
+pub fn status(config: &Config) -> AssistantStatus {
+    let source = key_source(config);
+    let key_present = source != "none";
+    let detail = if !config.assistant_enabled {
+        "未启用：在设置中打开 API 助理后可用".to_string()
+    } else if source == "local" {
+        "本地模型端点，无需密钥".to_string()
+    } else if source == "memory" {
+        "密钥已保存在本次运行的内存中（重启后需重新输入）".to_string()
+    } else if source == "env" {
+        format!("使用环境变量 {KEY_ENV}")
+    } else {
+        "已启用，但还没有 API Key；在下方填入即可，只保存在内存".to_string()
+    };
+    AssistantStatus {
+        enabled: config.assistant_enabled,
+        key_present,
+        base_url: config.assistant_base_url.clone(),
+        model: config.assistant_model.clone(),
+        detail,
+        key_source: source.to_string(),
+    }
+}
+
+fn diff_of(project_path: &str) -> String {
+    let staged = crate::git_guard::staged_diff(project_path);
+    if !staged.trim().is_empty() {
+        return staged;
+    }
+    let unstaged = crate::git_guard::unstaged_diff(project_path);
+    if !unstaged.trim().is_empty() {
+        return unstaged;
+    }
+    let files = crate::git_guard::untracked_files(project_path);
+    files
+        .iter()
+        .take(30)
+        .map(|f| format!("新增文件：{f}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub async fn suggest_commit_message(
+    project_path: &str,
+    config: &Config,
+) -> Result<String, String> {
+    if !config.assistant_enabled {
+        return Err("请先在设置中启用 API 助理".into());
+    }
+    let model = config.assistant_model.trim();
+    if model.is_empty() {
+        return Err("请先在设置中填写 API 助理模型名".into());
+    }
+    let key = resolve_key();
+    if key.is_none() && !is_local_endpoint(&config.assistant_base_url) {
+        return Err("还没有配置 API Key：请在 设置 → API 助理模型 中填入（只保存在内存），或设置环境变量 LOGTRACE_API_KEY".into());
+    }
+    let key = key.unwrap_or_default();
+    let diff = diff_of(project_path);
+    if diff.trim().is_empty() {
+        return Err("当前没有可总结的改动".into());
+    }
+    let snippet: String = diff.chars().take(12000).collect();
+    let url = format!(
+        "{}/chat/completions",
+        config.assistant_base_url.trim_end_matches('/')
+    );
+    let body = serde_json::json!({
+        "model": model,
+        "temperature": 0.2,
+        "max_tokens": 120,
+        "messages": [
+            {
+                "role": "system",
+                "content": "你是 Git 提交信息助手。只输出一行 conventional commit 信息（如 feat: ... / fix: ...），中文或英文均可，不要解释，不要引号，不超过 72 字。"
+            },
+            {
+                "role": "user",
+                "content": format!("请为以下 diff 生成提交信息：\n\n{snippet}")
+            }
+        ]
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let mut request = client.post(&url).json(&body);
+    if !key.is_empty() {
+        request = request.bearer_auth(key);
+    }
+    let res = request
+        .send()
+        .await
+        .map_err(|e| format!("请求 API 助理失败：{e}"))?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "API 助理返回 {}：{}",
+            status.as_u16(),
+            text.chars().take(240).collect::<String>()
+        ));
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("解析 API 响应失败：{e}"))?;
+    let content = value
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or("API 助理没有返回内容")?;
+    let line = content
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    Ok(line.chars().take(100).collect())
+}
+
+pub async fn chat(
+    messages: &[AssistantMessage],
+    config: &Config,
+    context: &str,
+) -> Result<String, String> {
+    let system = format!(
+        "你是 Log Trace 工作台内的本地 AI 助理。你了解用户本地的项目、账本、待办与 Agent 会话摘要。回答要简洁、具体、可执行，不要编造账本里没有的事实。\n\n本地上下文：\n{context}"
+    );
+    chat_with_system(messages, config, &system).await
+}
+
+/// Same HTTP path as `chat`, but with a caller-provided system prompt. Used by
+/// the high-privilege Agent manager loop.
+pub async fn chat_with_system(
+    messages: &[AssistantMessage],
+    config: &Config,
+    system: &str,
+) -> Result<String, String> {
+    if !config.assistant_enabled {
+        return Err("请先在设置中启用 API 助理".into());
+    }
+    let model = config.assistant_model.trim();
+    if model.is_empty() {
+        return Err("请先在设置中填写 API 助理模型名".into());
+    }
+    let key = resolve_key();
+    if key.is_none() && !is_local_endpoint(&config.assistant_base_url) {
+        return Err("还没有配置 API Key：请在 设置 → API 助理模型 中填入（只保存在内存），或设置环境变量 LOGTRACE_API_KEY".into());
+    }
+    let key = key.unwrap_or_default();
+    let url = format!(
+        "{}/chat/completions",
+        config.assistant_base_url.trim_end_matches('/')
+    );
+    let mut payload_messages = vec![serde_json::json!({
+        "role": "system",
+        "content": system
+    })];
+    for message in messages.iter().rev().take(20).rev() {
+        if message.content.trim().is_empty() {
+            continue;
+        }
+        payload_messages.push(serde_json::json!({
+            "role": if message.role == "assistant" { "assistant" } else { "user" },
+            "content": message.content
+        }));
+    }
+    let body = serde_json::json!({
+        "model": model,
+        "temperature": 0.3,
+        "max_tokens": 900,
+        "messages": payload_messages
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let mut request = client.post(&url).json(&body);
+    if !key.is_empty() {
+        request = request.bearer_auth(key);
+    }
+    let res = request
+        .send()
+        .await
+        .map_err(|e| format!("请求 API 助理失败：{e}"))?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "API 助理返回 {}：{}",
+            status.as_u16(),
+            text.chars().take(300).collect::<String>()
+        ));
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("解析 API 响应失败：{e}"))?;
+    value
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "API 助理没有返回内容".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn chat_roundtrip_against_local_mock() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"choices":[{"message":{"content":"pong"}}]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        let config = crate::models::Config {
+            assistant_enabled: true,
+            assistant_base_url: format!("http://127.0.0.1:{port}/v1"),
+            assistant_model: "mock".into(),
+            ..Default::default()
+        };
+        let messages = vec![crate::models::AssistantMessage {
+            role: "user".into(),
+            content: "ping".into(),
+        }];
+        let reply = tauri::async_runtime::block_on(super::chat(&messages, &config, "test"))
+            .expect("assistant reply");
+        assert_eq!(reply, "pong");
+    }
+}

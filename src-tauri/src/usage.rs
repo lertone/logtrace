@@ -1,0 +1,258 @@
+//! Per-call token usage store.
+//!
+//! Every request that passes the local gateway becomes one line in
+//! `~/.agent-ledger/llm-calls.jsonl`. Attribution is keyed by project, so a
+//! handover between agents never breaks the running total; `agent` is only a
+//! dimension used for breakdowns. Calls whose provider response carried no
+//! usage are kept with `observed = false` instead of being dropped, so reports
+//! can surface "unmetered" instead of silently under-reporting.
+
+use crate::models::{AgentUsage, ProjectUsage};
+use crate::paths;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Keep snapshot reads bounded even if the file grows for years.
+const TAIL_LIMIT: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmCall {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub call_id: String,
+    #[serde(default)]
+    pub timestamp: String,
+    /// Canonical project name (folder name), the attribution key.
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub run_id: String,
+    /// Agent dimension, inferred from user-agent or an explicit header.
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub stream: bool,
+    #[serde(default)]
+    pub input_tokens: i64,
+    #[serde(default)]
+    pub output_tokens: i64,
+    #[serde(default)]
+    pub total_tokens: i64,
+    /// Provider returned a usage object.
+    #[serde(default)]
+    pub observed: bool,
+    /// Recorded without provider usage; kept out of authoritative totals.
+    #[serde(default)]
+    pub estimated: bool,
+    #[serde(default)]
+    pub provider_request_id: String,
+    #[serde(default)]
+    pub status: u16,
+    #[serde(default)]
+    pub latency_ms: u64,
+    #[serde(default)]
+    pub todo_id: String,
+}
+
+pub fn calls_file() -> PathBuf {
+    paths::ledger_home().join("llm-calls.jsonl")
+}
+
+fn next_call_id() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!(
+        "{}-{:06}",
+        chrono::Local::now().format("%Y%m%d%H%M%S%3f"),
+        seq
+    )
+}
+
+pub fn new_call() -> LlmCall {
+    LlmCall {
+        schema_version: SCHEMA_VERSION,
+        call_id: next_call_id(),
+        timestamp: paths::now_iso(),
+        ..Default::default()
+    }
+}
+
+pub fn append(call: &LlmCall) {
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(calls_file())
+    else {
+        return;
+    };
+    if let Ok(line) = serde_json::to_string(call) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// Read the tail of the store. A partially cut first line fails to parse and
+/// is skipped by `load_calls`, which is acceptable for an append-only log.
+fn read_tail() -> String {
+    let Ok(mut file) = File::open(calls_file()) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len > TAIL_LIMIT {
+        let _ = file.seek(SeekFrom::Start(len - TAIL_LIMIT));
+    }
+    let mut text = String::new();
+    let _ = file.read_to_string(&mut text);
+    text
+}
+
+pub fn load_calls() -> Vec<LlmCall> {
+    read_tail()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<LlmCall>(line).ok())
+        .collect()
+}
+
+pub fn today() -> (usize, i64, usize) {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut requests = 0usize;
+    let mut tokens = 0i64;
+    let mut estimated = 0usize;
+    for call in load_calls() {
+        if !call.timestamp.starts_with(&today) {
+            continue;
+        }
+        requests += 1;
+        tokens += call.total_tokens.max(call.input_tokens + call.output_tokens);
+        if call.estimated {
+            estimated += 1;
+        }
+    }
+    (requests, tokens, estimated)
+}
+
+fn project_id_of(name: &str, known: &[(String, String)]) -> String {
+    known
+        .iter()
+        .find(|(project_name, _)| project_name == name)
+        .map(|(_, id)| id.clone())
+        .unwrap_or_default()
+}
+
+pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
+    let known: Vec<(String, String)> = crate::projects::load_projects()
+        .into_iter()
+        .map(|p| (p.name, p.id))
+        .collect();
+    let mut map: HashMap<String, ProjectUsage> = HashMap::new();
+    for call in calls {
+        let project = if call.project.trim().is_empty() {
+            "未归属".to_string()
+        } else {
+            call.project.clone()
+        };
+        let entry = map.entry(project.clone()).or_insert_with(|| ProjectUsage {
+            project_id: if call.project_id.is_empty() {
+                project_id_of(&project, &known)
+            } else {
+                call.project_id.clone()
+            },
+            project,
+            ..Default::default()
+        });
+        let total = call.total_tokens.max(call.input_tokens + call.output_tokens);
+        entry.total_tokens += total;
+        entry.input_tokens += call.input_tokens;
+        entry.output_tokens += call.output_tokens;
+        entry.calls += 1;
+        if call.estimated {
+            entry.estimated_calls += 1;
+        }
+        if !call.observed && call.status < 400 {
+            entry.unobserved_calls += 1;
+        }
+        if call.timestamp > entry.last_at {
+            entry.last_at = call.timestamp.clone();
+        }
+        let agent = if call.agent.trim().is_empty() {
+            "未知".to_string()
+        } else {
+            call.agent.clone()
+        };
+        if let Some(existing) = entry.agents.iter_mut().find(|a| a.agent == agent) {
+            existing.tokens += total;
+            existing.calls += 1;
+        } else {
+            entry.agents.push(AgentUsage {
+                agent,
+                tokens: total,
+                calls: 1,
+            });
+        }
+    }
+    let mut out: Vec<ProjectUsage> = map.into_values().collect();
+    for usage in &mut out {
+        usage.agents.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    }
+    out.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+    out
+}
+
+pub fn project_summaries() -> Vec<ProjectUsage> {
+    summarize(&load_calls())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(project: &str, agent: &str, input: i64, output: i64, observed: bool) -> LlmCall {
+        LlmCall {
+            project: project.into(),
+            agent: agent.into(),
+            input_tokens: input,
+            output_tokens: output,
+            total_tokens: input + output,
+            observed,
+            status: 200,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn summary_keeps_project_totals_across_agent_handover() {
+        let calls = vec![
+            call("demo", "Claude Code", 100, 50, true),
+            call("demo", "Codex", 200, 80, true),
+            LlmCall {
+                project: "demo".into(),
+                agent: "Copilot".into(),
+                estimated: true,
+                status: 200,
+                ..Default::default()
+            },
+        ];
+        let summary = summarize(&calls);
+        assert_eq!(summary.len(), 1);
+        let demo = &summary[0];
+        assert_eq!(demo.total_tokens, 430);
+        assert_eq!(demo.calls, 3);
+        assert_eq!(demo.estimated_calls, 1);
+        assert_eq!(demo.unobserved_calls, 1);
+        assert_eq!(demo.agents.len(), 3);
+        assert_eq!(demo.agents[0].agent, "Codex");
+    }
+}

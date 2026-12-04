@@ -1,0 +1,208 @@
+mod assistant;
+mod commands;
+mod detection;
+mod discovery;
+mod gateway;
+mod git_guard;
+mod github;
+mod injector;
+mod ledger;
+mod models;
+mod paths;
+mod personas;
+mod projects;
+mod pty;
+mod security;
+mod sessions;
+mod skills;
+mod task_personas;
+mod todos;
+mod usage;
+mod watcher;
+mod workspace_watcher;
+
+use tauri::{Emitter, Manager};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+pub use commands::push_project_cli;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            paths::ensure_dirs()?;
+            pty::set_app(app.handle().clone());
+            // Ctrl+Alt+L releases the widget from click-through mode.
+            let pin_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL);
+            let handle = app.handle().clone();
+            app.handle().plugin(
+                tauri_plugin_global_shortcut::Builder::new()
+                    .with_handler(move |_app, shortcut, event| {
+                        if shortcut == &pin_shortcut
+                            && event.state() == ShortcutState::Pressed
+                        {
+                            commands::toggle_widget_pin(&handle);
+                        }
+                    })
+                    .build(),
+            )?;
+            let _ = app.global_shortcut().register(pin_shortcut);
+            let watch = watcher::start(app.handle().clone()).map_err(std::io::Error::other)?;
+            app.manage(watch);
+            if ledger::load_config().watch_workspace {
+                workspace_watcher::start();
+            }
+            let config = ledger::load_config();
+            if config.gateway_enabled {
+                let _ = gateway::start(config.gateway_port);
+            }
+            // Some Windows setups report a larger logical monitor than the
+            // physical work area (150% scaling), which pushes the bottom of
+            // the sidebar off-screen. Fit the main window to 90% of the work
+            // area on startup instead of trusting the config size blindly.
+            if let Some(main) = app.get_webview_window("main") {
+                if let Ok(Some(monitor)) = main.current_monitor() {
+                    let area = monitor.work_area();
+                    let scale = monitor.scale_factor().max(1.0);
+                    let avail_w = area.size.width as f64 / scale;
+                    let avail_h = area.size.height as f64 / scale;
+                    let width = (avail_w * 0.92).clamp(980.0, 1500.0);
+                    // Leave ~18% of the work area free so the fixed sidebar
+                    // dock never lands under the taskbar.
+                    let height = (avail_h * 0.82).clamp(520.0, 920.0);
+                    let _ = main.set_size(tauri::LogicalSize::new(width, height));
+                    let _ = main.set_position(tauri::LogicalPosition::new(0.0, 0.0));
+                }
+            }
+            if let Some(widget) = app.get_webview_window("widget") {
+                commands::place_widget_top_right(&widget);
+                let _ = widget.set_always_on_top(true);
+                let _ = widget.show();
+            }
+            let startup_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                // Existing Git projects: make sure the two deterministic checks
+                // are installed before any Agent commits. Hooks back up and
+                // chain existing hooks, so this is non-destructive.
+                for project in projects::load_projects() {
+                    if git_guard::is_git(&project.path) && !projects::is_container_blocked(&project) {
+                        let _ = security::install_precommit_hook(&project);
+                    }
+                    if !projects::is_container_blocked(&project) {
+                        injector::refresh_existing(&project);
+                    }
+                }
+                // Persona-assigned Agents may work in projects the user hasn't
+                // registered yet (Qoder/OpenCode create new folders often).
+                // Sync recent session cwds so the persona contract really exists.
+                commands::sync_persona_projects();
+                let _ = startup_handle.emit("ledger-changed", ());
+            });
+            std::thread::spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                commands::auto_commit_tick();
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_snapshot,
+            commands::add_project,
+            commands::remove_project,
+            commands::trash_project,
+            commands::export_project_conversations,
+            commands::set_container_policy,
+            commands::rescan_agents,
+            commands::discover_projects,
+            commands::remove_contract,
+            commands::remove_all_contracts,
+            commands::get_contract_template,
+            commands::get_project_brief,
+            commands::save_project_brief,
+            commands::append_project_brief,
+            commands::inject_contract,
+            commands::append_note,
+            commands::update_todo,
+            commands::set_project_executor,
+            commands::update_project_label,
+            commands::delete_entry,
+            commands::update_note,
+            commands::delete_todo,
+            commands::cleanup_todos,
+            commands::scan_agent_sessions,
+            commands::preview_todo_agent,
+            commands::run_todo,
+            commands::stop_todo,
+            commands::pty_output,
+            commands::pty_write,
+            commands::pty_stop,
+            commands::gateway_status,
+            commands::gateway_restart,
+            commands::assistant_dispatch_todo,
+            commands::cleanup_dev_artifacts,
+            commands::decide_proposal,
+            commands::send_proposal_to_agent,
+            commands::reject_superseded_proposals,
+            commands::run_secret_scan,
+            commands::install_guard,
+            commands::uninstall_guard,
+            commands::acl_status,
+            commands::harden_data_acl,
+            commands::relax_data_acl,
+            commands::assistant_status,
+            commands::assistant_set_key,
+            commands::assistant_chat,
+            commands::assistant_manage,
+            commands::list_assistant_tasks,
+            commands::suggest_commit_message,
+            commands::import_git_history,
+            commands::cleanup_backups,
+            commands::update_config,
+            commands::get_app_info,
+            commands::list_personas,
+            commands::read_persona,
+            commands::save_persona,
+            commands::delete_persona,
+            commands::attach_persona,
+            commands::list_persona_pools,
+            commands::create_persona_pool,
+            commands::rename_persona_pool,
+            commands::delete_persona_pool,
+            commands::assign_persona_pool,
+            commands::sync_persona_projects,
+            commands::list_skills,
+            commands::read_skill,
+            commands::save_skill,
+            commands::delete_skill,
+            commands::assign_skill_agent,
+            commands::get_task_persona,
+            commands::save_task_persona,
+            commands::read_pool_persona,
+            commands::save_pool_persona,
+            commands::delete_pool_persona,
+            commands::attach_pool_persona,
+            commands::github_config,
+            commands::github_save,
+            commands::github_use_gh,
+            commands::github_test,
+            commands::github_repo,
+            commands::github_sync,
+            commands::github_pull,
+            commands::github_check_update,
+            commands::push_project,
+            commands::set_widget_visible,
+            commands::set_widget_pinned,
+            commands::set_widget_mini,
+            commands::set_widget_click_through,
+            commands::set_widget_expanded,
+            commands::show_main,
+            commands::install_claude_guard,
+            commands::get_commits,
+            commands::open_path,
+            commands::get_config,
+            commands::get_guard_state,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
