@@ -437,6 +437,16 @@ fn handle(mut request: tiny_http::Request) {
         }
     }
     let status = response.status().as_u16();
+    let provider_request_id = [
+        "x-request-id",
+        "request-id",
+        "anthropic-request-id",
+        "x-goog-request-id",
+    ]
+    .iter()
+    .map(|name| header_of(&response, name))
+    .find(|value| !value.is_empty())
+    .unwrap_or_default();
     let content_type = response
         .headers()
         .get("content-type")
@@ -452,38 +462,58 @@ fn handle(mut request: tiny_http::Request) {
         ));
         return;
     }
+    let latency_ms = started.elapsed().as_millis() as u64;
 
-    let mut model = "unknown".to_string();
+    let mut model = String::new();
     let mut input = 0i64;
     let mut output = 0i64;
-    if !is_stream {
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-            model = v
-                .get("model")
-                .and_then(|x| x.as_str())
-                .unwrap_or("unknown")
-                .to_string();
-            if let Some(usage) = v.get("usage") {
-                input = usage
-                    .get("prompt_tokens")
-                    .or_else(|| usage.get("input_tokens"))
-                    .and_then(|x| x.as_i64())
-                    .unwrap_or(0);
-                output = usage
-                    .get("completion_tokens")
-                    .or_else(|| usage.get("output_tokens"))
-                    .and_then(|x| x.as_i64())
-                    .unwrap_or(0);
-            }
-        }
+    let mut observed = false;
+    if is_stream {
+        let (i, o, m, found) = parse_sse_usage(&bytes);
+        input = i;
+        output = o;
+        model = m;
+        observed = found;
+    } else if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        model = value
+            .get("model")
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let (i, o, found) = usage_from_value(&value);
+        input = i;
+        output = o;
+        observed = found;
     }
-    record(
-        if project.is_empty() { "未归属" } else { &project },
-        &model,
-        input,
-        output,
-        "Gateway",
-    );
+
+    let user_agent = header(&request, "user-agent").unwrap_or_default();
+    let mut call = usage::new_call();
+    call.project = if project.is_empty() {
+        "未归属".to_string()
+    } else {
+        project
+    };
+    call.run_id = header(&request, "x-logtrace-run").unwrap_or_default();
+    call.todo_id = header(&request, "x-logtrace-todo").unwrap_or_default();
+    call.agent = header(&request, "x-logtrace-agent")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| infer_agent(&user_agent));
+    call.provider = provider_of(&upstream);
+    call.model = if model.is_empty() {
+        "unknown".to_string()
+    } else {
+        model
+    };
+    call.stream = is_stream;
+    call.input_tokens = input;
+    call.output_tokens = output;
+    call.total_tokens = input + output;
+    call.observed = observed && (200..300).contains(&status);
+    call.estimated = !call.observed && (200..300).contains(&status);
+    call.provider_request_id = provider_request_id;
+    call.status = status;
+    call.latency_ms = latency_ms;
+    usage::append(&call);
 
     let mut response = tiny_http::Response::from_data(bytes);
     response = response.with_status_code(tiny_http::StatusCode(status));
@@ -508,5 +538,42 @@ mod tests {
             .text()
             .expect("health text");
         assert!(text.contains("logtrace-gateway"), "{text}");
+    }
+
+    #[test]
+    fn openai_stream_usage_is_read_from_final_chunk() {
+        let body = br#"data: {"model":"gpt-4o","choices":[{"delta":{"content":"hi"}}]}
+data: {"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":120,"completion_tokens":34}}
+
+data: [DONE]
+"#;
+        let (input, output, model, found) = parse_sse_usage(body);
+        assert!(found);
+        assert_eq!(input, 120);
+        assert_eq!(output, 34);
+        assert_eq!(model, "gpt-4o");
+    }
+
+    #[test]
+    fn anthropic_stream_usage_is_merged_across_events() {
+        let body = br#"event: message_start
+data: {"type":"message_start","message":{"model":"claude-sonnet-4","usage":{"input_tokens":900,"output_tokens":1}}}
+
+event: message_delta
+data: {"type":"message_delta","usage":{"output_tokens":210}}
+
+"#;
+        let (input, output, model, found) = parse_sse_usage(body);
+        assert!(found);
+        assert_eq!(input, 900);
+        assert_eq!(output, 210);
+        assert_eq!(model, "claude-sonnet-4");
+    }
+
+    #[test]
+    fn agent_is_inferred_from_user_agent() {
+        assert_eq!(infer_agent("claude-cli/1.0.0"), "Claude Code");
+        assert_eq!(infer_agent("codex_cli_rs/0.9"), "Codex");
+        assert_eq!(infer_agent("curl/8.4"), "Gateway");
     }
 }
