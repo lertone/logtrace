@@ -201,35 +201,40 @@ fn parse_sse_usage(bytes: &[u8]) -> (i64, i64, String, bool) {
     (input, output, model, found)
 }
 
-fn record(project: &str, model: &str, input: i64, output: i64, agent: &str) {
-    let entry = serde_json::json!({
-        "timestamp": paths::now_iso(),
-        "project": project,
-        "agent": agent,
-        "model": model,
-        "input_tokens": input,
-        "output_tokens": output,
-    });
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(usage_file())
-    {
-        use std::io::Write;
-        let _ = writeln!(file, "{entry}");
-    }
-    // One compact ledger line keeps the usage visible in the workbench without
-    // flooding the main entry list.
-    let summary = format!("网关 {model} · {input}+{output} tok");
-    let _ = crate::ledger::append_entry(&LedgerEntry {
-        kind: "usage_event".into(),
-        timestamp: paths::now_iso(),
-        project: project.to_string(),
-        agent: agent.to_string(),
-        summary: summary.chars().take(80).collect(),
-        source: "gateway".into(),
-        ..Default::default()
-    });
+fn header_of(response: &reqwest::blocking::Response, name: &str) -> String {
+    response
+        .headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn record_report(value: &serde_json::Value) {
+    let project = value
+        .get("project")
+        .and_then(|x| x.as_str())
+        .unwrap_or("未归属");
+    let agent = value.get("agent").and_then(|x| x.as_str()).unwrap_or("Agent");
+    let model = value.get("model").and_then(|x| x.as_str()).unwrap_or("unknown");
+    let input = value.get("input_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+    let output = value.get("output_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+    let mut call = usage::new_call();
+    call.project = project.to_string();
+    call.agent = agent.to_string();
+    call.model = model.to_string();
+    call.provider = value
+        .get("provider")
+        .and_then(|x| x.as_str())
+        .unwrap_or("report")
+        .to_string();
+    call.stream = value.get("stream").and_then(|x| x.as_bool()).unwrap_or(false);
+    call.input_tokens = input;
+    call.output_tokens = output;
+    call.total_tokens = input + output;
+    call.observed = true;
+    call.status = 200;
+    usage::append(&call);
 }
 
 pub fn start(preferred: u16) -> Result<u16, String> {
@@ -305,16 +310,7 @@ fn handle(mut request: tiny_http::Request) {
 
     if path == "/logtrace/report" {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
-            let project = v.get("project").and_then(|x| x.as_str()).unwrap_or("未归属");
-            let agent = v.get("agent").and_then(|x| x.as_str()).unwrap_or("Agent");
-            let model = v.get("model").and_then(|x| x.as_str()).unwrap_or("unknown");
-            record(
-                project,
-                model,
-                v.get("input_tokens").and_then(|x| x.as_i64()).unwrap_or(0),
-                v.get("output_tokens").and_then(|x| x.as_i64()).unwrap_or(0),
-                agent,
-            );
+            record_report(&v);
         }
         let _ = request.respond(json_response(200, serde_json::json!({ "ok": true })));
         return;
@@ -367,8 +363,7 @@ fn handle(mut request: tiny_http::Request) {
         "DELETE" => reqwest::Method::DELETE,
         _ => reqwest::Method::POST,
     };
-    let mut builder = client.request(method, &target);
-    for (name, value) in [
+    let forwarded_headers: Vec<(String, String)> = [
         ("authorization", header(&request, "authorization")),
         ("x-api-key", header(&request, "x-api-key")),
         ("anthropic-version", header(&request, "anthropic-version")),
@@ -377,15 +372,56 @@ fn handle(mut request: tiny_http::Request) {
         ("user-agent", header(&request, "user-agent")),
         ("openai-organization", header(&request, "openai-organization")),
         ("openai-beta", header(&request, "openai-beta")),
-    ] {
-        if let Some(value) = value {
-            builder = builder.header(name, value);
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| value.map(|v| (name.to_string(), v)))
+    .collect();
+    let send = |payload: &[u8]| -> reqwest::Result<reqwest::blocking::Response> {
+        let mut builder = client.request(method.clone(), &target);
+        for (name, value) in &forwarded_headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        if !payload.is_empty() {
+            builder = builder.body(payload.to_vec());
+        }
+        builder.send()
+    };
+
+    // OpenAI-compatible streams omit usage unless asked. Inject the flag when
+    // the client did not set it; if the provider rejects the field (400), retry
+    // once with the original body so the request never breaks.
+    let mut payload = body.clone();
+    let mut injected_usage_flag = false;
+    if !is_anthropic && !body.is_empty() {
+        if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&body) {
+            let streams = value
+                .get("stream")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            let already = value
+                .get("stream_options")
+                .and_then(|o| o.get("include_usage"))
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            if streams && !already {
+                if let Some(object) = value.as_object_mut() {
+                    let options = object
+                        .entry("stream_options")
+                        .or_insert_with(|| serde_json::json!({}));
+                    if let Some(options) = options.as_object_mut() {
+                        options.insert("include_usage".into(), serde_json::json!(true));
+                        if let Ok(bytes) = serde_json::to_vec(&value) {
+                            payload = bytes;
+                            injected_usage_flag = true;
+                        }
+                    }
+                }
+            }
         }
     }
-    if !body.is_empty() {
-        builder = builder.body(body.clone());
-    }
-    let response = match builder.send() {
+
+    let started = Instant::now();
+    let mut response = match send(&payload) {
         Ok(response) => response,
         Err(e) => {
             let _ = request.respond(json_response(
@@ -395,6 +431,11 @@ fn handle(mut request: tiny_http::Request) {
             return;
         }
     };
+    if injected_usage_flag && response.status().as_u16() == 400 {
+        if let Ok(retry) = send(&body) {
+            response = retry;
+        }
+    }
     let status = response.status().as_u16();
     let content_type = response
         .headers()
