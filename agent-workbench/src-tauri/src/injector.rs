@@ -586,6 +586,7 @@ pub fn inject(
         return Err(format!("项目目录不存在：{}", project.path));
     }
     let mut out = Vec::new();
+    refresh_agent_contexts(agent_ids);
     for id in agent_ids {
         let list = targets(id);
         if list.is_empty() {
@@ -610,12 +611,20 @@ pub fn inject(
 /// such as the inbox file-name fix). Only the marker section is replaced; any
 /// user content above it is preserved. Files without a marker are untouched.
 pub fn refresh_existing(project: &Project) -> usize {
-    let mut updated = 0;
-    let mut list: Vec<Target> = project
-        .agents
-        .iter()
-        .flat_map(|id| targets(id))
-        .collect();
+    // Refresh every Agent that was ever injected into this project, not only
+    // the ones currently listed on the project. Manual injections otherwise
+    // kept an old contract version forever.
+    let mut agent_ids = project.agents.clone();
+    let prefix = project.path.replace('/', "\\").to_lowercase();
+    for record in load_records() {
+        let file = record.file.replace('/', "\\").to_lowercase();
+        if file.starts_with(&prefix) && !agent_ids.contains(&record.agent_id) {
+            agent_ids.push(record.agent_id);
+        }
+    }
+    agent_ids.push("__universal__".to_string());
+    refresh_agent_contexts(&agent_ids);
+    let mut list: Vec<Target> = agent_ids.iter().flat_map(|id| targets(id)).collect();
     // A project may have injected the universal AGENTS.md without listing
     // "__universal__" in agents; if the block is ours, keep it up to date too.
     list.push(Target {
@@ -625,6 +634,7 @@ pub fn refresh_existing(project: &Project) -> usize {
         mdc: false,
     });
     let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut updated = 0;
     for t in &list {
         // Specific agents win over the universal fallback when they share the
         // same file (e.g. Codex and Doubao both read AGENTS.md).
@@ -769,4 +779,28 @@ pub fn backup_stats() -> (usize, u64) {
         }
     }
     (count, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_never_reach_generated_context() {
+        let fake_pat = format!("github_pat_{}", "1".repeat(30));
+        let fake_sk = format!("sk-{}", "a".repeat(26));
+        let text = format!("token {fake_pat} and {fake_sk}");
+        let redacted = redact_secrets(&text);
+        assert!(!redacted.contains(&fake_pat));
+        assert!(!redacted.contains(&fake_sk));
+        assert!(redacted.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn contract_points_to_agent_context_instead_of_embedding_persona() {
+        let body = contract_body("demo", "claude-code", "Claude Code");
+        assert!(body.contains("agents/INDEX.md"));
+        assert!(!body.contains("<persona-file"));
+        assert!(body.contains("contract v4"));
+    }
 }

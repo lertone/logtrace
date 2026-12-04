@@ -90,6 +90,13 @@ fn build_snapshot() -> Result<Snapshot, String> {
     let proposals = ledger::build_proposals(&projects_list, &entries_all, &config);
     let project_views = projects::project_views(&entries_visible, &proposals);
     let agents = detection::detect_all_cached();
+    let mut context_ids: Vec<String> = agents
+        .iter()
+        .filter(|agent| agent.installed)
+        .map(|agent| agent.id.clone())
+        .collect();
+    context_ids.push("__universal__".to_string());
+    crate::injector::refresh_agent_contexts(&context_ids);
     let mut todos = todos::build(&entries_all);
     for todo in &mut todos {
         if let Some(project) = projects_list.iter().find(|p| p.name == todo.project) {
