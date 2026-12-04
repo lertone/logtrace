@@ -1,9 +1,41 @@
-import { useMemo, useState } from "react";
-import { Bot, RefreshCw, Search, ShieldCheck, TerminalSquare } from "lucide-react";
-import type { Snapshot } from "../lib/types";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Bot,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  Info,
+  ListPlus,
+  MessageSquare,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  TerminalSquare,
+} from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { AgentSession, DetectedAgent, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
-import { categoryLabel } from "../lib/format";
+import { categoryLabel, fmtDateTime, timeAgo } from "../lib/format";
 import { AgentIcon } from "../components/AgentIcon";
+import { SelectMenu } from "../components/SelectMenu";
+
+type Region = "all" | "cn" | "global" | "local";
+
+const REGION_OPTIONS: { value: Region; label: string }[] = [
+  { value: "all", label: "全部地区" },
+  { value: "cn", label: "国内" },
+  { value: "global", label: "国际" },
+  { value: "local", label: "本机发现" },
+];
+
+const REGION_LABEL: Record<string, string> = {
+  cn: "国内",
+  global: "国际",
+  local: "本机发现",
+};
+
+type RailAgent = DetectedAgent & { sessionCount: number; lastActive: string };
 
 export function Agents({
   snapshot,
@@ -14,32 +46,202 @@ export function Agents({
   refresh: () => Promise<void>;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
 }) {
+  const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [agent, setAgent] = useState("all");
+  const [region, setRegion] = useState<Region>("all");
   const [query, setQuery] = useState("");
-  const [region, setRegion] = useState<"all" | "cn" | "global" | "local">("all");
-  const [showAll, setShowAll] = useState(false);
+  const [showUndetected, setShowUndetected] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [installingHooks, setInstallingHooks] = useState(false);
   const [scanning, setScanning] = useState(false);
 
   const claude = snapshot.agents.find((a) => a.id === "claude-code");
 
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setSessions(await api.scanSessions());
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const railAgents = useMemo<RailAgent[]>(() => {
+    const map = new Map<string, RailAgent>();
+    for (const a of snapshot.agents) {
+      map.set(a.id, { ...a, sessionCount: 0, lastActive: "" });
+    }
+    for (const s of sessions) {
+      let a = map.get(s.agentId);
+      if (!a) {
+        a = {
+          id: s.agentId,
+          name: s.agent,
+          vendor: "本机会话",
+          region: "local",
+          category: "",
+          installed: true,
+          evidence: [],
+          command: null,
+          instructionFile: "",
+          supportsHooks: false,
+          description: "",
+          sessionCount: 0,
+          lastActive: "",
+        };
+        map.set(a.id, a);
+      }
+      a.sessionCount += 1;
+      if (s.updatedAt > a.lastActive) a.lastActive = s.updatedAt;
+    }
+    return [...map.values()];
+  }, [snapshot.agents, sessions]);
+
+  const regionAgents = useMemo(
+    () => railAgents.filter((a) => region === "all" || a.region === region),
+    [railAgents, region],
+  );
+
+  const visibleAgents = useMemo(
+    () =>
+      regionAgents
+        .filter((a) => showUndetected || a.installed || a.sessionCount > 0)
+        .sort((a, b) => {
+          if ((a.sessionCount > 0) !== (b.sessionCount > 0)) {
+            return a.sessionCount > 0 ? -1 : 1;
+          }
+          if (a.sessionCount !== b.sessionCount) return b.sessionCount - a.sessionCount;
+          if (a.installed !== b.installed) return a.installed ? -1 : 1;
+          return a.name.localeCompare(b.name, "zh-CN");
+        }),
+    [regionAgents, showUndetected],
+  );
+
+  useEffect(() => {
+    if (agent !== "all" && !visibleAgents.some((a) => a.id === agent)) {
+      setAgent("all");
+    }
+  }, [agent, visibleAgents]);
+
+  const hiddenUndetected = regionAgents.filter(
+    (a) => !a.installed && a.sessionCount === 0,
+  ).length;
+
+  const activeAgent = agent === "all" ? undefined : visibleAgents.find((a) => a.id === agent);
+  const activeId = activeAgent?.id ?? "all";
+
+  const regionById = useMemo(
+    () => new Map(railAgents.map((a) => [a.id, a.region])),
+    [railAgents],
+  );
+
   const list = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return snapshot.agents
-      .filter((a) => (showAll ? true : a.installed))
-      .filter((a) => (region === "all" ? true : a.region === region))
-      .filter((a) =>
-        q
-          ? `${a.name} ${a.vendor} ${a.description} ${a.instructionFile}`
-              .toLowerCase()
-              .includes(q)
-          : true,
+    return sessions
+      .filter((s) =>
+        activeId === "all"
+          ? region === "all" || regionById.get(s.agentId) === region
+          : s.agentId === activeId,
       )
-      .sort((a, b) => {
-        if (a.installed !== b.installed) return a.installed ? -1 : 1;
-        if (a.region !== b.region) return a.region === "cn" ? -1 : 1;
-        return a.name.localeCompare(b.name, "zh-CN");
+      .filter((s) =>
+        q ? `${s.title} ${s.project} ${s.cwd} ${s.agent}`.toLowerCase().includes(q) : true,
+      );
+  }, [sessions, activeId, region, regionById, query]);
+
+  const agentSessionTotal =
+    activeId === "all" ? 0 : sessions.filter((s) => s.agentId === activeId).length;
+  const activeAgentCount = railAgents.filter((a) => a.sessionCount > 0).length;
+
+  const findProject = (s: AgentSession) => {
+    const cwd = s.cwd.replace(/\//g, "\\").toLowerCase();
+    return snapshot.projects.find(
+      (p) =>
+        (cwd && (p.path.toLowerCase() === cwd || cwd.startsWith(`${p.path.toLowerCase()}\\`))) ||
+        (s.project && p.name === s.project),
+    );
+  };
+
+  const toTodo = async (s: AgentSession) => {
+    const project = findProject(s);
+    if (!project) {
+      notify("info", "该项目还未登记，先点「登记」或到「项目与注入」里添加对应目录");
+      return;
+    }
+    try {
+      await api.appendNote(project.id, "todo", `继续：${s.title}`);
+      notify("ok", "已从会话创建待办");
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const openFolder = async (s: AgentSession) => {
+    if (!s.cwd) {
+      notify("info", "该会话没有记录工作目录");
+      return;
+    }
+    try {
+      await api.openPath(s.cwd);
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const pickFolder = async (): Promise<string> => {
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "选择具体的项目目录",
       });
-  }, [snapshot.agents, query, region, showAll]);
+      return typeof picked === "string" ? picked : "";
+    } catch (e) {
+      notify("error", errText(e));
+      return "";
+    }
+  };
+
+  const register = async (s: AgentSession) => {
+    let path = s.cwd.trim();
+    if (!path) {
+      notify("info", "该会话没有记录工作目录，请选择具体的项目目录");
+      path = await pickFolder();
+      if (!path) return;
+    }
+    try {
+      const project = await api.addProject(path);
+      notify("ok", `已登记项目「${project.name}」`);
+      await refresh();
+    } catch (e) {
+      const message = errText(e);
+      if (
+        message.includes("系统目录") ||
+        message.includes("用户根目录") ||
+        message.includes("容器目录")
+      ) {
+        notify("info", "这个目录不能作为单个项目，请选择具体的项目子目录");
+        const picked = await pickFolder();
+        if (!picked) return;
+        try {
+          const project = await api.addProject(picked);
+          notify("ok", `已登记项目「${project.name}」`);
+          await refresh();
+        } catch (inner) {
+          notify("error", errText(inner));
+        }
+      } else {
+        notify("error", message);
+      }
+    }
+  };
 
   const installHooks = async () => {
     setInstallingHooks(true);
@@ -59,7 +261,10 @@ export function Agents({
     try {
       await api.rescanAgents();
       await refresh();
-      notify("ok", "已重新扫描本机 Agent 与账本");
+      await load();
+      notify("ok", "已重新扫描本机 Agent 与会话");
+    } catch (e) {
+      notify("error", errText(e));
     } finally {
       setScanning(false);
     }
@@ -69,32 +274,8 @@ export function Agents({
     <div>
       <div className="toolbar">
         <div className="toolbar-left">
-          <div className="seg">
-            <button className={!showAll ? "active" : ""} onClick={() => setShowAll(false)}>
-              已安装 {snapshot.stats.installedAgents}
-            </button>
-            <button className={showAll ? "active" : ""} onClick={() => setShowAll(true)}>
-              全部 {snapshot.agents.length}
-            </button>
-          </div>
-          <div className="chips-row">
-            {(
-              [
-                ["all", "全部地区"],
-                ["cn", "国内"],
-                ["global", "国际"],
-                ["local", "本机发现"],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                className={`chip-btn${region === k ? " active" : ""}`}
-                onClick={() => setRegion(k)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <span className="chip accent">{sessions.length} 个会话</span>
+          <span className="chip muted">{activeAgentCount} 个 Agent</span>
         </div>
         <div className="toolbar-right">
           <div style={{ position: "relative" }}>
@@ -110,124 +291,310 @@ export function Agents({
             />
             <input
               className="input"
-              style={{ width: 210, paddingLeft: 29, paddingTop: 7, paddingBottom: 7 }}
-              placeholder="搜索 Agent / 厂商 / 指令文件"
+              style={{ width: 230, paddingLeft: 29, paddingTop: 7, paddingBottom: 7 }}
+              placeholder="搜索任务 / 项目 / 路径"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
-          <button className="btn ghost sm" onClick={rescan} disabled={scanning}>
-            <RefreshCw size={12} className={scanning ? "spin" : ""} /> 重新扫描
-          </button>
           <button
-            className="btn primary sm"
+            className="btn ghost sm"
             onClick={installHooks}
             disabled={installingHooks || !claude?.installed}
-            title={claude?.installed ? "向 ~/.claude/settings.json 合并 PreToolUse 守卫" : "未检测到 Claude Code"}
+            title={
+              claude?.installed
+                ? "向 ~/.claude/settings.json 合并 PreToolUse 守卫"
+                : "未检测到 Claude Code"
+            }
           >
-            <ShieldCheck size={13} /> {installingHooks ? "安装中…" : "安装 Claude 守卫"}
+            <ShieldCheck size={12} /> {installingHooks ? "安装中…" : "Claude 守卫"}
+          </button>
+          <button className="btn sm" onClick={rescan} disabled={scanning || loading}>
+            <RefreshCw size={12} className={scanning || loading ? "spin" : ""} /> 重新扫描
           </button>
         </div>
       </div>
 
-      <div className="panel">
-        <div className="panel-head">
-          <div className="panel-title">
-            <Bot size={14} /> Agent 检测注册表
+      <div className="sessions-layout agents-merged">
+        <aside className="panel sessions-agents agents-rail">
+          <div className="panel-head">
+            <div className="panel-title">
+              <Bot size={14} /> Agent
+            </div>
+            <span className="hint">{visibleAgents.length}</span>
           </div>
-          <span className="hint">
-            检测依据：配置目录 / 安装路径 / PATH 命令；注入目标为项目内指令文件
-          </span>
-        </div>
-        <p className="hint" style={{ padding: "0 14px 10px", lineHeight: 1.7 }}>
-          CLI / IDE / Desktop 只表示产品形态，不代表共享记忆。各产品只读自己的指令文件
-          （CLAUDE.md、AGENTS.md、CODEBUDDY.md 等）；Log Trace 通过同一份人设与账本契约分别注入来对齐，
-          不会把一个产品的私有记忆自动同步给另一个。
-        </p>
-        <div className="agent-table">
-          {list.length === 0 ? (
-            <div className="panel-body muted small">没有匹配的 Agent。</div>
-          ) : (
-            list.map((a) => (
-              <div className="agent-row" key={a.id}>
-                <div className="agent-name">
-                  <AgentIcon id={a.id} name={a.name} size={30} />
-                  <div style={{ minWidth: 0 }}>
-                    <strong title={a.description}>{a.name}</strong>
-                    <span>{a.vendor}</span>
-                  </div>
-                </div>
-                <div className="row" style={{ gap: 5 }}>
-                  <span className="chip muted">{categoryLabel(a.category)}</span>
-                  <span className={`chip ${a.region === "cn" ? "violet" : "info"}`}>
-                    {a.region === "cn" ? "国内" : "国际"}
+          <div className="agents-scope">
+            <SelectMenu
+              value={region}
+              options={REGION_OPTIONS}
+              onChange={(value) => {
+                setRegion(value as Region);
+                setAgent("all");
+              }}
+              width="100%"
+              title="按地区筛选 Agent"
+            />
+          </div>
+          <div className="agents-rail-list">
+            {visibleAgents.map((a) => (
+              <button
+                key={a.id}
+                className={`rail-agent${activeId === a.id ? " active" : ""}${
+                  a.installed ? "" : " uninstalled"
+                }`}
+                onClick={() => setAgent(a.id)}
+                title={a.description || a.name}
+              >
+                <AgentIcon id={a.id} name={a.name} size={44} />
+                <span className="rail-agent-copy">
+                  <strong>{a.name}</strong>
+                  <span>
+                    {a.sessionCount > 0
+                      ? [a.vendor, a.lastActive ? timeAgo(a.lastActive) : ""]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : a.installed
+                        ? "已安装 · 暂无会话"
+                        : "未检测到"}
                   </span>
-                </div>
-                <div>
-                  {a.installed ? (
+                </span>
+                {a.sessionCount > 0 && <em>{a.sessionCount}</em>}
+              </button>
+            ))}
+            {visibleAgents.length === 0 && !loading && (
+              <div className="muted small" style={{ padding: 12 }}>
+                没有匹配的 Agent。
+              </div>
+            )}
+          </div>
+          {hiddenUndetected > 0 && (
+            <div className="agents-rail-foot">
+              <button onClick={() => setShowUndetected((v) => !v)}>
+                {showUndetected ? <EyeOff size={12} /> : <Eye size={12} />}
+                {showUndetected
+                  ? "隐藏未检测到的 Agent"
+                  : `显示未检测到的 Agent（${hiddenUndetected}）`}
+              </button>
+            </div>
+          )}
+        </aside>
+
+        <div className="sessions-main agents-main">
+          {activeAgent ? (
+            <div className="agent-detail">
+              <AgentIcon id={activeAgent.id} name={activeAgent.name} size={38} />
+              <div className="agent-detail-main">
+                <div className="agent-detail-title">
+                  <strong>{activeAgent.name}</strong>
+                  {activeAgent.installed ? (
                     <span className="chip ok">
                       <span className="dot ok" /> 已安装
                     </span>
                   ) : (
                     <span className="chip muted">未检测到</span>
                   )}
-                </div>
-                <div style={{ minWidth: 0 }}>
-                  <div className="agent-evidence" title={a.evidence.join("  |  ") || a.command || ""}>
-                    {a.evidence[0] || (a.command ? `命令：${a.command}` : "—")}
-                  </div>
-                  <div className="agent-instruction" title={a.instructionFile}>
-                    <TerminalSquare size={9} style={{ verticalAlign: -1, marginRight: 4 }} />
-                    {a.instructionFile}
-                  </div>
-                </div>
-                <div style={{ textAlign: "right" }}>
-                  {a.supportsHooks ? (
+                  <span className="chip muted">
+                    {REGION_LABEL[activeAgent.region] ?? activeAgent.region}
+                  </span>
+                  {activeAgent.category && (
+                    <span className="chip muted">{categoryLabel(activeAgent.category)}</span>
+                  )}
+                  {activeAgent.supportsHooks ? (
                     <span className="chip accent">Hooks</span>
                   ) : (
                     <span className="chip muted">契约</span>
                   )}
                 </div>
+                <div className="agent-detail-sub" title={activeAgent.description}>
+                  {agentSessionTotal} 个会话 · {activeAgent.vendor || "本机会话"}
+                  {activeAgent.description ? ` · ${activeAgent.description}` : ""}
+                </div>
+                <div className="agent-detail-meta">
+                  {activeAgent.instructionFile && (
+                    <span className="mono" title={activeAgent.instructionFile}>
+                      <TerminalSquare size={10} /> 指令 {activeAgent.instructionFile}
+                    </span>
+                  )}
+                  {activeAgent.evidence[0] && (
+                    <span className="mono" title={activeAgent.evidence.join("  |  ")}>
+                      <FolderOpen size={10} /> {activeAgent.evidence[0]}
+                    </span>
+                  )}
+                </div>
               </div>
-            ))
+              <div className="agent-detail-actions">
+                <button
+                  className="btn ghost sm"
+                  onClick={() => setAgent("all")}
+                  title="返回全部会话"
+                >
+                  <MessageSquare size={12} /> 全部会话
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="agents-main-head">
+              <div className="panel-title">
+                <MessageSquare size={14} /> 全部会话
+                <span className="chip muted">{list.length}</span>
+              </div>
+              <span className="hint">按最近更新排序 · 只读扫描，不调用 Agent</span>
+            </div>
+          )}
+
+          {loading ? (
+            <div className="empty" style={{ padding: 40 }}>
+              <div className="empty-icon">
+                <RefreshCw size={20} className="spin" />
+              </div>
+              <h3>正在扫描 Agent 会话…</h3>
+              <p>读取本机 Agent 的本地会话索引，只读；Trae 以工作区最近输入代替会话。</p>
+            </div>
+          ) : list.length === 0 ? (
+            <div className="empty" style={{ padding: 40 }}>
+              <div className="empty-icon">
+                <MessageSquare size={20} />
+              </div>
+              <h3>
+                {query.trim()
+                  ? "没有匹配的会话"
+                  : activeAgent
+                    ? "这个 Agent 还没有会话"
+                    : "还没有可读取的会话"}
+              </h3>
+              <p>
+                {query.trim()
+                  ? "换个关键词，或清空搜索；也可以切换左侧 Agent 与地区。"
+                  : "Agent 产生新会话后，这里会自动出现；点「重新扫描」可立即刷新。"}
+              </p>
+            </div>
+          ) : (
+            <div className="session-list" key={activeId}>
+              {list.map((s) => (
+                <div className="session-row" key={`${s.agentId}-${s.id}`}>
+                  <AgentIcon id={s.agentId} name={s.agent} size={30} />
+                  <div className="session-main">
+                    <div className="session-title">{s.title}</div>
+                    <div className="session-meta">
+                      <span>{s.agent}</span>
+                      {(() => {
+                        const category = snapshot.agents.find(
+                          (a) => a.id === s.agentId,
+                        )?.category;
+                        return category ? (
+                          <span className="chip muted">{categoryLabel(category)}</span>
+                        ) : null;
+                      })()}
+                      {s.project && (
+                        <span className="chip muted" title={s.project}>
+                          {findProject(s)?.alias || s.project}
+                        </span>
+                      )}
+                      {s.cwd && (
+                        <span className="mono" title={s.cwd}>
+                          {s.cwd}
+                        </span>
+                      )}
+                      <span>· {timeAgo(s.updatedAt)}</span>
+                      {s.messageCount > 0 && <span>· {s.messageCount} 条消息</span>}
+                    </div>
+                  </div>
+                  <div className="session-actions">
+                    {findProject(s) ? (
+                      <button
+                        className="btn ghost sm"
+                        onClick={() => toTodo(s)}
+                        title="以该会话创建待办"
+                      >
+                        <ListPlus size={12} /> 待办
+                      </button>
+                    ) : (
+                      <button
+                        className="btn ghost sm"
+                        onClick={() => register(s)}
+                        title="把这个工作目录登记为项目"
+                      >
+                        <ListPlus size={12} /> 登记
+                      </button>
+                    )}
+                    <button
+                      className="btn ghost sm"
+                      onClick={() => openFolder(s)}
+                      title="打开工作目录"
+                    >
+                      <FolderOpen size={12} />
+                    </button>
+                    <span className="session-time" title={fmtDateTime(s.updatedAt)}>
+                      {fmtDateTime(s.updatedAt)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </div>
 
-      <div className="section-head">
-        <h2>三层权限架构</h2>
-        <span className="hint">第三层 OS ACL 为可选方向，未纳入 MVP</span>
-      </div>
-      <div className="settings-grid">
-        <div className="panel">
-          <div className="panel-head">
-            <div className="panel-title">
-              <ShieldCheck size={14} /> 第一层 · Claude Code PreToolUse
+      <div className="agents-notes">
+        <button
+          className="agents-notes-toggle"
+          onClick={() => setNotesOpen((open) => !open)}
+          aria-expanded={notesOpen}
+        >
+          <Info size={13} />
+          <strong>检测说明</strong>
+          <span className="agents-notes-hint">
+            CLI / IDE / Desktop 只代表产品形态；指令文件与三层权限架构
+          </span>
+          <ChevronDown size={14} className={`agents-notes-caret${notesOpen ? " open" : ""}`} />
+        </button>
+        {notesOpen && (
+          <div className="agents-notes-body">
+            <p className="hint" style={{ lineHeight: 1.7, marginTop: 0 }}>
+              CLI / IDE / Desktop 只表示产品形态，不代表共享记忆。各产品只读自己的指令文件
+              （CLAUDE.md、AGENTS.md、CODEBUDDY.md 等）；Log Trace
+              通过同一份人设与账本契约分别注入来对齐，不会把一个产品的私有记忆自动同步给另一个。
+            </p>
+            <div className="section-head" style={{ margin: "0 0 12px" }}>
+              <h2>三层权限架构</h2>
+              <span className="hint">第三层 OS ACL 为可选方向，未纳入 MVP</span>
             </div>
-            <span className={`chip ${claude?.installed ? "ok" : "muted"}`}>
-              {claude?.installed ? "可安装" : "未检测到 Claude Code"}
-            </span>
-          </div>
-          <div className="panel-body small muted" style={{ lineHeight: 1.75 }}>
-            向 <span className="mono">~/.claude/settings.json</span> 合并守卫：拦截{" "}
-            <span className="mono">git push</span>、<span className="mono">git reset --hard</span>、
-            <span className="mono">git commit -a</span>，并限制 Write/Edit 只能写入已登记项目与账本目录。
-            只有 Claude Code 提供成熟的 PreToolUse 协议，因此这一层只覆盖 Claude；其余 Agent
-            由第二层兜底。</div>
-        </div>
-        <div className="panel">
-          <div className="panel-head">
-            <div className="panel-title">
-              <ShieldCheck size={14} /> 第二层 · Git 双钩子（跨 Agent）
+            <div className="settings-grid">
+              <div className="panel">
+                <div className="panel-head">
+                  <div className="panel-title">
+                    <ShieldCheck size={14} /> 第一层 · Claude Code PreToolUse
+                  </div>
+                  <span className={`chip ${claude?.installed ? "ok" : "muted"}`}>
+                    {claude?.installed ? "可安装" : "未检测到 Claude Code"}
+                  </span>
+                </div>
+                <div className="panel-body small muted" style={{ lineHeight: 1.75 }}>
+                  向 <span className="mono">~/.claude/settings.json</span>{" "}
+                  合并守卫：拦截 <span className="mono">git push</span>、
+                  <span className="mono">git reset --hard</span>、
+                  <span className="mono">git commit -a</span>，并限制 Write/Edit
+                  只能写入已登记项目与账本目录。只有 Claude Code 提供成熟的 PreToolUse
+                  协议，因此这一层只覆盖 Claude；其余 Agent 由第二层兜底。
+                </div>
+              </div>
+              <div className="panel">
+                <div className="panel-head">
+                  <div className="panel-title">
+                    <ShieldCheck size={14} /> 第二层 · Git 双钩子（跨 Agent）
+                  </div>
+                  <span className="chip ok">确定性</span>
+                </div>
+                <div className="panel-body small muted" style={{ lineHeight: 1.75 }}>
+                  在每个项目安装 <span className="mono">pre-commit</span>（diff budget +
+                  密钥扫描）与 <span className="mono">pre-push</span>
+                  （只允许工作台受控推送）。无论提交来自 Claude、Cursor、CodeBuddy
+                  还是终端，都必须经过同一套检查，不依赖 Agent 运行时。
+                </div>
+              </div>
             </div>
-            <span className="chip ok">确定性</span>
           </div>
-          <div className="panel-body small muted" style={{ lineHeight: 1.75 }}>
-            在每个项目安装 <span className="mono">pre-commit</span>（diff budget + 密钥扫描）与{" "}
-            <span className="mono">pre-push</span>（只允许工作台受控推送）。无论提交来自 Claude、
-            Cursor、CodeBuddy 还是终端，都必须经过同一套检查，不依赖 Agent 运行时。
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

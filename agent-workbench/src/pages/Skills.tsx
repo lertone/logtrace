@@ -54,7 +54,7 @@ function FloatSkill({
         const perRow = Math.ceil(total / rows);
         const band = index % rows;
         const col = Math.floor(index / rows);
-        const contentTop = 46;
+        const contentTop = 16;
         const contentBottom = parent.clientHeight - 10;
         const rowH = (contentBottom - contentTop) / rows;
         const laneTop = contentTop + band * rowH;
@@ -116,10 +116,12 @@ export function SkillsLibrary({
   snapshot,
   notify,
   onRefresh,
+  onStats,
 }: {
   snapshot: Snapshot;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
   onRefresh: () => Promise<void>;
+  onStats?: (stats: { skills: number; assignments: number }) => void;
 }) {
   const [skills, setSkills] = useState<SkillView[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -144,6 +146,13 @@ export function SkillsLibrary({
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    onStats?.({
+      skills: skills.length,
+      assignments: skills.reduce((n, skill) => n + skill.agents.length, 0),
+    });
+  }, [skills, onStats]);
 
   const create = () => {
     setSelectedId("");
@@ -214,37 +223,33 @@ export function SkillsLibrary({
   };
 
   const installed = snapshot.agents.filter((a) => a.installed && a.id !== "__universal__");
+  const savedSkill = draft?.id ? skills.find((skill) => skill.id === draft.id) : undefined;
+  const dirty =
+    !!draft &&
+    (!savedSkill ||
+      draft.name !== savedSkill.name ||
+      draft.description !== savedSkill.description ||
+      draft.triggers !== savedSkill.triggers ||
+      draft.content !== savedSkill.content ||
+      draft.agents.join("|") !== savedSkill.agents.join("|"));
 
   return (
     <div>
       <div className="toolbar">
         <div className="toolbar-left">
-          <span className="chip accent">{skills.length} 个技能</span>
-          <span className="chip info">
-            {skills.reduce((n, s) => n + s.agents.length, 0)} 次分配
-          </span>
           <span className="hint">技能是 SKILL.md 指令包；分配给 Agent 后会出现在项目契约索引里</span>
         </div>
         <div className="toolbar-right">
-          <button className="btn sm" onClick={() => load()} title="刷新">
+          <button className="btn primary" onClick={() => load()} title="刷新">
             <RefreshCw size={12} /> 刷新
-          </button>
-          <button className="btn primary sm" onClick={create}>
-            <Plus size={13} /> 新建技能
           </button>
         </div>
       </div>
 
       <div className="persona-float-zone skill-pond">
-        <div className="float-zone-head">
-          <strong>技能池</strong>
-          <span>
-            {skills.length} 条鱼儿 · 点击鱼儿编辑，分配给右侧 Agent
-          </span>
-        </div>
         {skills.length === 0 ? (
           <div className="float-empty">
-            还没有技能。点「新建技能」写一份 SKILL.md，它会变成池子里的一条鱼。
+            还没有技能。点「技能库」标题右侧的 + 新建一条，它会变成池子里的一条鱼。
           </div>
         ) : (
           skills.map((skill, index) => (
@@ -269,31 +274,33 @@ export function SkillsLibrary({
             <div className="panel-title">
               <Sparkles size={14} /> 技能库
             </div>
-            <span className="chip muted">{skills.length}</span>
+            <button className="skill-add" onClick={create} title="新建技能">
+              <Plus size={15} />
+            </button>
           </div>
           <div className="panel-body">
-            {skills.length === 0 ? (
-              <div className="muted small">暂无技能</div>
-            ) : (
-              skills.map((skill) => (
-                <button
-                  key={skill.id}
-                  className={`persona-item${selectedId === skill.id ? " active" : ""}`}
-                  onClick={() => {
-                    setSelectedId(skill.id);
-                    setDraft({ ...skill });
-                  }}
-                >
-                  <Fish size={14} />
-                  <div>
-                    <strong>{skill.name}</strong>
-                    <span>
-                      {skill.agents.length} 个 Agent · {skill.description || "无描述"}
-                    </span>
-                  </div>
-                </button>
-              ))
-            )}
+            <div className="persona-section-label">
+              <span>技能</span>
+              <span className="count">{skills.length}</span>
+            </div>
+            {skills.map((skill) => (
+              <button
+                key={skill.id}
+                className={`persona-item${selectedId === skill.id ? " active" : ""}`}
+                onClick={() => {
+                  setSelectedId(skill.id);
+                  setDraft({ ...skill });
+                }}
+              >
+                <Fish size={14} />
+                <div>
+                  <strong>{skill.name}</strong>
+                  <span>
+                    {skill.agents.length} 个 Agent · {skill.description || "无描述"}
+                  </span>
+                </div>
+              </button>
+            ))}
           </div>
         </div>
 
@@ -301,6 +308,7 @@ export function SkillsLibrary({
           <div className="panel-head">
             <div className="panel-title">
               {draft?.id ? `编辑技能 · ${draft.name}` : "新建技能"}
+              {dirty && <span className="chip warn">未保存</span>}
             </div>
             <div className="row">
               {draft?.id && (
@@ -308,7 +316,12 @@ export function SkillsLibrary({
                   <Trash2 size={12} /> 删除
                 </button>
               )}
-              <button className="btn primary sm" onClick={save} disabled={busy || !draft}>
+              <button
+                className="btn primary sm"
+                onClick={save}
+                disabled={busy || !draft || !dirty}
+                title={!dirty ? "没有未保存的修改" : undefined}
+              >
                 <Save size={12} /> {busy ? "保存中…" : "保存"}
               </button>
             </div>
@@ -363,13 +376,17 @@ export function SkillsLibrary({
                     })}
                   </div>
                 </div>
-                <div className="field">
+                <div className="field skill-content-field">
                   <label>SKILL.md 内容</label>
                   <textarea
                     className="textarea persona-textarea skill-textarea"
                     value={draft.content}
                     onChange={(e) => setDraft({ ...draft, content: e.target.value })}
                   />
+                </div>
+                <div className="persona-editor-foot">
+                  <span>{draft.content.length} 字符</span>
+                  <span>{dirty ? "修改尚未保存" : "已保存"}</span>
                 </div>
                 {draft.path && (
                   <div className="hint mono" style={{ marginTop: 8 }}>

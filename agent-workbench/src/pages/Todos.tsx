@@ -54,7 +54,6 @@ export function Todos({
   const [filter, setFilter] = useState<"all" | "open" | "doing" | "done" | "failed">(
     "all",
   );
-  const [project, setProject] = useState("all");
   const dialog = useDialog();
   const [editing, setEditing] = useState<string>("");
   const [draft, setDraft] = useState("");
@@ -77,11 +76,9 @@ export function Todos({
     [snapshot.todos],
   );
 
-  const list = snapshot.todos.filter((t) => {
-    if (filter !== "all" && t.status !== filter) return false;
-    if (project !== "all" && t.project !== project) return false;
-    return true;
-  });
+  const list = snapshot.todos.filter(
+    (t) => filter === "all" || t.status === filter,
+  );
 
   const setStatus = async (todo: TodoView, status: "open" | "doing" | "done") => {
     setBusy(todo.id);
@@ -247,46 +244,31 @@ export function Todos({
     }
   };
 
-  const projects = Array.from(new Set(snapshot.todos.map((t) => t.project)));
-
   return (
     <div>
-      <div className="toolbar">
-        <div className="toolbar-left">
-          <div className="chips-row">
-            {(
-              [
-                ["all", `全部 ${snapshot.todos.length}`],
-                ["failed", `执行失败 ${counts.failed}`],
-                ["doing", `进行中 ${counts.doing}`],
-                ["open", `未开始 ${counts.open}`],
-                ["done", `已完成 ${counts.done}`],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                className={`chip-btn${filter === k ? " active" : ""}`}
-                onClick={() => setFilter(k)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <select
-            className="select"
-            style={{ width: 170, padding: "6px 30px 6px 10px" }}
-            value={project}
-            onChange={(e) => setProject(e.target.value)}
-          >
-            <option value="all">全部项目</option>
-            {projects.map((p) => (
-              <option key={p} value={p} title={p}>
-                {projectLabel(snapshot.projects, p)}
-              </option>
-            ))}
-          </select>
+      <div className="todo-head">
+        <div className="todo-tabs" role="tablist">
+          {(
+            [
+              ["all", `全部 ${snapshot.todos.length}`],
+              ["failed", `执行失败 ${counts.failed}`],
+              ["doing", `进行中 ${counts.doing}`],
+              ["open", `未开始 ${counts.open}`],
+              ["done", `已完成 ${counts.done}`],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={filter === k}
+              className={`todo-tab${filter === k ? " active" : ""}`}
+              onClick={() => setFilter(k)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-        <div className="toolbar-right">
+        <div className="todo-head-actions">
           {counts.failed > 0 && (
             <button
               className="btn ghost sm"
@@ -305,29 +287,24 @@ export function Todos({
               清理已完成 {counts.done}
             </button>
           )}
-          <button className="btn primary" onClick={onQuickCapture}>
-            <ListTodo size={14} /> 新建待办
-          </button>
         </div>
       </div>
 
       {snapshot.todos.length === 0 ? (
-        <div className="empty">
+        <div className="empty" style={{ marginTop: 16 }}>
           <div className="empty-icon">
             <ListTodo size={22} />
           </div>
           <h3>还没有待办</h3>
-          <p>
-            从速记窗口创建待办。未完成的待办会同步到项目的 Inbox（`.todos.md`），
-            Agent 下次会话可以读取，并通过 `todo_update` 回写进行中 / 完成状态。
-          </p>
+          <p style={{ maxWidth: 560 }}>从速记窗口创建待办，Agent 会自动回写状态。</p>
           <button className="btn primary" onClick={onQuickCapture}>
             新建待办
           </button>
         </div>
       ) : (
-        <div className="todo-list">
-          {list.map((todo) => (
+        <div className="todo-panel">
+          <div className="todo-list">
+            {list.map((todo) => (
             <div className={`todo-row ${todo.status}`} key={todo.id}>
               <button
                 className={`todo-check ${todo.status}`}
@@ -498,14 +475,15 @@ export function Todos({
             </div>
           ))}
           {list.length === 0 && (
-            <div className="muted small" style={{ padding: "28px 0", textAlign: "center" }}>
-              当前筛选下没有待办。
-            </div>
-          )}
+              <div className="muted small" style={{ padding: "28px 0", textAlign: "center" }}>
+                当前筛选下没有待办。
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      <div className="hint" style={{ marginTop: 18, lineHeight: 1.7 }}>
+      <div className="muted small" style={{ marginTop: 18, lineHeight: 1.7 }}>
         状态回写：Agent 按契约写 <span className="mono">todo_update doing/done</span>；
         「执行」与「AI 拆解并派发」都只认账本里的 done，不认进程退出码。AI 只多做一步拆解与监督，
         真正干活仍然是项目自己的 Agent。

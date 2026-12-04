@@ -151,6 +151,14 @@ pub struct AgentUsage {
 /// switching agents mid-project keeps adding to the same total.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct UsagePoint {
+    pub date: String,
+    pub tokens: i64,
+    pub calls: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectUsage {
     pub project: String,
     pub project_id: String,
@@ -163,6 +171,8 @@ pub struct ProjectUsage {
     pub unobserved_calls: usize,
     pub agents: Vec<AgentUsage>,
     pub last_at: String,
+    /// Daily tokens for the last 30 days, oldest first.
+    pub series: Vec<UsagePoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -10,24 +10,24 @@ import {
   Area,
   AreaChart,
   CartesianGrid,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import {
-  ChevronLeft,
-  ChevronRight,
   Copy,
   Github,
   History,
   LineChart as LineIcon,
+  MoveHorizontal,
   RefreshCw,
   RotateCcw,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { GitCommit, GithubRepoData, Snapshot } from "../lib/types";
+import type { GitCommit, GithubRepoData, LedgerEntry, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
 import {
   copyText,
@@ -36,69 +36,116 @@ import {
   fmtTime,
   fmtTokens,
   kindMeta,
-  projectLabel,
   timeAgo,
 } from "../lib/format";
 
-function ChartTip({ active, payload }: any) {
+const DAY_MS = 86_400_000;
+
+type TrendMode = "task" | "commits";
+
+type TrendPoint = {
+  t: number;
+  ts: string;
+  label: string;
+  impact: number | null;
+  records: number;
+  versions: number;
+  files: number;
+  lines: number;
+  entry?: LedgerEntry;
+  dayCommits?: GitCommit[];
+};
+
+function parseTs(iso: string): number {
+  const direct = Date.parse(iso);
+  if (!Number.isNaN(direct)) return direct;
+  return new Date(iso).getTime();
+}
+
+function TrendTip({ active, payload, mode }: any) {
   if (!active || !payload || payload.length === 0) return null;
-  const point = payload[0].payload;
-  const e = point.entry;
-  const meta = kindMeta(e.kind);
+  const row = payload[0].payload as TrendPoint | undefined;
+  if (!row) return null;
+
+  if (mode === "commits") {
+    const list = row.dayCommits ?? [];
+    if (list.length === 0) return null;
+    return (
+      <div className="tooltip-card">
+        <strong>
+          {row.label} · {list.length} 次提交
+        </strong>
+        <div className="tooltip-commits">
+          {list.slice(0, 3).map((c) => (
+            <span key={c.hash}>
+              <b>{c.short}</b>
+              {c.subject}
+            </span>
+          ))}
+          {list.length > 3 && <span>另有 {list.length - 3} 次提交…</span>}
+        </div>
+        <div className="tooltip-cum">
+          <span>累计 {row.versions} 个版本</span>
+        </div>
+      </div>
+    );
+  }
+
+  const entry = row.entry;
+  if (!entry) return null;
   return (
     <div className="tooltip-card">
-      <strong>{e.summary || e.message || "（无摘要）"}</strong>
+      <strong>{entry.summary || entry.message || "（无摘要）"}</strong>
       <span>
-        {e.agent} · {fmtDateTime(e.timestamp)}
+        {entry.agent} · {fmtDateTime(entry.timestamp)}
       </span>
-      <br />
-      <span>
-        {meta.label}
-        {e.versionTag && e.versionTag !== "unversioned" ? ` · ${e.versionTag}` : ""}
-      </span>
-      {e.changeScale && (
-        <>
-          <br />
-          <span>
-            改动 +{e.changeScale.lines} 行 / {e.changeScale.files} 文件
-          </span>
-        </>
-      )}
+      <div className="tooltip-meta">
+        <span>{kindMeta(entry.kind).label}</span>
+        {entry.versionTag && entry.versionTag !== "unversioned" && (
+          <span>{entry.versionTag}</span>
+        )}
+        <span className="tooltip-delta">
+          本次强度 {compact(row.impact ?? 0)} · +{row.lines} 行
+          {row.files > 0 ? ` · ${row.files} 文件` : ""}
+        </span>
+      </div>
+      <div className="tooltip-cum">
+        <span>累计 {row.records} 条记录</span>
+        <span>版本 {row.versions} 个</span>
+      </div>
     </div>
   );
 }
 
-/// One number per task so spikes are visible: changed lines dominate, files
-/// add weight because touching many files is usually a bigger change.
-function impactOf(entry: {
-  changeScale?: { lines: number; files: number } | null;
-  filesTouched?: string[];
-}) {
-  const scale = entry.changeScale;
-  if (scale && (scale.lines > 0 || scale.files > 0)) {
-    return Math.max(1, scale.lines + scale.files * 6);
-  }
-  if (entry.filesTouched && entry.filesTouched.length > 0) {
-    return Math.max(1, entry.filesTouched.length * 6);
-  }
-  return 1;
+function compact(n: number): string {
+  if (n >= 10000) return `${Math.round(n / 1000)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
 }
 
-function CommitTip({ active, payload }: any) {
-  if (!active || !payload || payload.length === 0) return null;
-  const commit = payload[0].payload.commit as GitCommit;
-  if (!commit) return null;
-  return (
-    <div className="tooltip-card">
-      <strong>{commit.subject}</strong>
-      <span>
-        {commit.short} · {commit.author}
-      </span>
-      <br />
-      <span>{commit.date}</span>
-    </div>
-  );
+/// Round the y-axis up to a readable step so small values keep their shape
+/// instead of being flattened by one oversized tick.
+function niceMax(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  const target = value * 1.08;
+  const rawStep = target / 5;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const f = rawStep / magnitude;
+  const step =
+    (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * magnitude;
+  return Math.ceil(target / step) * step;
 }
+
+function axisTick(t: number, span: number): string {
+  const d = new Date(t);
+  if (span <= 2 * DAY_MS) {
+    return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  }
+  return d.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+}
+
+
+
 
 export function Progress({
   snapshot,
@@ -106,14 +153,15 @@ export function Progress({
   onSelectProject,
   onOpenPath,
   notify,
+  embedded = false,
 }: {
   snapshot: Snapshot;
   selectedProjectId: string;
   onSelectProject: (id: string) => void;
   onOpenPath: (path: string) => void;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
+  embedded?: boolean;
 }) {
-  const [metric, setMetric] = useState<"impact" | "records" | "versions">("impact");
   const [commits, setCommits] = useState<GitCommit[]>([]);
   const [loadingCommits, setLoadingCommits] = useState(false);
   const [ghData, setGhData] = useState<GithubRepoData | null>(null);
@@ -152,58 +200,179 @@ export function Progress({
     [projectEntries],
   );
 
-  const data = useMemo(() => {
-    if (metric === "versions") {
-      return [...commits]
-        .reverse()
-        .map((commit, i) => ({
-          ts: commit.date,
-          label: commit.short,
-          count: i + 1,
-          commit,
-        }));
+  // `change_scale` is the cumulative `git diff --shortstat` at the end of a
+  // task, so plotting it directly gives a monotone ramp. Diff it against the
+  // previous record to recover how much *this* task changed.
+  const taskSeries = useMemo<TrendPoint[]>(() => {
+    const drafts: {
+      ts: string;
+      impact: number | null;
+      files: number;
+      lines: number;
+      entry: LedgerEntry;
+    }[] = [];
+    let prevLines: number | null = null;
+    for (const entry of projectEntries) {
+      const scale = entry.changeScale;
+      const files = entry.filesTouched?.length ?? 0;
+      let linesDelta = 0;
+      let hasScale = false;
+      if (scale) {
+        hasScale = true;
+        const lines = Math.max(0, scale.lines || 0);
+        if (prevLines == null) {
+          linesDelta = lines;
+        } else if (lines >= prevLines) {
+          linesDelta = lines - prevLines;
+        } else if (lines >= prevLines * 0.5) {
+          // A small drop is workspace noise, not a new batch of work.
+          linesDelta = 0;
+        } else {
+          // A commit reset the diff: this record starts a new cycle.
+          linesDelta = lines;
+        }
+        prevLines = lines;
+      }
+      const impact =
+        hasScale || files > 0 ? Math.max(0, Math.round(linesDelta + files * 3)) : 1;
+      drafts.push({ ts: entry.timestamp, impact, files, lines: linesDelta, entry });
     }
-    return projectEntries.map((e, i) => ({
-      ts: e.timestamp,
-      label: `${fmtDate(e.timestamp)} ${fmtTime(e.timestamp)}`,
-      count: metric === "impact" ? impactOf(e) : i + 1,
-      entry: e,
-    }));
-  }, [metric, projectEntries, commits]);
+    const sorted = drafts
+      .map((draft) => ({ ...draft, t: parseTs(draft.ts) }))
+      .filter((draft) => Number.isFinite(draft.t))
+      .sort((a, b) => a.t - b.t);
+    const commitTimes = commits
+      .map((commit) => parseTs(commit.date))
+      .filter((t) => Number.isFinite(t))
+      .sort((a, b) => a - b);
+    let records = 0;
+    let versionCursor = 0;
+    return sorted.map((draft) => {
+      records += 1;
+      while (
+        versionCursor < commitTimes.length &&
+        commitTimes[versionCursor] <= draft.t
+      ) {
+        versionCursor += 1;
+      }
+      return {
+        ...draft,
+        label: `${fmtDate(draft.ts)} ${fmtTime(draft.ts)}`,
+        records,
+        versions: versionCursor,
+      };
+    });
+  }, [projectEntries, commits]);
 
-  const [range, setRange] = useState({ start: 0, size: 30 });
+  // Projects that only have Git history have no quantitative ledger records.
+  // Their most honest signal is commit rhythm, bucketed by day so active and
+  // quiet days form an actual line instead of a flat row of ones.
+  const commitDaySeries = useMemo<TrendPoint[]>(() => {
+    const byDay = new Map<number, GitCommit[]>();
+    for (const commit of commits) {
+      const date = new Date(commit.date);
+      if (Number.isNaN(date.getTime())) continue;
+      const key = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+      const list = byDay.get(key);
+      if (list) list.push(commit);
+      else byDay.set(key, [commit]);
+    }
+    if (byDay.size === 0) return [];
+    const keys = [...byDay.keys()].sort((a, b) => a - b);
+    const first = keys[0];
+    const last = keys[keys.length - 1];
+    const days: number[] = [];
+    if (last - first <= 180 * DAY_MS) {
+      const cursor = new Date(first);
+      while (cursor.getTime() <= last) {
+        days.push(
+          new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate()).getTime(),
+        );
+        cursor.setDate(cursor.getDate() + 1);
+      }
+    } else {
+      days.push(...keys);
+    }
+    let versions = 0;
+    return days.map((t) => {
+      const list = byDay.get(t) ?? [];
+      versions += list.length;
+      return {
+        t,
+        ts: new Date(t).toISOString(),
+        label: new Date(t).toLocaleDateString("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+        }),
+        impact: list.length,
+        records: 0,
+        versions,
+        files: 0,
+        lines: 0,
+        dayCommits: list,
+      };
+    });
+  }, [commits]);
+
+  const taskQuantityCount = projectEntries.filter(
+    (entry) => entry.changeScale != null || (entry.filesTouched?.length ?? 0) > 0,
+  ).length;
+  const mode: TrendMode | "empty" =
+    taskQuantityCount >= 2 || (projectEntries.length > 0 && commits.length === 0)
+      ? "task"
+      : commits.length > 0
+        ? "commits"
+        : "empty";
+  const series = mode === "task" ? taskSeries : mode === "commits" ? commitDaySeries : [];
+  const total = series.length;
+
+  const values = series
+    .map((point) => point.impact)
+    .filter((value): value is number => value != null);
+  const peak = values.length > 0 ? Math.max(...values) : 0;
+  const avg = values.length > 0 ? values.reduce((a, b) => a + b, 0) / values.length : 0;
+  const activeDays = commitDaySeries.filter((point) => (point.impact ?? 0) > 0).length;
+
+  const [range, setRange] = useState({ start: 0, size: 60 });
   const chartRef = useRef<HTMLDivElement>(null);
+  const brushRef = useRef<HTMLDivElement>(null);
   const rangeRef = useRef(range);
-  const dataLenRef = useRef(data.length);
-  const dragRef = useRef<{ x: number; start: number } | null>(null);
+  const totalRef = useRef(total);
+  const dragRef = useRef<{ x: number; start: number; size: number; width: number } | null>(
+    null,
+  );
   rangeRef.current = range;
-  dataLenRef.current = data.length;
+  totalRef.current = total;
 
   useEffect(() => {
     setRange({
-      start: Math.max(0, data.length - 30),
-      size: Math.min(30, Math.max(1, data.length)),
+      start: Math.max(0, total - 60),
+      size: Math.min(60, Math.max(1, total)),
     });
-  }, [data.length, metric, project?.id]);
+  }, [total, project?.id, mode]);
 
   const clamp = (value: number, min: number, max: number) =>
     Math.min(Math.max(value, min), Math.max(min, max));
-  const visibleData = data.slice(range.start, range.start + range.size);
-  const zoomBy = (factor: number) => {
-    const total = dataLenRef.current;
-    if (total === 0) return;
+  const visibleData = series.slice(range.start, range.start + range.size);
+  const canPan = total > range.size;
+
+  const zoomAt = (factor: number, anchor = 0.5) => {
+    const count = totalRef.current;
+    if (count === 0) return;
     const current = rangeRef.current;
-    const nextSize = clamp(Math.round(current.size * factor), 5, total);
-    const center = current.start + current.size / 2;
+    const minSize = Math.min(5, count);
+    const nextSize = clamp(Math.round(current.size * factor), minSize, count);
+    const focus = current.start + current.size * anchor;
     const nextStart = clamp(
-      Math.round(center - nextSize / 2),
+      Math.round(focus - nextSize * anchor),
       0,
-      Math.max(0, total - nextSize),
+      Math.max(0, count - nextSize),
     );
     setRange({ start: nextStart, size: nextSize });
   };
+  const zoomBy = (factor: number) => zoomAt(factor, 0.5);
   const panBy = (direction: number) => {
-    const total = dataLenRef.current;
+    const count = totalRef.current;
     setRange((current) => {
       const step = Math.max(1, Math.floor(current.size / 3));
       return {
@@ -211,15 +380,15 @@ export function Progress({
         start: clamp(
           current.start + direction * step,
           0,
-          Math.max(0, total - current.size),
+          Math.max(0, count - current.size),
         ),
       };
     });
   };
   const resetWindow = () =>
     setRange({
-      start: Math.max(0, dataLenRef.current - 30),
-      size: Math.min(30, Math.max(1, dataLenRef.current)),
+      start: Math.max(0, totalRef.current - 60),
+      size: Math.min(60, Math.max(1, totalRef.current)),
     });
 
   // Mouse / keyboard shortcuts. The toolbar buttons stay as the explicit
@@ -228,12 +397,14 @@ export function Progress({
     const node = chartRef.current;
     if (!node) return;
     const onWheel = (event: WheelEvent) => {
-      if (dataLenRef.current === 0) return;
+      if (totalRef.current === 0) return;
       event.preventDefault();
       if (event.shiftKey) {
         panBy(event.deltaY > 0 ? 1 : -1);
       } else {
-        zoomBy(event.deltaY > 0 ? 1.18 : 0.85);
+        const rect = node.getBoundingClientRect();
+        const anchor = clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+        zoomAt(event.deltaY > 0 ? 1.18 : 0.85, anchor);
       }
     };
     node.addEventListener("wheel", onWheel, { passive: false });
@@ -260,27 +431,32 @@ export function Progress({
       event.preventDefault();
       setRange((current) => ({
         ...current,
-        start: Math.max(0, dataLenRef.current - current.size),
+        start: Math.max(0, totalRef.current - current.size),
       }));
     }
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || dataLenRef.current === 0) return;
-    dragRef.current = { x: event.clientX, start: rangeRef.current.start };
+    const count = totalRef.current;
+    if (event.button !== 0 || count === 0 || count <= rangeRef.current.size) return;
+    dragRef.current = {
+      x: event.clientX,
+      start: rangeRef.current.start,
+      size: rangeRef.current.size,
+      width: event.currentTarget.getBoundingClientRect().width,
+    };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag) return;
-    const total = dataLenRef.current;
-    const size = rangeRef.current.size;
-    const step = Math.max(12, Math.round(320 / Math.max(5, size)));
-    const shift = Math.round((drag.x - event.clientX) / step);
-    setRange((current) => ({
-      ...current,
-      start: clamp(drag.start + shift, 0, Math.max(0, total - current.size)),
-    }));
+    const count = totalRef.current;
+    const perPx = drag.size / Math.max(1, drag.width);
+    const shift = Math.round((drag.x - event.clientX) * perPx);
+    setRange({
+      start: clamp(drag.start + shift, 0, Math.max(0, count - drag.size)),
+      size: drag.size,
+    });
   };
   const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
@@ -289,6 +465,150 @@ export function Progress({
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
   };
+
+  // Overview brush: the whole project as a faint sparkline, with the visible
+  // window as a draggable rectangle. It gives the chart a visible scrollbar
+  // affordance and makes panning possible without hunting for the plot area.
+  const brushDragRef = useRef<{
+    mode: "pan" | "left" | "right";
+    x: number;
+    start: number;
+    size: number;
+    width: number;
+  } | null>(null);
+
+  const onBrushDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const count = totalRef.current;
+    const node = brushRef.current;
+    if (!node || count <= 1) return;
+    const rect = node.getBoundingClientRect();
+    const ratio = clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    const current = rangeRef.current;
+    const leftRatio = current.start / count;
+    const rightRatio = (current.start + current.size) / count;
+    const edge = 9 / Math.max(1, rect.width);
+    let dragMode: "pan" | "left" | "right" = "pan";
+    if (Math.abs(ratio - leftRatio) <= edge) dragMode = "left";
+    else if (Math.abs(ratio - rightRatio) <= edge) dragMode = "right";
+    if (ratio < leftRatio - edge || ratio > rightRatio + edge) {
+      // A click outside the window recentres it, then the same drag pans.
+      const size = current.size;
+      const start = clamp(Math.round(ratio * count - size / 2), 0, count - size);
+      setRange({ start, size });
+      brushDragRef.current = {
+        mode: "pan",
+        x: event.clientX,
+        start,
+        size,
+        width: rect.width,
+      };
+    } else {
+      brushDragRef.current = {
+        mode: dragMode,
+        x: event.clientX,
+        start: current.start,
+        size: current.size,
+        width: rect.width,
+      };
+    }
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const onBrushMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = brushDragRef.current;
+    if (!drag) return;
+    const count = totalRef.current;
+    if (drag.mode === "pan") {
+      const delta = Math.round(((event.clientX - drag.x) / Math.max(1, drag.width)) * count);
+      setRange({
+        start: clamp(drag.start + delta, 0, Math.max(0, count - drag.size)),
+        size: drag.size,
+      });
+      return;
+    }
+    const rect = brushRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const ratio = clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    const index = Math.round(ratio * count);
+    const minSize = Math.min(5, count);
+    if (drag.mode === "left") {
+      const end = drag.start + drag.size;
+      const start = clamp(index, 0, end - minSize);
+      setRange({ start, size: end - start });
+    } else {
+      const start = drag.start;
+      const end = clamp(index, start + minSize, count);
+      setRange({ start, size: end - start });
+    }
+  };
+
+  const onBrushUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!brushDragRef.current) return;
+    brushDragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const span =
+    visibleData.length > 1 ? visibleData[visibleData.length - 1].t - visibleData[0].t : 0;
+  const xDomain = useMemo<[number, number]>(() => {
+    if (visibleData.length === 0) return [0, 1];
+    const first = visibleData[0].t;
+    const last = visibleData[visibleData.length - 1].t;
+    if (last - first < 1) return [first - 30 * 60 * 1000, last + 30 * 60 * 1000];
+    const pad = (last - first) * 0.04;
+    return [first - pad, last + pad];
+  }, [visibleData]);
+
+  const peakT = useMemo(() => {
+    let best = -Infinity;
+    let at: number | null = null;
+    for (const point of visibleData) {
+      if (point.impact != null && point.impact > best) {
+        best = point.impact;
+        at = point.t;
+      }
+    }
+    return at;
+  }, [visibleData]);
+
+  const renderDot = (props: any) => {
+    const { cx, cy, payload } = props;
+    if (payload?.impact == null || cx == null || cy == null) return <g />;
+    const isPeak = payload.t === peakT && payload.impact > 0;
+    if (visibleData.length > 120 && !isPeak) return <g />;
+    return (
+      <circle
+        cx={cx}
+        cy={cy}
+        r={isPeak ? 3.6 : 2}
+        fill={isPeak ? "#ededed" : "#0d0d0d"}
+        stroke="#dedede"
+        strokeWidth={isPeak ? 1.4 : 1}
+      />
+    );
+  };
+
+  const brushLeft = total > 0 ? range.start / total : 0;
+  const brushRight =
+    total > 0 ? Math.min(1, (range.start + range.size) / total) : 1;
+  const brushPoints = useMemo(() => {
+    if (series.length === 0) return "";
+    let last = 0;
+    const sampled = series.map((point) => {
+      if (point.impact != null) last = point.impact;
+      return last;
+    });
+    const max = Math.max(1, ...sampled);
+    return sampled
+      .map((value, index) => {
+        const x = series.length <= 1 ? 500 : (index / (series.length - 1)) * 1000;
+        const y = 31 - (value / max) * 27;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+  }, [series]);
 
   const loadCommits = async () => {
     if (!project) return;
@@ -342,126 +662,86 @@ export function Progress({
 
   return (
     <div>
-      <div className="toolbar">
-        <div className="chips-row">
-          {snapshot.projects.map((p) => (
-            <button
-              key={p.id}
-              className={`chip-btn${p.id === project.id ? " active" : ""}`}
-              onClick={() => onSelectProject(p.id)}
-            >
-              {p.alias || p.name}
+      {!embedded && (
+        <div className="toolbar">
+          <div className="chips-row">
+            {snapshot.projects.map((p) => (
+              <button
+                key={p.id}
+                className={`chip-btn${p.id === project.id ? " active" : ""}`}
+                onClick={() => onSelectProject(p.id)}
+              >
+                {p.alias || p.name}
+              </button>
+            ))}
+          </div>
+          <div className="toolbar-right">
+            <span className="chip mono">{project.currentVersion || "unversioned"}</span>
+            <span className="chip violet" title={`${project.tokenSessions} 个本地会话`}>
+              {fmtTokens(project.tokens)} tok
+            </span>
+            <button className="btn ghost sm" onClick={() => onOpenPath(project.path)}>
+              打开目录
             </button>
-          ))}
+          </div>
         </div>
-        <div className="toolbar-right">
-          <span className="chip mono">{project.currentVersion || "unversioned"}</span>
-          <span className="chip violet" title={`${project.tokenSessions} 个本地会话`}>
-            {fmtTokens(project.tokens)} tok
-          </span>
-          <button className="btn ghost sm" onClick={() => onOpenPath(project.path)}>
-            打开目录
-          </button>
-        </div>
-      </div>
+      )}
 
-      <div className="chart-card">
-        <div className="chart-head">
-          <div>
-            <h3>
-              {projectLabel(snapshot.projects, project.name)} ·{" "}
-              {metric === "impact" ? "改动强度" : "累积进度"}
+      <div className="chart-card trend-card">
+        <div className="trend-head">
+          <div className="trend-title">
+            <h3
+              title={
+                mode === "commits"
+                  ? "按天统计 Git 提交次数"
+                  : "单次任务改动强度 = 本次新增行数 + 3 × 文件数"
+              }
+            >
+              {mode === "commits" ? "提交节奏" : "改动强度"}
             </h3>
-            <p>
-              {metric === "impact"
-                ? "每条任务按「改动行数 + 文件数×6」计分，峰谷就是真实改动的大小"
-                : metric === "records"
-                  ? "按任务汇总的累计记录（不含逐文件变更与注入事件）"
-                  : "版本节点完全来自 Git 提交，一个 commit 一个节点"}
-            </p>
-            <span className="chart-shortcut-hint">
-              滚轮缩放 · Shift+滚轮或拖拽平移 · ←/→ 平移 · +/- 缩放 · 0 恢复默认
+            <span>
+              {mode === "commits"
+                ? `${commits.length} 次提交 · 峰值 ${peak}/天 · ${activeDays} 天有提交`
+                : `${projectEntries.length} 次任务 · 峰值 +${compact(peak)}${
+                    avg > 0 ? ` · 均值 +${compact(Math.round(avg))}` : ""
+                  }`}
             </span>
           </div>
-          <div className="chart-tools">
-            <div className="chart-zoom">
-              <button
-                className="chart-icon-btn"
-                title="缩小：显示更多点"
-                onClick={() => zoomBy(1.5)}
-                disabled={data.length === 0 || range.size >= data.length}
-              >
-                <ZoomOut size={13} />
-              </button>
-              <button
-                className="chart-icon-btn"
-                title="放大：显示更少点"
-                onClick={() => zoomBy(0.67)}
-                disabled={range.size <= 5}
-              >
-                <ZoomIn size={13} />
-              </button>
-              <button
-                className="chart-icon-btn"
-                title="向左看更早的进度"
-                onClick={() => panBy(-1)}
-                disabled={range.start <= 0}
-              >
-                <ChevronLeft size={13} />
-              </button>
-              <button
-                className="chart-icon-btn"
-                title="向右看更新的进度"
-                onClick={() => panBy(1)}
-                disabled={range.start + range.size >= data.length}
-              >
-                <ChevronRight size={13} />
-              </button>
-              <button
-                className="chart-icon-btn"
-                title="恢复默认：最近 30 个点"
-                onClick={resetWindow}
-              >
-                <RotateCcw size={13} />
-              </button>
-              <span className="chart-range">
-                {data.length
-                  ? `${range.start + 1}-${Math.min(range.start + range.size, data.length)} / ${data.length}`
-                  : "0"}
-              </span>
-            </div>
-            <div className="seg">
-              <button
-                className={metric === "impact" ? "active" : ""}
-                onClick={() => setMetric("impact")}
-              >
-                改动强度
-              </button>
-              <button
-                className={metric === "records" ? "active" : ""}
-                onClick={() => setMetric("records")}
-              >
-                累计记录
-              </button>
-              <button
-                className={metric === "versions" ? "active" : ""}
-                onClick={() => setMetric("versions")}
-              >
-                版本节点
-              </button>
-            </div>
+          <div className="chart-zoom">
+            <button
+              className="chart-icon-btn"
+              title="缩小：显示更多点"
+              onClick={() => zoomBy(1.5)}
+              disabled={total === 0 || range.size >= total}
+            >
+              <ZoomOut size={13} />
+            </button>
+            <button
+              className="chart-icon-btn"
+              title="放大：显示更少点"
+              onClick={() => zoomBy(0.67)}
+              disabled={total === 0 || range.size <= Math.min(5, total)}
+            >
+              <ZoomIn size={13} />
+            </button>
+            <button
+              className="chart-icon-btn"
+              title="恢复默认：最近 60 个事件"
+              onClick={resetWindow}
+            >
+              <RotateCcw size={13} />
+            </button>
           </div>
         </div>
 
-        {visibleData.length === 0 ? (
+        {mode === "empty" || visibleData.length === 0 ? (
           <div className="chart-empty">
-            {metric === "versions"
-              ? "没有 Git 提交节点。版本节点只来自 Git，请先让 Agent 完成一次 commit。"
-              : "还没有账本记录。注入契约后，让 Agent 完成一次真实任务并写一条汇总。"}
+            还没有账本记录或 Git 提交。注入契约并完成一次任务后，这里会自动出现趋势。
           </div>
         ) : (
+          <>
           <div
-            className="chart-interactive"
+            className={`chart-interactive trend-main${canPan ? " is-pannable" : ""}`}
             ref={chartRef}
             tabIndex={0}
             onKeyDown={onKeyDown}
@@ -469,61 +749,142 @@ export function Progress({
             onPointerMove={onPointerMove}
             onPointerUp={endDrag}
             onPointerCancel={endDrag}
-            title="滚轮缩放 · Shift+滚轮或拖拽平移 · ←/→ 平移 · +/- 缩放 · 0 恢复默认"
+            onDoubleClick={resetWindow}
+            title={
+              canPan
+                ? "按住拖拽平移 · 滚轮缩放 · 双击复位"
+                : "滚轮缩放 · 双击复位"
+            }
           >
-          <ResponsiveContainer width="100%" height={318}>
-            <AreaChart data={visibleData} margin={{ top: 18, right: 16, left: -18, bottom: 4 }}>
-              <defs>
-                <linearGradient id="progress-fill" x1="0" y1="0" x2="0" y2="1">
-                  <stop
-                    offset="0%"
-                    stopColor={metric === "impact" ? "#f0b25a" : "#6ea8fe"}
-                    stopOpacity={0.3}
+            <ResponsiveContainer width="100%" height={250}>
+              <AreaChart
+                data={visibleData}
+                margin={{ top: 10, right: 18, left: 0, bottom: 0 }}
+              >
+                <defs>
+                  <linearGradient id="impact-fill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#ececec" stopOpacity={0.34} />
+                    <stop offset="55%" stopColor="#ececec" stopOpacity={0.09} />
+                    <stop offset="100%" stopColor="#ececec" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid stroke="#262626" strokeDasharray="2 6" vertical={false} />
+                {avg > 0 && (
+                  <ReferenceLine
+                    y={avg}
+                    stroke="#3a3a3a"
+                    strokeDasharray="4 6"
+                    strokeWidth={1}
                   />
-                  <stop
-                    offset="100%"
-                    stopColor={metric === "impact" ? "#f0b25a" : "#6ea8fe"}
-                    stopOpacity={0.01}
-                  />
-                </linearGradient>
-              </defs>
-              <CartesianGrid stroke="#1e2530" strokeDasharray="3 5" vertical={false} />
-              <XAxis
-                dataKey="label"
-                tick={{ fill: "#6f7a8d", fontSize: 10 }}
-                axisLine={{ stroke: "#232a36" }}
-                tickLine={false}
-                minTickGap={34}
-              />
-              <YAxis
-                allowDecimals={false}
-                tick={{ fill: "#6f7a8d", fontSize: 10 }}
-                axisLine={false}
-                tickLine={false}
-                width={44}
-              />
-              <Tooltip
-                content={metric === "versions" ? <CommitTip /> : <ChartTip />}
-                cursor={{ stroke: "#3a455a", strokeWidth: 1 }}
-              />
-              <Area
-                type={metric === "impact" ? "linear" : "monotone"}
-                dataKey="count"
-                stroke={metric === "impact" ? "#f0b25a" : "#6ea8fe"}
-                strokeWidth={2}
-                fill="url(#progress-fill)"
-                dot={{
-                  r: metric === "impact" ? 3 : 2.6,
-                  fill: "#0a0c10",
-                  stroke: metric === "impact" ? "#f0b25a" : "#6ea8fe",
-                  strokeWidth: 1.6,
-                }}
-                activeDot={{ r: 4, fill: metric === "impact" ? "#f0b25a" : "#6ea8fe" }}
-                isAnimationActive={false}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
+                )}
+                <XAxis
+                  dataKey="t"
+                  type="number"
+                  scale="time"
+                  domain={xDomain}
+                  tickFormatter={(value: number) => axisTick(value, span)}
+                  tick={{ fill: "#777777", fontSize: 10 }}
+                  axisLine={{ stroke: "#262626" }}
+                  tickLine={false}
+                  tickCount={6}
+                  minTickGap={56}
+                  tickMargin={8}
+                />
+                <YAxis
+                  allowDecimals={false}
+                  domain={[0, niceMax(peak)]}
+                  tick={{ fill: "#777777", fontSize: 10 }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={36}
+                  tickFormatter={compact}
+                />
+                <Tooltip
+                  content={<TrendTip mode={mode} />}
+                  cursor={{ stroke: "#4a4a4a", strokeWidth: 1, strokeDasharray: "3 4" }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="impact"
+                  connectNulls
+                  stroke="#ededed"
+                  strokeWidth={2}
+                  fill="url(#impact-fill)"
+                  dot={renderDot}
+                  activeDot={{
+                    r: 4.2,
+                    fill: "#ededed",
+                    stroke: "#0d0d0d",
+                    strokeWidth: 2,
+                  }}
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+            {canPan && (
+              <span className="trend-hint">
+                <MoveHorizontal size={11} /> 按住拖拽
+              </span>
+            )}
           </div>
+
+          {canPan && (
+            <div
+              className="trend-brush is-pannable"
+              ref={brushRef}
+              onPointerDown={onBrushDown}
+              onPointerMove={onBrushMove}
+              onPointerUp={onBrushUp}
+              onPointerCancel={onBrushUp}
+              title="拖拽窗口平移 · 拖两端调整范围 · 点击空白处跳转"
+            >
+            <svg viewBox="0 0 1000 34" preserveAspectRatio="none" aria-hidden>
+                <defs>
+                  <linearGradient id="brush-fill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#9a9a9a" stopOpacity={0.2} />
+                    <stop offset="100%" stopColor="#9a9a9a" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <polygon
+                  points={`0,34 ${brushPoints} 1000,34`}
+                  fill="url(#brush-fill)"
+                />
+                <polyline
+                  points={brushPoints}
+                  fill="none"
+                  stroke="#6f6f6f"
+                  strokeWidth={1}
+                  vectorEffect="non-scaling-stroke"
+                />
+              </svg>
+              <div
+                className="trend-window"
+                style={{
+                  left: `${brushLeft * 100}%`,
+                  width: `${Math.max(1.5, (brushRight - brushLeft) * 100)}%`,
+                }}
+              >
+                <span className="trend-grip left" />
+                <span className="trend-grip right" />
+              </div>
+            </div>
+          )}
+
+          <div className="chart-foot">
+            <span>
+              {canPan
+                ? "拖拽平移 · 滚轮缩放 · 双击复位"
+                : "全部数据已显示 · 滚轮缩放后可拖拽"}
+            </span>
+            <span className="chart-range">
+              {total
+                ? `${range.start + 1}-${Math.min(range.start + range.size, total)} / ${total}${
+                    mode === "commits" ? " 天" : ""
+                  }`
+                : "0"}
+            </span>
+          </div>
+          </>
         )}
       </div>
 

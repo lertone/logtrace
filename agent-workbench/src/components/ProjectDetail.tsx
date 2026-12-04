@@ -1,0 +1,54 @@
+import { ChevronLeft, FolderOpen } from "lucide-react";
+import type { ProjectView, Snapshot } from "../lib/types";
+import { shortPath } from "../lib/format";
+import { Progress } from "../pages/Progress";
+
+export function ProjectDetail({
+  project,
+  snapshot,
+  onBack,
+  onOpenPath,
+  notify,
+}: {
+  project: ProjectView;
+  snapshot: Snapshot;
+  onBack: () => void;
+  onOpenPath: (path: string) => void;
+  notify: (kind: "ok" | "error" | "info", message: string) => void;
+}) {
+  return (
+    <div>
+      <div className="detail-page-bar">
+        <button className="btn ghost sm" onClick={onBack}>
+          <ChevronLeft size={13} /> 返回项目
+        </button>
+        <span className="detail-page-crumb">项目详情</span>
+        <span
+          className="detail-page-name"
+          title={project.alias ? `${project.alias}（${project.name}）` : project.name}
+        >
+          {project.alias || project.name}
+        </span>
+        <span className="detail-page-path" title={project.path}>
+          {shortPath(project.path, 72)}
+        </span>
+        <button
+          className="btn ghost sm detail-page-open"
+          onClick={() => onOpenPath(project.path)}
+          title="打开项目目录"
+        >
+          <FolderOpen size={12} /> 打开目录
+        </button>
+      </div>
+
+      <Progress
+        embedded
+        snapshot={snapshot}
+        selectedProjectId={project.id}
+        onSelectProject={() => {}}
+        onOpenPath={onOpenPath}
+        notify={notify}
+      />
+    </div>
+  );
+}

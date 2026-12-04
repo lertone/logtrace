@@ -1,6 +1,7 @@
+import { useEffect, useRef } from "react";
 import { Clock3, Coins, FolderOpen } from "lucide-react";
-import type { Snapshot } from "../lib/types";
-import { fmtTokens, shortPath, timeAgo } from "../lib/format";
+import type { Snapshot, UsagePoint } from "../lib/types";
+import { fmtTokens, timeAgo } from "../lib/format";
 
 function fmtDuration(minutes: number): string {
   if (!minutes || minutes <= 0) return "—";
@@ -8,6 +9,66 @@ function fmtDuration(minutes: number): string {
   const hours = minutes / 60;
   if (hours < 24) return `${hours.toFixed(1)} 小时`;
   return `${(hours / 24).toFixed(1)} 天`;
+}
+
+function UsageBars({ points }: { points: UsagePoint[] }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; left: number } | null>(null);
+  const recent = points.slice(-30);
+
+  useEffect(() => {
+    const node = ref.current;
+    if (node) node.scrollLeft = node.scrollWidth;
+  }, [recent.length]);
+
+  if (recent.length === 0) {
+    return <div className="usage-bars usage-bars-empty" aria-hidden />;
+  }
+
+  const max = Math.max(1, ...recent.map((point) => point.tokens));
+
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    const node = ref.current;
+    if (!node || node.scrollWidth <= node.clientWidth) return;
+    drag.current = { x: event.clientX, left: node.scrollLeft };
+    node.setPointerCapture(event.pointerId);
+  };
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const node = ref.current;
+    const start = drag.current;
+    if (!node || !start) return;
+    node.scrollLeft = start.left - (event.clientX - start.x);
+  };
+  const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    drag.current = null;
+    const node = ref.current;
+    if (node?.hasPointerCapture(event.pointerId)) {
+      node.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  return (
+    <div
+      className="usage-bars"
+      ref={ref}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      title="按住拖动查看更早的用量"
+    >
+      {recent.map((point) => (
+        <span
+          key={point.date}
+          className={`bar${point.tokens > 0 ? "" : " zero"}`}
+          style={{
+            height: `${Math.max(2, Math.round((point.tokens / max) * 100))}%`,
+          }}
+          title={`${point.date} · ${fmtTokens(point.tokens)} tok · ${point.calls} 次调用`}
+        />
+      ))}
+    </div>
+  );
 }
 
 export function Usage({
@@ -33,20 +94,26 @@ export function Usage({
 
   return (
     <div>
-      <div className="toolbar">
-        <div className="toolbar-left">
-          <span className="chip violet">{fmtTokens(totalTokens)} tok</span>
-          <span className="chip mono">{totalCalls} 次调用</span>
-          {localTotal > 0 && (
-            <span className="chip muted" title="Agent 会话日志里的本地计数，仅作参考">
-              本地会话 {fmtTokens(localTotal)} tok
-            </span>
-          )}
-          {unobserved > 0 && <span className="chip warn">{unobserved} 次未计量</span>}
-          <span className="chip accent">
-            <Clock3 size={11} /> 平均待办周期 {fmtDuration(overallAvg)}
-          </span>
-          <span className="chip muted">{doneTodos.length} 条已完成待办</span>
+      <div className="stat-strip usage-stats">
+        <div className="stat-seg">
+          <span className="stat-label">网关 Token</span>
+          <span className="stat-num">{fmtTokens(totalTokens)}</span>
+          <span className="stat-seg-foot">{totalCalls} 次调用</span>
+        </div>
+        <div className="stat-seg">
+          <span className="stat-label">本地会话</span>
+          <span className="stat-num">{fmtTokens(localTotal)}</span>
+          <span className="stat-seg-foot">未经网关，仅作参考</span>
+        </div>
+        <div className="stat-seg">
+          <span className="stat-label">平均待办周期</span>
+          <span className="stat-num">{fmtDuration(overallAvg)}</span>
+          <span className="stat-seg-foot">{doneTodos.length} 条已完成待办</span>
+        </div>
+        <div className="stat-seg">
+          <span className="stat-label">未计量调用</span>
+          <span className="stat-num">{unobserved}</span>
+          <span className="stat-seg-foot">上游没有返回 usage</span>
         </div>
       </div>
 
@@ -61,7 +128,7 @@ export function Usage({
           <p>登记项目并执行待办后，这里会显示每个项目的 Token 和待办周期。</p>
         </div>
       ) : (
-        <div className="version-list">
+        <div className="usage-list">
           {snapshot.projects.map((project) => {
             const usageItem = usage.find(
               (item) => item.projectId === project.id || item.project === project.name,
@@ -69,61 +136,75 @@ export function Usage({
             const timingItem = timing.find(
               (item) => item.projectId === project.id || item.project === project.name,
             );
+            const agentLine =
+              usageItem && usageItem.calls > 0
+                ? `网关 ${usageItem.calls} 次 · ${
+                    usageItem.agents
+                      .map((agent) => `${agent.agent} ${fmtTokens(agent.tokens)}`)
+                      .join(" / ") || "Agent 未知"
+                  }`
+                : project.tokens > 0
+                  ? `本地会话 ${fmtTokens(project.tokens)} tok · ${project.tokenSessions} 个会话（未经网关）`
+                  : "未经过网关，暂无 Token 数据";
+            const timingLine = timingItem
+              ? `待办 ${timingItem.openTodos} 未开始 / ${timingItem.doingTodos} 进行中 / ${
+                  timingItem.doneTodos
+                } 已完成 · 平均周期 ${fmtDuration(timingItem.avgMinutes)}${
+                  timingItem.lastDoneAt
+                    ? ` · 最近完成 ${timeAgo(timingItem.lastDoneAt)}（${fmtDuration(
+                        timingItem.lastMinutes,
+                      )}）`
+                    : ""
+                }`
+              : "暂无待办数据";
+
             return (
-              <div className="version-row" key={project.id}>
-                <div className="version-main">
-                  <strong>{project.alias || project.name}</strong>
-                  <span className="mono" title={project.path}>
-                    <FolderOpen size={11} /> {shortPath(project.path, 64)}
-                  </span>
-                  <span>
-                    {usageItem && usageItem.calls > 0
-                      ? `${usageItem.calls} 次调用 · ${
-                          usageItem.agents
-                            .map((agent) => `${agent.agent} ${fmtTokens(agent.tokens)}`)
-                            .join(" / ") || "Agent 未知"
-                        }`
-                      : project.tokens > 0
-                        ? `本地会话记录 ${fmtTokens(project.tokens)} tok（${project.tokenSessions} 个会话，未经网关）`
-                        : "未经过网关，暂无 Token 数据"}
-                  </span>
-                  <span>
-                    {timingItem
-                      ? `待办 ${timingItem.openTodos} 待处理 / ${timingItem.doingTodos} 进行中 / ${timingItem.doneTodos} 已完成 · 平均周期 ${fmtDuration(
-                          timingItem.avgMinutes,
-                        )}${
-                          timingItem.lastDoneAt
-                            ? ` · 最近完成 ${timeAgo(timingItem.lastDoneAt)}（${fmtDuration(
-                                timingItem.lastMinutes,
-                              )}）`
-                            : ""
-                        }`
-                      : "暂无待办数据"}
-                  </span>
+              <div className="usage-card" key={project.id}>
+                <div className="usage-card-main">
+                  <div className="usage-card-top">
+                    <strong>{project.alias || project.name}</strong>
+                    {usageItem && usageItem.totalTokens > 0 ? (
+                      <span className="chip violet">
+                        <Coins size={11} /> {fmtTokens(usageItem.totalTokens)} tok
+                      </span>
+                    ) : project.tokens > 0 ? (
+                      <span
+                        className="chip muted"
+                        title={`来自 ${project.tokenSessions} 个本地会话，未经网关，仅供参考`}
+                      >
+                        <Coins size={11} /> 本地 {fmtTokens(project.tokens)} tok
+                      </span>
+                    ) : (
+                      <span className="chip muted">
+                        <Coins size={11} /> — tok
+                      </span>
+                    )}
+                    {usageItem && usageItem.unobservedCalls > 0 && (
+                      <span className="chip warn">{usageItem.unobservedCalls} 次未计量</span>
+                    )}
+                  </div>
+                  <button
+                    className="usage-path"
+                    title={project.path}
+                    onClick={() => onOpenPath(project.path)}
+                  >
+                    <FolderOpen size={11} />
+                    <span>{project.path}</span>
+                  </button>
+                  <div className="usage-line">
+                    <span className="usage-line-text" title={agentLine}>
+                      {agentLine}
+                    </span>
+                  </div>
+                  <div className="usage-line">
+                    <Clock3 size={11} />
+                    <span className="usage-line-text" title={timingLine}>
+                      {timingLine}
+                    </span>
+                  </div>
                 </div>
-                <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-                  {usageItem && usageItem.totalTokens > 0 ? (
-                    <span className="chip violet">
-                      <Coins size={11} /> {fmtTokens(usageItem.totalTokens)} tok
-                    </span>
-                  ) : project.tokens > 0 ? (
-                    <span
-                      className="chip muted"
-                      title={`来自 ${project.tokenSessions} 个本地会话，未经网关，仅供参考`}
-                    >
-                      <Coins size={11} /> 本地 {fmtTokens(project.tokens)} tok
-                    </span>
-                  ) : (
-                    <span className="chip muted">
-                      <Coins size={11} /> — tok
-                    </span>
-                  )}
-                  {usageItem && usageItem.unobservedCalls > 0 && (
-                    <span className="chip warn">{usageItem.unobservedCalls} 次未计量</span>
-                  )}
-                  <span className="chip accent">
-                    <Clock3 size={11} /> {fmtDuration(timingItem?.avgMinutes ?? 0)}
-                  </span>
+                <div className="usage-card-chart">
+                  <UsageBars points={usageItem?.series ?? []} />
                 </div>
               </div>
             );
@@ -135,28 +216,30 @@ export function Usage({
         <h2>口径</h2>
       </div>
       <div className="panel">
-        <div className="panel-body muted small" style={{ lineHeight: 1.8, paddingTop: 10 }}>
+        <div className="panel-body usage-notes">
           <div>
-            <strong>Token：</strong>来自本地网关的请求级 usage，归属键是项目；换 Agent
-            后继续累加到同一项目。上游没返回 usage 的请求记为「未计量」，不计入权威总量。
+            <strong>Token</strong>
+            来自本地网关的请求级 usage，按项目归属；上游没返回 usage 的请求记为「未计量」，
+            不计入权威总量。
           </div>
           <div>
-            <strong>本地会话：</strong>WorkBuddy、Cindy 等不经过网关的 Agent，会读取其本地会话日志里的
-            token 计数并标为「本地」。它只作参考；同一项目同时有网关数据时，以网关为准。
+            <strong>本地会话</strong>
+            WorkBuddy、Cindy 等不经过网关的 Agent，读取本地会话日志里的计数并标为「本地」，
+            只作参考；有网关数据时以网关为准。
           </div>
           <div>
-            <strong>耗时：</strong>待办从创建到回写 done 的周期，直接从账本推导，不依赖 Agent
-            自报；进行中的任务不计入平均值。
+            <strong>耗时</strong>
+            待办从创建到回写 done 的周期，直接从账本推导；进行中的任务不计入平均值。
           </div>
           <div>
-            <strong>数据位置：</strong>
+            <strong>数据位置</strong>
             <button
               className="chip-btn"
               onClick={() => onOpenPath(snapshot.ledgerPath.replace(/[\\/][^\\/]+$/, ""))}
             >
               打开账本目录
             </button>
-            （调用明细在 llm-calls.jsonl）。
+            调用明细在 llm-calls.jsonl。
           </div>
         </div>
       </div>

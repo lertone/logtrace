@@ -12,6 +12,7 @@ import {
 import type { ProposalView, ScanReport, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
+import { SelectMenu } from "../components/SelectMenu";
 import {
   decisionMeta,
   fmtDateTime,
@@ -133,21 +134,10 @@ export function Approvals({
     <div>
       <div className="threshold-grid">
         <div className="threshold-card">
-          <div className="k">轻量 checkpoint</div>
-          <div className="v">
-            ≤ {snapshot.config.autoAllowMaxLines} 行 且 ≤ {snapshot.config.autoAllowMaxFiles} 文件
-          </div>
-          <span className="chip ok" style={{ marginTop: 8 }}>
-            自动放行
-          </span>
-        </div>
-        <div className="threshold-card">
-          <div className="k">标准提交</div>
-          <div className="v">
-            31–{snapshot.config.splitAboveLines} 行 或 4–{snapshot.config.splitAboveFiles} 文件
-          </div>
-          <span className="chip warn" style={{ marginTop: 8 }}>
-            人工确认
+          <div className="k">不可逆出口</div>
+          <div className="v">push / release 永不自动触发</div>
+          <span className="chip accent" style={{ marginTop: 8 }}>
+            必须人工审批
           </span>
         </div>
         <div className="threshold-card">
@@ -160,36 +150,47 @@ export function Approvals({
           </span>
         </div>
         <div className="threshold-card">
-          <div className="k">不可逆出口</div>
-          <div className="v">push / release 永不自动触发</div>
-          <span className="chip accent" style={{ marginTop: 8 }}>
-            必须人工审批
+          <div className="k">标准提交</div>
+          <div className="v">
+            31–{snapshot.config.splitAboveLines} 行 或 4–{snapshot.config.splitAboveFiles} 文件
+          </div>
+          <span className="chip warn" style={{ marginTop: 8 }}>
+            人工确认
+          </span>
+        </div>
+        <div className="threshold-card">
+          <div className="k">轻量 checkpoint</div>
+          <div className="v">
+            ≤ {snapshot.config.autoAllowMaxLines} 行 且 ≤ {snapshot.config.autoAllowMaxFiles} 文件
+          </div>
+          <span className="chip ok" style={{ marginTop: 8 }}>
+            自动放行
           </span>
         </div>
       </div>
 
-      <div className="panel" style={{ marginBottom: 18 }}>
+      <div className="panel" style={{ marginBottom: 18, overflow: "visible" }}>
         <div className="panel-head">
           <div className="panel-title">
             <ScanSearch size={14} /> 提交前安全扫描
           </div>
           <div className="row">
-            <select
-              className="select"
-              style={{ width: 200, padding: "6px 30px 6px 10px" }}
+            <SelectMenu
               value={scanProjectId}
-              onChange={(e) => {
-                setScanProjectId(e.target.value);
+              options={gitProjects.map((p) => ({
+                value: p.id,
+                label: p.alias || p.name,
+                title: p.name,
+              }))}
+              placeholder={gitProjects.length === 0 ? "没有 Git 项目" : "选择项目"}
+              onChange={(id) => {
+                setScanProjectId(id);
                 setReport(null);
               }}
-            >
-              {gitProjects.length === 0 && <option value="">没有 Git 项目</option>}
-              {gitProjects.map((p) => (
-                <option key={p.id} value={p.id} title={p.name}>
-                  {p.alias || p.name}
-                </option>
-              ))}
-            </select>
+              title="选择要扫描的 Git 项目"
+              width={200}
+              disabled={gitProjects.length === 0}
+            />
             <button
               className="btn primary sm"
               onClick={scan}

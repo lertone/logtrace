@@ -75,6 +75,12 @@ export interface AgentUsage {
   calls: number;
 }
 
+export interface UsagePoint {
+  date: string;
+  tokens: number;
+  calls: number;
+}
+
 export interface ProjectUsage {
   project: string;
   projectId: string;
@@ -86,6 +92,7 @@ export interface ProjectUsage {
   unobservedCalls: number;
   agents: AgentUsage[];
   lastAt: string;
+  series?: UsagePoint[];
 }
 
 export interface ProjectTiming {

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { NotebookPen, RefreshCw } from "lucide-react";
 
 export function TopBar({
@@ -9,7 +10,7 @@ export function TopBar({
   captureDisabled,
 }: {
   title: string;
-  subtitle: string;
+  subtitle: ReactNode;
   refreshing: boolean;
   onRefresh: () => void;
   onQuickCapture: () => void;
@@ -19,7 +20,7 @@ export function TopBar({
     <header className="topbar">
       <div className="topbar-titles">
         <h1>{title}</h1>
-        <p>{subtitle}</p>
+        <div className="topbar-subtitle">{subtitle}</div>
       </div>
       <div className="topbar-actions">
         <button className="btn ghost icon" onClick={onRefresh} title="刷新快照">

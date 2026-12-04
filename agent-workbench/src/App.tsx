@@ -15,7 +15,6 @@ import { Todos } from "./pages/Todos";
 import { Usage } from "./pages/Usage";
 import { Personas } from "./pages/Personas";
 import { Settings } from "./pages/Settings";
-import { Sessions } from "./pages/Sessions";
 import { Assistant } from "./pages/Assistant";
 import { CleanupModal } from "./components/CleanupModal";
 import { useDialog } from "./components/Dialog";
@@ -24,16 +23,16 @@ import type { ProjectView, Snapshot } from "./lib/types";
 
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
   overview: { title: "总览", subtitle: "项目、待办与今天的进展" },
-  sessions: { title: "Agent 会话", subtitle: "本机会话、工作区与 token" },
   progress: { title: "进度", subtitle: "改动强度与 Git 版本节点" },
   todos: { title: "待办", subtitle: "执行、派发与任务级人设" },
   usage: { title: "用量与耗时", subtitle: "按项目累计 Token、Agent 拆分与待办周期" },
   approvals: { title: "审批", subtitle: "提交建议与受控执行" },
-  agents: { title: "Agent 检测", subtitle: "本机 Agent 与指令目标" },
-  personas: { title: "人设与技能", subtitle: "人设池与技能库" },
+  agents: { title: "Agent 检测", subtitle: "本机 Agent、指令目标与最近会话" },
+  personas: { title: "人设池", subtitle: "人设池、文件与 Agent 分配" },
+  skills: { title: "技能库", subtitle: "技能文件与调用方式" },
   assistant: { title: "AI 助手", subtitle: "对话、管理项目与执行任务" },
   projects: { title: "项目", subtitle: "契约、注入与安全守卫" },
-  settings: { title: "设置", subtitle: "模型、GitHub、备份与版本" },
+  settings: { title: "设置", subtitle: "卡片式设置中心，按组进入具体配置" },
 };
 
 export default function App() {
@@ -48,6 +47,14 @@ export default function App() {
   const [selectedProject, setSelectedProject] = useState("");
   const [trash, setTrash] = useState<{ project: ProjectView; until: number } | null>(null);
   const [trashLeft, setTrashLeft] = useState(4);
+  const [personaStats, setPersonaStats] = useState<{
+    pools: number;
+    personas: number;
+  } | null>(null);
+  const [skillStats, setSkillStats] = useState<{
+    skills: number;
+    assignments: number;
+  } | null>(null);
   const toastId = useRef(0);
   const dialog = useDialog();
 
@@ -182,43 +189,10 @@ export default function App() {
     [dialog, notify, refresh],
   );
 
-  const renameTodo = useCallback(
-    async (id: string, content: string) => {
-      const todo = snapshot?.todos.find((t) => t.id === id);
-      if (!todo) return;
-      try {
-        await api.updateTodo(id, todo.status as "open" | "doing" | "done", content);
-        notify("ok", "待办已重命名");
-        await refresh();
-      } catch (e) {
-        notify("error", errText(e));
-      }
-    },
-    [snapshot, notify, refresh],
-  );
-
-  const removeProjectFlow = useCallback(
-    async (project: ProjectView) => {
-      setTrashLeft(4);
-      setTrash({ project, until: Date.now() + 4000 });
-    },
-    [],
-  );
-
-  const exportConversations = useCallback(
-    async (project: ProjectView) => {
-      try {
-        const path = await api.exportProjectConversations(project.id);
-        notify("ok", `已整合「${project.alias || project.name}」的会话与账本`);
-        await openPath(path.replace(/[\\/][^\\/]+$/, ""));
-      } catch (e) {
-        notify("error", errText(e));
-      }
-    },
-    [notify, openPath],
-  );
-
-  const meta = PAGE_META[page];
+  const removeProjectFlow = useCallback((project: ProjectView) => {
+    setTrashLeft(4);
+    setTrash({ project, until: Date.now() + 4000 });
+  }, []);
 
   if (!snapshot) {
     return (
@@ -244,6 +218,36 @@ export default function App() {
       </div>
     );
   }
+
+  const gitCount = snapshot.projects.filter((p) => p.isGit).length;
+  const guardCount = snapshot.projects.filter((p) => p.guardInstalled).length;
+  const meta =
+    page === "projects"
+      ? {
+          title: PAGE_META.projects.title,
+          subtitle: `${snapshot.stats.totalProjects} 个项目 · ${guardCount} 个守卫 · ${gitCount} 个 Git 仓库`,
+        }
+      : page === "personas" && personaStats
+        ? {
+            title: PAGE_META.personas.title,
+            subtitle: (
+              <>
+                <span className="chip accent">{personaStats.pools} 个人设池</span>
+                <span className="chip info">{personaStats.personas} 份人设</span>
+              </>
+            ),
+          }
+        : page === "skills" && skillStats
+          ? {
+              title: PAGE_META.skills.title,
+              subtitle: (
+                <>
+                  <span className="chip accent">{skillStats.skills} 个技能</span>
+                  <span className="chip info">{skillStats.assignments} 次分配</span>
+                </>
+              ),
+            }
+          : PAGE_META[page];
 
   return (
     <div className="app-shell">
@@ -293,17 +297,11 @@ export default function App() {
               onNavigate={setPage}
               onAddProject={addProjectFlow}
               onDiscover={() => setDiscoveryOpen(true)}
-              onQuickCapture={() => setQuickOpen(true)}
-              onOpenPath={openPath}
               onSelectProject={setSelectedProject}
               onDeleteEntry={deleteEntry}
+              onOpenPath={openPath}
               onRemoveProject={removeProjectFlow}
-              onConversations={exportConversations}
-              onRenameTodo={renameTodo}
             />
-          )}
-          {page === "sessions" && (
-            <Sessions snapshot={snapshot} refresh={refresh} notify={notify} />
           )}
           {page === "progress" && (
             <Progress
@@ -329,7 +327,22 @@ export default function App() {
             <Agents snapshot={snapshot} refresh={refresh} notify={notify} />
           )}
           {page === "personas" && (
-            <Personas snapshot={snapshot} notify={notify} onRefresh={refresh} />
+            <Personas
+              snapshot={snapshot}
+              notify={notify}
+              onRefresh={refresh}
+              initialView="personas"
+              onStats={setPersonaStats}
+            />
+          )}
+          {page === "skills" && (
+            <Personas
+              snapshot={snapshot}
+              notify={notify}
+              onRefresh={refresh}
+              initialView="skills"
+              onSkillStats={setSkillStats}
+            />
           )}
           {page === "assistant" && (
             <Assistant

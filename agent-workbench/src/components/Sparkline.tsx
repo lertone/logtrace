@@ -9,8 +9,8 @@ export function Sparkline({ entries }: { entries: LedgerEntry[] }) {
   if (data.length < 2) {
     return (
       <div className="spark-wrap" aria-hidden>
-        <svg width="100%" height="46" preserveAspectRatio="none">
-          <line x1="0" y1="40" x2="100%" y2="40" stroke="#232a36" strokeDasharray="3 4" />
+        <svg width="100%" height="20" preserveAspectRatio="none">
+          <line x1="0" y1="18" x2="100%" y2="18" stroke="#2e2e34" strokeDasharray="3 4" />
         </svg>
       </div>
     );
@@ -22,14 +22,14 @@ export function Sparkline({ entries }: { entries: LedgerEntry[] }) {
         <AreaChart data={data} margin={{ top: 4, right: 4, left: 4, bottom: 0 }}>
           <defs>
             <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#6ea8fe" stopOpacity={0.32} />
-              <stop offset="100%" stopColor="#6ea8fe" stopOpacity={0} />
+              <stop offset="0%" stopColor="#9a9a9a" stopOpacity={0.28} />
+              <stop offset="100%" stopColor="#9a9a9a" stopOpacity={0} />
             </linearGradient>
           </defs>
           <Area
             type="monotone"
             dataKey="v"
-            stroke="#6ea8fe"
+            stroke="#9a9a9a"
             strokeWidth={1.6}
             fill={`url(#${id})`}
             isAnimationActive={false}
