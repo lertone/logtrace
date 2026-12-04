@@ -154,15 +154,19 @@ fn persona_section(agent_id: &str) -> String {
 }
 
 fn skills_section(agent_id: &str) -> String {
-    let list = if agent_id == "__universal__" {
-        crate::skills::list()
-    } else {
-        crate::skills::for_agent(agent_id)
-    };
+    // Only skills assigned to this exact Agent. The universal AGENTS.md used to
+    // list every skill, which let one Agent pick up another Agent's skill.
+    let list = crate::skills::for_agent(agent_id);
     if list.is_empty() {
-        return "**技能索引**：当前没有为该 Agent 分配技能。不要搜索全盘 `skills` 目录，也不要自行读取未列出的 SKILL.md。\n\n".into();
+        return if agent_id == "__universal__" {
+            "**技能白名单**：通用契约不携带技能。不要读取或调用任何 SKILL.md；技能只写入具体 Agent 的契约，禁止借用其他 Agent 的技能。\n\n".into()
+        } else {
+            "**技能白名单**：当前 Agent 没有分配技能。禁止搜索 `skills` 目录，禁止读取任何未列出的 SKILL.md，也不要套用其他 Agent 的技能。\n\n".into()
+        };
     }
-    let mut out = String::from("**技能索引（按需读取，不要一次性展开全部技能）**\n\n");
+    let mut out = String::from(
+        "**技能白名单（只允许使用下列技能；禁止读取未列出的 SKILL.md，禁止套用其他 Agent 的技能）**\n\n",
+    );
     for skill in list {
         out.push_str(&format!(
             "- **{}**：{}（触发：{}）\n  - `{}`\n",
@@ -208,6 +212,30 @@ pub fn runtime_persona(agent_id: &str) -> String {
                 out.push_str(&format!("- `{file}`\n"));
             }
         }
+    }
+    out
+}
+
+/// Skills embedded into the task prompt for GUI agents that cannot open the
+/// skill files. Only this Agent's assigned skills are included.
+pub fn runtime_skills(agent_id: &str) -> String {
+    let list = crate::skills::for_agent(agent_id);
+    if list.is_empty() {
+        return String::new();
+    }
+    let mut out =
+        String::from("\n本次运行可用的技能（只允许使用这些，禁止读取其他 SKILL.md）：\n");
+    let mut budget = 12_000usize;
+    for skill in list {
+        if budget == 0 {
+            break;
+        }
+        let text = crate::skills::excerpt(&skill.content, 3000);
+        budget = budget.saturating_sub(text.chars().count());
+        out.push_str(&format!(
+            "\n<skill name=\"{}\" path=\"{}\">\n{}\n</skill>\n",
+            skill.name, skill.path, text
+        ));
     }
     out
 }
