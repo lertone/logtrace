@@ -97,6 +97,7 @@ fn build_snapshot() -> Result<Snapshot, String> {
         }
     }
     todos::sync_all(&projects_list, &todos);
+    let usage = crate::usage::project_summaries();
 
     let start = entries_visible.len().saturating_sub(800);
     let entries = entries_visible[start..].to_vec();
@@ -125,6 +126,7 @@ fn build_snapshot() -> Result<Snapshot, String> {
         stats,
         config,
         ledger_path: paths::ledger_file().to_string_lossy().into_owned(),
+        usage,
     })
 }
 
