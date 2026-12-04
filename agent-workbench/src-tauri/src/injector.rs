@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const MARKER_CURRENT: &str = "<!-- agent-ledger:contract v3 -->";
+pub const MARKER_CURRENT: &str = "<!-- agent-ledger:contract v4 -->";
 pub const MARKER_PREFIX: &str = "<!-- agent-ledger:contract";
 pub const MARKER_END: &str = "<!-- /agent-ledger:contract -->";
 const LEGACY_TAIL: &str = "没有实质性产出时不要写记录，不要编造未发生的操作。";
@@ -213,7 +213,7 @@ pub fn runtime_persona(agent_id: &str) -> String {
             }
         }
     }
-    out
+    redact_secrets(&out)
 }
 
 /// Skills embedded into the task prompt for GUI agents that cannot open the
@@ -237,7 +237,87 @@ pub fn runtime_skills(agent_id: &str) -> String {
             skill.name, skill.path, text
         ));
     }
-    out
+    redact_secrets(&out)
+}
+
+/// Persona files may contain tokens or keys. They must never be copied into a
+/// project repository or the generated context files verbatim.
+fn redact_secrets(text: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})",
+        )
+        .expect("secret regex")
+    });
+    re.replace_all(text, "[REDACTED]").into_owned()
+}
+
+fn agent_context(agent_id: &str) -> String {
+    let name = if agent_id == "__universal__" {
+        "通用".to_string()
+    } else {
+        let detected = detection::agent_name(agent_id);
+        if detected.is_empty() {
+            agent_id.to_string()
+        } else {
+            detected
+        }
+    };
+    let mut out = format!(
+        "# Agent 上下文 · {name}\n\n> 由 Log Trace 自动生成，请勿编辑，也不要提交到项目仓库。\n> 人设、记忆或技能变更后会自动重写本文件。\n\n"
+    );
+    out.push_str(&persona_section(agent_id));
+    out.push('\n');
+    out.push_str(&skills_section(agent_id));
+    redact_secrets(&out)
+}
+
+/// Regenerate `~/.agent-ledger/agents/*.md` and INDEX.md from the current
+/// persona/skill configuration. Project contracts only point at these files,
+/// so editing a persona never leaves a stale snapshot inside a repository.
+pub fn refresh_agent_contexts(agent_ids: &[String]) -> usize {
+    let dir = paths::agents_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return 0;
+    }
+    let mut written = 0;
+    let mut index = String::from(
+        "# Agent 上下文索引\n\n> 由 Log Trace 生成。先按你的产品名找到对应文件，再完整读取；不要提交到项目仓库。\n\n| Agent | 文件 |\n|---|---|\n",
+    );
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for id in agent_ids {
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let file = format!("{}.md", paths::safe_name(id));
+        let path = dir.join(&file);
+        let content = agent_context(id);
+        if fs::read_to_string(&path).unwrap_or_default() != content {
+            if fs::write(&path, &content).is_ok() {
+                written += 1;
+            }
+        }
+        let name = if id == "__universal__" {
+            "通用".to_string()
+        } else {
+            let detected = detection::agent_name(id);
+            if detected.is_empty() {
+                id.clone()
+            } else {
+                detected
+            }
+        };
+        index.push_str(&format!("| {} (`{}`) | `{}` |\n", name, id, path.display()));
+    }
+    index.push_str("\n匹配不到时只使用项目契约，不要猜测或读取其他 Agent 的文件。\n");
+    let index_path = dir.join("INDEX.md");
+    if fs::read_to_string(&index_path).unwrap_or_default() != index {
+        if fs::write(&index_path, index).is_ok() {
+            written += 1;
+        }
+    }
+    written
 }
 
 fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String {
@@ -249,25 +329,31 @@ fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| format!("{project_name}.todos.md"));
-    let persona = persona_section(agent_id);
-    let skill_index = skills_section(agent_id);
+    let context_path = paths::agents_dir().join(format!("{}.md", paths::safe_name(agent_id)));
+    let context_hint = if agent_id == "__universal__" {
+        "读取 `~/.agent-ledger/agents/INDEX.md`，按你的产品名找到对应文件并完整读取。".to_string()
+    } else {
+        format!(
+            "读取 `~/.agent-ledger/agents/INDEX.md`；本契约对应 `{agent_name}`，通常是 `{}`。如果你实际运行的是别的 Agent，以 INDEX.md 中的文件为准。",
+            context_path.display()
+        )
+    };
     format!(
         r#"{MARKER_CURRENT}
-## Agent Ledger 记账契约（自动记录 · v3）
+## Agent Ledger 记账契约（自动记录 · v4）
 
 > 本小节由 Log Trace 注入，为 `{project_name}` 项目建立记录契约；请保留标记行。
-> 如果界面显示的人设池与本文件不一致，请重新打开本文件或让用户点「同步人设到最近项目」。
+> 契约版本 v4。Log Trace 启动或刷新时会自动替换本段，不需要手工维护。
 
 **会话开始时**
 
 1. 读取 `~/.agent-ledger/inbox/{brief_name}`（若存在），执行其中未完成的交代。
 2. 读取 `~/.agent-ledger/inbox/{todos_name}`（若存在），这是当前待办清单，每条都带有 `todo:<id>`。
-3. 读取下方「人设与技能」中的共享人设、你的专属记忆、技能索引和附件路径后再开始工作。技能索引为空就跳过；附件只在任务需要时按列出的绝对路径读取，禁止全盘搜索人设或技能文件。
+3. 读取你的 Agent 上下文文件（人设、专属记忆、技能）。该文件由 Log Trace 维护，会随配置自动更新；不要把它复制进项目，也不要提交到 Git。
 
-**人设与技能（必须读取）**
+**你的 Agent 上下文**
 
-{persona}
-{skill_index}
+{context_hint}
 **待办状态回写**：开始处理某条待办时，追加一条
 `{{"timestamp":"ISO8601","project":"{project_name}","agent":"{agent_name}","type":"todo_update","todo_id":"<id>","status":"doing"}}`；
 完成后追加同样结构、`status` 为 `"done"` 的记录。不要修改 ledger.jsonl 中已有的行。

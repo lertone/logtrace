@@ -62,6 +62,13 @@ pub fn skills_dir() -> PathBuf {
     ledger_home().join("skills")
 }
 
+/// Generated per-agent context files (persona, memory, skills). Project
+/// contracts point here instead of embedding a snapshot, so editing a persona
+/// never leaves stale text inside a repository.
+pub fn agents_dir() -> PathBuf {
+    ledger_home().join("agents")
+}
+
 pub fn task_personas_file() -> PathBuf {
     ledger_home().join("task-personas.json")
 }
@@ -100,6 +107,7 @@ pub fn ensure_dirs() -> io::Result<()> {
         personas_dir(),
         personas_assets_dir(),
         skills_dir(),
+        agents_dir(),
         security_dir(),
         inbox_dir(),
     ] {
