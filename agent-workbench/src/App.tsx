@@ -12,6 +12,7 @@ import { Approvals } from "./pages/Approvals";
 import { Agents } from "./pages/Agents";
 import { Projects } from "./pages/Projects";
 import { Todos } from "./pages/Todos";
+import { Usage } from "./pages/Usage";
 import { Personas } from "./pages/Personas";
 import { Settings } from "./pages/Settings";
 import { Sessions } from "./pages/Sessions";
@@ -26,6 +27,7 @@ const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
   sessions: { title: "Agent 会话", subtitle: "本机会话、工作区与 token" },
   progress: { title: "进度", subtitle: "改动强度与 Git 版本节点" },
   todos: { title: "待办", subtitle: "执行、派发与任务级人设" },
+  usage: { title: "用量与耗时", subtitle: "按项目累计 Token、Agent 拆分与待办周期" },
   approvals: { title: "审批", subtitle: "提交建议与受控执行" },
   agents: { title: "Agent 检测", subtitle: "本机 Agent 与指令目标" },
   personas: { title: "人设与技能", subtitle: "人设池与技能库" },
@@ -336,6 +338,9 @@ export default function App() {
               onOpenSettings={() => setPage("settings")}
               onRefresh={refresh}
             />
+          )}
+          {page === "usage" && (
+            <Usage snapshot={snapshot} onOpenPath={openPath} />
           )}
           {page === "projects" && (
             <Projects

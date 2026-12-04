@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Sparkles,
   Terminal,
+  Timer,
   Users,
 } from "lucide-react";
 import type { Snapshot } from "../lib/types";
@@ -22,6 +23,7 @@ export type Page =
   | "sessions"
   | "progress"
   | "todos"
+  | "usage"
   | "approvals"
   | "agents"
   | "personas"
@@ -43,6 +45,7 @@ const NAV_GROUPS: {
       { id: "projects", label: "项目", icon: FolderCog },
       { id: "todos", label: "待办", icon: ListTodo },
       { id: "progress", label: "进度", icon: LineChart },
+      { id: "usage", label: "用量与耗时", icon: Timer },
       { id: "approvals", label: "审批", icon: ShieldCheck },
     ],
   },
