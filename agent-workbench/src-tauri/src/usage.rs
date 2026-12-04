@@ -214,3 +214,45 @@ pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
 pub fn project_summaries() -> Vec<ProjectUsage> {
     summarize(&load_calls())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(project: &str, agent: &str, input: i64, output: i64, observed: bool) -> LlmCall {
+        LlmCall {
+            project: project.into(),
+            agent: agent.into(),
+            input_tokens: input,
+            output_tokens: output,
+            total_tokens: input + output,
+            observed,
+            status: 200,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn summary_keeps_project_totals_across_agent_handover() {
+        let calls = vec![
+            call("demo", "Claude Code", 100, 50, true),
+            call("demo", "Codex", 200, 80, true),
+            LlmCall {
+                project: "demo".into(),
+                agent: "Copilot".into(),
+                estimated: true,
+                status: 200,
+                ..Default::default()
+            },
+        ];
+        let summary = summarize(&calls);
+        assert_eq!(summary.len(), 1);
+        let demo = &summary[0];
+        assert_eq!(demo.total_tokens, 430);
+        assert_eq!(demo.calls, 3);
+        assert_eq!(demo.estimated_calls, 1);
+        assert_eq!(demo.unobserved_calls, 1);
+        assert_eq!(demo.agents.len(), 3);
+        assert_eq!(demo.agents[0].agent, "Codex");
+    }
+}
