@@ -1706,6 +1706,44 @@ fn opencode_messages(db_path: &Path, session_id: &str, limit: usize) -> Vec<Chat
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jsonl_transcript_is_extracted() {
+        let path = std::env::temp_dir().join("logtrace-session-test.jsonl");
+        let body = r#"{"type":"user","message":{"role":"user","content":"帮我改登录页"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"已改好"}]}}
+{"type":"user","message":{"role":"user","content":"<system-reminder>noise</system-reminder>"}}
+"#;
+        fs::write(&path, body).unwrap();
+        let messages = jsonl_messages(&path, 10);
+        let _ = fs::remove_file(&path);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, "user");
+        assert!(messages[1].text.contains("已改好"));
+    }
+
+    #[test]
+    fn copilot_turns_are_extracted() {
+        let path = std::env::temp_dir().join("logtrace-copilot-test.db");
+        let _ = fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE turns (session_id TEXT, turn_index INTEGER, user_message TEXT, assistant_response TEXT);
+                 INSERT INTO turns VALUES ('s1', 0, '你好', '你好呀');",
+            )
+            .unwrap();
+        }
+        let messages = copilot_messages(&path, "s1", 10);
+        let _ = fs::remove_file(&path);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].text, "你好呀");
+    }
+}
+
 pub fn scan() -> Vec<AgentSession> {
     if let Ok(c) = cache().lock() {
         if let Some((at, list)) = c.as_ref() {
