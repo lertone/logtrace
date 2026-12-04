@@ -1611,6 +1611,101 @@ fn jsonl_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
     out
 }
 
+fn copilot_messages(db_path: &Path, session_id: &str, limit: usize) -> Vec<ChatMessage> {
+    use rusqlite::OpenFlags;
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Vec::new();
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT user_message, assistant_response FROM turns WHERE session_id = ?1 ORDER BY turn_index ASC",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([session_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (user, assistant) in rows.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let user = clean_chat_text(&user, "user");
+        if !user.is_empty() {
+            out.push(ChatMessage {
+                role: "user".into(),
+                text: user,
+            });
+        }
+        let assistant = clean_chat_text(&assistant, "assistant");
+        if !assistant.is_empty() {
+            out.push(ChatMessage {
+                role: "assistant".into(),
+                text: assistant,
+            });
+        }
+    }
+    out
+}
+
+fn opencode_messages(db_path: &Path, session_id: &str, limit: usize) -> Vec<ChatMessage> {
+    use rusqlite::OpenFlags;
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Vec::new();
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT m.data, p.data FROM part p JOIN message m ON m.id = p.message_id \
+         WHERE p.session_id = ?1 ORDER BY p.time_created ASC, p.id ASC",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([session_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (message_raw, part_raw) in rows.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(&message_raw) else {
+            continue;
+        };
+        let Ok(part) = serde_json::from_str::<Value>(&part_raw) else {
+            continue;
+        };
+        if part.get("type").and_then(|x| x.as_str()) != Some("text") {
+            continue;
+        }
+        let role = message
+            .get("role")
+            .and_then(|x| x.as_str())
+            .unwrap_or("assistant");
+        let Some(text) = part.get("text").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let text = clean_chat_text(text, role);
+        if text.is_empty() {
+            continue;
+        }
+        out.push(ChatMessage {
+            role: role.to_string(),
+            text,
+        });
+    }
+    out
+}
+
 pub fn scan() -> Vec<AgentSession> {
     if let Ok(c) = cache().lock() {
         if let Some((at, list)) = c.as_ref() {
