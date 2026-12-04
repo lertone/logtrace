@@ -304,6 +304,84 @@ fn newest_files(dir: &Path, ext: &str, limit: usize) -> Vec<PathBuf> {
     files.into_iter().take(limit).map(|(_, p)| p).collect()
 }
 
+/// Cache a full-file token sum by mtime+size. WorkBuddy and Cindy record usage
+/// on every step, so the head-only metadata scan cannot produce a total.
+fn cached_file_total(path: &Path, compute: fn(&Path) -> i64) -> i64 {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64, i64)>>> = OnceLock::new();
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
+    let Ok(modified) = meta.modified() else {
+        return 0;
+    };
+    let stamp = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let len = meta.len();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some((m, l, total)) = map.get(path) {
+            if *m == stamp && *l == len {
+                return *total;
+            }
+        }
+    }
+    let total = compute(path);
+    if let Ok(mut map) = cache.lock() {
+        map.insert(path.to_path_buf(), (stamp, len, total));
+    }
+    total
+}
+
+fn each_jsonl(path: &Path, mut visit: impl FnMut(&Value)) {
+    let Ok(file) = File::open(path) else {
+        return;
+    };
+    let reader = BufReader::new(file);
+    for line in reader.lines().flatten() {
+        if let Ok(value) = serde_json::from_str::<Value>(&line) {
+            visit(&value);
+        }
+    }
+}
+
+fn sum_workbuddy_tokens(path: &Path) -> i64 {
+    let mut total = 0i64;
+    each_jsonl(path, |value| {
+        let Some(provider) = value.get("providerData") else {
+            return;
+        };
+        let usage_total = provider
+            .get("usage")
+            .and_then(|usage| usage.get("totalTokens"))
+            .and_then(|x| x.as_i64());
+        let raw_total = provider
+            .get("rawUsage")
+            .and_then(|usage| usage.get("total_tokens"))
+            .and_then(|x| x.as_i64());
+        total += usage_total.or(raw_total).unwrap_or(0);
+    });
+    total
+}
+
+fn sum_cindy_tokens(path: &Path) -> i64 {
+    let mut total = 0i64;
+    each_jsonl(path, |value| {
+        let usage = value
+            .get("message")
+            .and_then(|message| message.get("usage"))
+            .or_else(|| value.get("usage"));
+        let Some(usage) = usage else { return };
+        let total_tokens = usage.get("totalTokens").and_then(|x| x.as_i64());
+        total += total_tokens.unwrap_or_else(|| {
+            usage.get("input").and_then(|x| x.as_i64()).unwrap_or(0)
+                + usage.get("output").and_then(|x| x.as_i64()).unwrap_or(0)
+        });
+    });
+    total
+}
+
 fn parse_workbuddy_file(path: &Path, agent_id: &str, agent_name: &str) -> Option<AgentSession> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file.take(256 * 1024));
@@ -392,9 +470,14 @@ fn scan_workbuddy(out: &mut Vec<AgentSession>, dir: PathBuf, agent_id: &str, age
     if !dir.is_dir() {
         return;
     }
-    for file in newest_files(&dir, "jsonl", 80) {
-        if let Some(s) = parse_workbuddy_file(&file, agent_id, agent_name) {
-            out.push(s);
+    // Token totals require a full-file scan, so only the newest sessions pay
+    // that cost; older entries keep metadata but report 0.
+    for (index, file) in newest_files(&dir, "jsonl", 80).into_iter().enumerate() {
+        if let Some(mut session) = parse_workbuddy_file(&file, agent_id, agent_name) {
+            if index < 24 {
+                session.tokens = cached_file_total(&file, sum_workbuddy_tokens);
+            }
+            out.push(session);
         }
     }
 }
@@ -861,7 +944,7 @@ fn scan_cindy(out: &mut Vec<AgentSession>) {
         if !dir.is_dir() {
             continue;
         }
-        for file in newest_files(&dir, "jsonl", 80) {
+        for (index, file) in newest_files(&dir, "jsonl", 80).into_iter().enumerate() {
             let Ok(file_handle) = File::open(&file) else { continue };
             let reader = BufReader::new(file_handle.take(256 * 1024));
             let mut cwd = String::new();
@@ -938,7 +1021,11 @@ fn scan_cindy(out: &mut Vec<AgentSession>) {
                 updated_at: iso_mtime(&file),
                 message_count: count,
                 source: file.to_string_lossy().into_owned(),
-                tokens: 0,
+                tokens: if index < 24 {
+                    cached_file_total(&file, sum_cindy_tokens)
+                } else {
+                    0
+                },
             });
         }
     }
@@ -1741,6 +1828,32 @@ mod tests {
         let _ = fs::remove_file(&path);
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].text, "你好呀");
+    }
+
+    #[test]
+    fn workbuddy_and_cindy_usage_totals_are_summed() {
+        let workbuddy = std::env::temp_dir().join("logtrace-workbuddy-test.jsonl");
+        fs::write(
+            &workbuddy,
+            r#"{"providerData":{"usage":{"totalTokens":100}}}
+{"providerData":{"rawUsage":{"total_tokens":50}}}
+{"providerData":{}}
+"#,
+        )
+        .unwrap();
+        assert_eq!(sum_workbuddy_tokens(&workbuddy), 150);
+        let _ = fs::remove_file(&workbuddy);
+
+        let cindy = std::env::temp_dir().join("logtrace-cindy-test.jsonl");
+        fs::write(
+            &cindy,
+            r#"{"message":{"usage":{"totalTokens":30}}}
+{"message":{"usage":{"input":10,"output":5}}}
+"#,
+        )
+        .unwrap();
+        assert_eq!(sum_cindy_tokens(&cindy), 45);
+        let _ = fs::remove_file(&cindy);
     }
 }
 
