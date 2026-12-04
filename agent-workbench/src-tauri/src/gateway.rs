@@ -1,9 +1,8 @@
-use crate::models::LedgerEntry;
-use crate::paths;
+use crate::usage;
 use serde::Serialize;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static PORT: AtomicU16 = AtomicU16::new(0);
@@ -26,11 +25,8 @@ pub struct GatewayStatus {
     pub anthropic_upstream: String,
     pub requests_today: usize,
     pub tokens_today: i64,
+    pub estimated_today: usize,
     pub detail: String,
-}
-
-fn usage_file() -> std::path::PathBuf {
-    paths::ledger_home().join("gateway-usage.jsonl")
 }
 
 fn slug(value: &str) -> String {
@@ -81,7 +77,7 @@ pub fn status() -> GatewayStatus {
     let config = crate::ledger::load_config();
     let port = PORT.load(Ordering::Relaxed);
     let running = RUNNING.load(Ordering::Relaxed);
-    let (requests, tokens) = usage_today();
+    let (requests, tokens, estimated) = usage::today();
     GatewayStatus {
         running,
         port,
@@ -99,8 +95,9 @@ pub fn status() -> GatewayStatus {
         anthropic_upstream: config.gateway_anthropic_upstream.clone(),
         requests_today: requests,
         tokens_today: tokens,
+        estimated_today: estimated,
         detail: if running {
-            "网关运行中；Log Trace 启动的 CLI 会自动走项目专属地址。".into()
+            "网关运行中；Log Trace 启动的 CLI 会自动走项目专属地址。按项目累计的 Token 见项目页。".into()
         } else if config.gateway_enabled {
             "配置已开启，但端口未监听；可在设置里重新启动。".into()
         } else {
@@ -109,30 +106,99 @@ pub fn status() -> GatewayStatus {
     }
 }
 
-fn usage_today() -> (usize, i64) {
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let Ok(text) = std::fs::read_to_string(usage_file()) else {
-        return (0, 0);
+fn provider_of(upstream: &str) -> String {
+    upstream
+        .split("://")
+        .nth(1)
+        .unwrap_or(upstream)
+        .split('/')
+        .next()
+        .unwrap_or(upstream)
+        .to_string()
+}
+
+fn infer_agent(user_agent: &str) -> String {
+    let ua = user_agent.to_lowercase();
+    for (needle, name) in [
+        ("claude", "Claude Code"),
+        ("codex", "Codex"),
+        ("copilot", "Copilot"),
+        ("cursor", "Cursor"),
+        ("trae", "Trae"),
+        ("qoder", "Qoder"),
+        ("continue", "Continue"),
+        ("aider", "Aider"),
+        ("cline", "Cline"),
+    ] {
+        if ua.contains(needle) {
+            return name.to_string();
+        }
+    }
+    "Gateway".to_string()
+}
+
+fn usage_from_value(value: &serde_json::Value) -> (i64, i64, bool) {
+    let Some(usage) = value.get("usage") else {
+        return (0, 0, false);
     };
-    let mut requests = 0usize;
-    let mut tokens = 0i64;
+    let input = usage
+        .get("prompt_tokens")
+        .or_else(|| usage.get("input_tokens"))
+        .and_then(|x| x.as_i64());
+    let output = usage
+        .get("completion_tokens")
+        .or_else(|| usage.get("output_tokens"))
+        .and_then(|x| x.as_i64());
+    if input.is_none() && output.is_none() {
+        return (0, 0, false);
+    }
+    (input.unwrap_or(0), output.unwrap_or(0), true)
+}
+
+/// Parse usage out of a buffered SSE body. OpenAI-compatible providers put the
+/// final usage in the last chunk; Anthropic splits it across `message_start`
+/// (input) and `message_delta` (output). Taking the max of every observed value
+/// covers both shapes, including cumulative deltas.
+fn parse_sse_usage(bytes: &[u8]) -> (i64, i64, String, bool) {
+    let text = String::from_utf8_lossy(bytes);
+    let mut input = 0i64;
+    let mut output = 0i64;
+    let mut model = String::new();
+    let mut found = false;
     for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Some(data) = line.trim_start().strip_prefix("data:") else {
             continue;
         };
-        if !v
-            .get("timestamp")
-            .and_then(|x| x.as_str())
-            .map(|s| s.starts_with(&today))
-            .unwrap_or(false)
-        {
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
             continue;
         }
-        requests += 1;
-        tokens += v.get("input_tokens").and_then(|x| x.as_i64()).unwrap_or(0)
-            + v.get("output_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
+            continue;
+        };
+        let model_value = value
+            .get("model")
+            .or_else(|| value.get("message").and_then(|m| m.get("model")))
+            .and_then(|x| x.as_str());
+        if let Some(name) = model_value {
+            if !name.is_empty() {
+                model = name.to_string();
+            }
+        }
+        let usage_value = value
+            .get("usage")
+            .cloned()
+            .or_else(|| value.get("message").map(|m| m.get("usage").cloned().unwrap_or_default()));
+        if let Some(usage_value) = usage_value {
+            let (i, o, ok) = usage_from_value(&serde_json::json!({ "usage": usage_value }));
+            if ok {
+                found = true;
+                input = input.max(i);
+                output = output.max(o);
+            }
+        }
     }
-    (requests, tokens)
+    (input, output, model, found)
 }
 
 fn record(project: &str, model: &str, input: i64, output: i64, agent: &str) {
