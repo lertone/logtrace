@@ -125,3 +125,92 @@ pub fn load_calls() -> Vec<LlmCall> {
         .filter_map(|line| serde_json::from_str::<LlmCall>(line).ok())
         .collect()
 }
+
+pub fn today() -> (usize, i64, usize) {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut requests = 0usize;
+    let mut tokens = 0i64;
+    let mut estimated = 0usize;
+    for call in load_calls() {
+        if !call.timestamp.starts_with(&today) {
+            continue;
+        }
+        requests += 1;
+        tokens += call.total_tokens.max(call.input_tokens + call.output_tokens);
+        if call.estimated {
+            estimated += 1;
+        }
+    }
+    (requests, tokens, estimated)
+}
+
+fn project_id_of(name: &str, known: &[(String, String)]) -> String {
+    known
+        .iter()
+        .find(|(project_name, _)| project_name == name)
+        .map(|(_, id)| id.clone())
+        .unwrap_or_default()
+}
+
+pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
+    let known: Vec<(String, String)> = crate::projects::load_projects()
+        .into_iter()
+        .map(|p| (p.name, p.id))
+        .collect();
+    let mut map: HashMap<String, ProjectUsage> = HashMap::new();
+    for call in calls {
+        let project = if call.project.trim().is_empty() {
+            "未归属".to_string()
+        } else {
+            call.project.clone()
+        };
+        let entry = map.entry(project.clone()).or_insert_with(|| ProjectUsage {
+            project_id: if call.project_id.is_empty() {
+                project_id_of(&project, &known)
+            } else {
+                call.project_id.clone()
+            },
+            project,
+            ..Default::default()
+        });
+        let total = call.total_tokens.max(call.input_tokens + call.output_tokens);
+        entry.total_tokens += total;
+        entry.input_tokens += call.input_tokens;
+        entry.output_tokens += call.output_tokens;
+        entry.calls += 1;
+        if call.estimated {
+            entry.estimated_calls += 1;
+        }
+        if !call.observed && call.status < 400 {
+            entry.unobserved_calls += 1;
+        }
+        if call.timestamp > entry.last_at {
+            entry.last_at = call.timestamp.clone();
+        }
+        let agent = if call.agent.trim().is_empty() {
+            "未知".to_string()
+        } else {
+            call.agent.clone()
+        };
+        if let Some(existing) = entry.agents.iter_mut().find(|a| a.agent == agent) {
+            existing.tokens += total;
+            existing.calls += 1;
+        } else {
+            entry.agents.push(AgentUsage {
+                agent,
+                tokens: total,
+                calls: 1,
+            });
+        }
+    }
+    let mut out: Vec<ProjectUsage> = map.into_values().collect();
+    for usage in &mut out {
+        usage.agents.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    }
+    out.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+    out
+}
+
+pub fn project_summaries() -> Vec<ProjectUsage> {
+    summarize(&load_calls())
+}
