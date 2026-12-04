@@ -138,3 +138,133 @@
   @keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
   @media (prefers-reduced-motion: reduce) {
     * { animation: none !important; transition: none !important; }
+  }
+  @media (max-width: 1180px) { .app { grid-template-columns: 200px minmax(0, 1fr); } aside { display: none; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <nav class="rail">
+    <div class="brand">
+      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+        <rect x="0.5" y="0.5" width="27" height="27" rx="5" fill="#15171a" stroke="#343a42" />
+        <path d="M9 5v18" stroke="#6c7075" stroke-width="1.5" />
+        <path d="M12 19l4-5 3 3 4-7" fill="none" stroke="#ebe8e3" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        <circle cx="23" cy="10" r="2" fill="#2fb59a" />
+      </svg>
+      <div>
+        <strong>Log Trace</strong>
+        <span>AGENT LEDGER</span>
+      </div>
+    </div>
+
+    <div>
+      <div class="group-label">工作台</div>
+      <div class="nav">
+        <a class="active" href="#overview">总览</a>
+        <a href="#usage">用量与耗时</a>
+      </div>
+    </div>
+
+    <div>
+      <div class="group-label">项目</div>
+      <div class="nav">
+        <a href="#projects">项目</a>
+        <a href="#todos">待办<span class="count">7</span></a>
+        <a href="#progress">进度</a>
+        <a href="#approvals">审批<span class="count hot">3</span></a>
+      </div>
+    </div>
+
+    <div>
+      <div class="group-label">Agent</div>
+      <div class="nav">
+        <a href="#agents">Agent 检测</a>
+        <a href="#sessions">会话</a>
+      </div>
+    </div>
+
+    <div>
+      <div class="group-label">记忆</div>
+      <div class="nav"><a href="#personas">人设与技能</a></div>
+    </div>
+
+    <div>
+      <div class="group-label">系统</div>
+      <div class="nav"><a href="#settings">设置</a></div>
+    </div>
+
+    <div class="rail-foot">
+      本地账本<br />
+      <code>~/.agent-ledger/ledger.jsonl</code>
+    </div>
+  </nav>
+
+  <main>
+    <header class="topbar">
+      <div>
+        <h1>总览</h1>
+        <div class="sub">12 月 4 日 · 3 个项目有动静</div>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn ghost sm">打开数据目录</button>
+      <button class="btn primary">登记待办</button>
+    </header>
+
+    <div class="content">
+      <section>
+        <h2>需要你</h2>
+        <div class="card">
+          <div class="row">
+            <span class="tag"><i class="dot warn"></i>审批</span>
+            <div class="title">
+              <strong>Log Trace · 拆分 3 个提交</strong>
+              <span class="meta">超出 diff budget 150 行 · 12 分钟前</span>
+            </div>
+            <button class="btn sm">查看</button>
+          </div>
+          <div class="row">
+            <span class="tag"><i class="dot danger"></i>失败</span>
+            <div class="title">
+              <strong>copilot 测试对话 · 再次介绍自己</strong>
+              <span class="meta">OpenCode 退出但未回写 done · 26 分钟前</span>
+            </div>
+            <button class="btn sm">重试</button>
+          </div>
+          <div class="row">
+            <span class="tag"><i class="dot warn"></i>未计量</span>
+            <div class="title">
+              <strong>作品集 · 4 次调用没有 usage</strong>
+              <span class="meta">上游未返回 usage，未计入权威总量</span>
+            </div>
+            <button class="btn ghost sm">忽略</button>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>正在跑</h2>
+        <div class="card">
+          <div class="row">
+            <span class="tag"><i class="dot run"></i>运行中</span>
+            <div class="title">
+              <strong>默认项目 · 修复登录页跳转</strong>
+              <span class="meta">Claude Code · 已运行 4 分 12 秒</span>
+              <div class="bar"><i style="width: 62%"></i></div>
+            </div>
+            <div class="demo">
+              <button class="btn ghost sm">终端</button>
+              <button class="btn sm">停止</button>
+            </div>
+          </div>
+          <div class="row">
+            <span class="tag"><i class="dot run"></i>运行中</span>
+            <div class="title">
+              <strong>作品集 · 整理截图素材</strong>
+              <span class="meta">OpenCode · 已运行 1 分 05 秒</span>
+              <div class="bar"><i style="width: 18%"></i></div>
+            </div>
+            <div class="demo">
+              <button class="btn ghost sm">终端</button>
+              <button class="btn sm">停止</button>
+            </div>
