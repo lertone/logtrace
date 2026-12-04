@@ -141,6 +141,32 @@ pub struct DetectedAgent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct AgentUsage {
+    pub agent: String,
+    pub tokens: i64,
+    pub calls: usize,
+}
+
+/// Accumulated gateway usage for one project. Attribution is by project, so
+/// switching agents mid-project keeps adding to the same total.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUsage {
+    pub project: String,
+    pub project_id: String,
+    pub total_tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub calls: usize,
+    /// Calls recorded without provider usage.
+    pub estimated_calls: usize,
+    pub unobserved_calls: usize,
+    pub agents: Vec<AgentUsage>,
+    pub last_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct Stats {
     pub total_projects: usize,
     pub total_entries: usize,
@@ -598,6 +624,9 @@ pub struct Snapshot {
     pub stats: Stats,
     pub config: Config,
     pub ledger_path: String,
+    /// Per-project accumulated gateway usage.
+    #[serde(default)]
+    pub usage: Vec<ProjectUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
