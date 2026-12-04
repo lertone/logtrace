@@ -1519,6 +1519,98 @@ fn scan_trae_trust(
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ChatMessage {
+    pub role: String,
+    pub text: String,
+}
+
+fn clean_chat_text(text: &str, role: &str) -> String {
+    let mut body = text.to_string();
+    if let Some(start) = body.find("<user_query>") {
+        let rest = &body[start + "<user_query>".len()..];
+        body = rest.split("</user_query>").next().unwrap_or(rest).to_string();
+    }
+    while let (Some(start), Some(end)) =
+        (body.find("<system-reminder>"), body.find("</system-reminder>"))
+    {
+        if end <= start {
+            break;
+        }
+        body.replace_range(start..end + "</system-reminder>".len(), "");
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() || (role == "user" && trimmed.contains("<system-reminder")) {
+        return String::new();
+    }
+    let mut out: String = trimmed.chars().take(8000).collect();
+    if trimmed.chars().count() > 8000 {
+        out.push_str("\n…（已截断）");
+    }
+    out
+}
+
+/// Best-effort transcript reader for local session stores. Server-only agents
+/// (Trae cloud chats, Doubao) have no local message body and return empty.
+pub fn read_messages(session: &AgentSession, limit: usize) -> Vec<ChatMessage> {
+    let source = Path::new(&session.source);
+    let extension = source
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match session.agent_id.as_str() {
+        "copilot-cli" if extension == "db" => copilot_messages(source, &session.id, limit),
+        "opencode" | "zcode" if extension == "db" => {
+            opencode_messages(source, &session.id, limit)
+        }
+        "codex" | "trae-cn" | "trae" | "doubao" | "minimax-code" => Vec::new(),
+        _ if extension == "jsonl" => jsonl_messages(source, limit),
+        _ => Vec::new(),
+    }
+}
+
+fn jsonl_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
+    let Ok(file) = File::open(path) else {
+        return Vec::new();
+    };
+    let reader = BufReader::new(file);
+    let mut out = Vec::new();
+    for line in reader.lines().flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let role = ["type", "role"]
+            .iter()
+            .find_map(|key| value.get(key).and_then(|x| x.as_str()))
+            .or_else(|| {
+                value
+                    .get("message")
+                    .and_then(|m| m.get("role"))
+                    .and_then(|x| x.as_str())
+            });
+        let Some(role) = role.filter(|r| *r == "user" || *r == "assistant") else {
+            continue;
+        };
+        let content = value
+            .get("content")
+            .or_else(|| value.get("message").and_then(|m| m.get("content")));
+        let Some(content) = content else { continue };
+        let Some(text) = text_of(content) else { continue };
+        let text = clean_chat_text(&text, role);
+        if text.is_empty() {
+            continue;
+        }
+        out.push(ChatMessage {
+            role: role.to_string(),
+            text,
+        });
+    }
+    out
+}
+
 pub fn scan() -> Vec<AgentSession> {
     if let Ok(c) = cache().lock() {
         if let Some((at, list)) = c.as_ref() {
