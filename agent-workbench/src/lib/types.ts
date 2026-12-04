@@ -69,6 +69,25 @@ export interface ProjectView {
   tokenSessions: number;
 }
 
+export interface AgentUsage {
+  agent: string;
+  tokens: number;
+  calls: number;
+}
+
+export interface ProjectUsage {
+  project: string;
+  projectId: string;
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  calls: number;
+  estimatedCalls: number;
+  unobservedCalls: number;
+  agents: AgentUsage[];
+  lastAt: string;
+}
+
 export interface DiscoveredProject {
   path: string;
   name: string;
@@ -148,6 +167,7 @@ export interface GatewayStatus {
   anthropicUpstream: string;
   requestsToday: number;
   tokensToday: number;
+  estimatedToday: number;
   detail: string;
 }
 
@@ -351,6 +371,7 @@ export interface Snapshot {
   stats: Stats;
   config: Config;
   ledgerPath: string;
+  usage: ProjectUsage[];
 }
 
 export interface ScanHit {

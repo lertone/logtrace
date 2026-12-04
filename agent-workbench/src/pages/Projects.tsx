@@ -801,6 +801,9 @@ export function Projects({
         snapshot.projects.map((p) => {
           const report = scanMap[p.id];
           const injectedCount = p.injected.length;
+          const usage = (snapshot.usage ?? []).find(
+            (u) => u.projectId === p.id || u.project === p.name,
+          );
           return (
             <div className="project-detail" key={p.id}>
               <div className="project-detail-head">
@@ -849,12 +852,28 @@ export function Projects({
                     <span className={`chip ${injectedCount > 0 ? "accent" : "warn"}`}>
                       {injectedCount > 0 ? `契约 ${injectedCount} 文件` : "契约缺失"}
                     </span>
-                    <span
-                      className={`chip ${p.tokens > 0 ? "violet" : "muted"}`}
-                      title={`来自 ${p.tokenSessions} 个本地 Agent 会话`}
-                    >
-                      {fmtTokens(p.tokens)} tok
-                    </span>
+                    {usage && usage.calls > 0 ? (
+                      <span
+                        className={`chip ${usage.totalTokens > 0 ? "violet" : "warn"}`}
+                        title={
+                          `网关实测 ${usage.calls} 次 · 输入 ${usage.inputTokens} / 输出 ${usage.outputTokens}` +
+                          (usage.unobservedCalls > 0
+                            ? ` · ${usage.unobservedCalls} 次未取到 usage`
+                            : "") +
+                          (usage.estimatedCalls > 0 ? ` · ${usage.estimatedCalls} 次为估算` : "")
+                        }
+                      >
+                        {usage.totalTokens > 0 ? fmtTokens(usage.totalTokens) : "—"} tok
+                        {usage.unobservedCalls > 0 ? " · 未计量" : ""}
+                      </span>
+                    ) : p.tokens > 0 ? (
+                      <span
+                        className="chip muted"
+                        title={`来自 ${p.tokenSessions} 个本地 Agent 会话（未经过网关，仅供参考）`}
+                      >
+                        {fmtTokens(p.tokens)} tok
+                      </span>
+                    ) : null}
                     {p.containerWarning && (
                       <span className="chip danger" title={p.containerWarning}>
                         容器目录
@@ -870,6 +889,17 @@ export function Projects({
                   {p.note && (
                     <div className="muted small" style={{ marginTop: 4, lineHeight: 1.6 }}>
                       备注：{p.note}
+                    </div>
+                  )}
+                  {usage && usage.calls > 0 && usage.agents.length > 0 && (
+                    <div className="muted small" style={{ marginTop: 4, lineHeight: 1.6 }}>
+                      网关 {usage.calls} 次 ·{" "}
+                      {usage.agents
+                        .map((a) => `${a.agent} ${fmtTokens(a.tokens)}`)
+                        .join(" / ")}
+                      {usage.unobservedCalls > 0
+                        ? ` · ${usage.unobservedCalls} 次未计量`
+                        : ""}
                     </div>
                   )}
                   {p.remote && (

@@ -649,6 +649,7 @@ export function Settings({
               <div className="muted small" style={{ marginTop: 3, lineHeight: 1.7 }}>
                 {gateway?.detail || "读取中…"} 今日 {gateway?.requestsToday ?? 0} 次请求 ·{" "}
                 {gateway?.tokensToday ?? 0} tok
+                {gateway?.estimatedToday ? ` · ${gateway.estimatedToday} 次未计量` : ""}
               </div>
             </div>
             <label className="switch">
