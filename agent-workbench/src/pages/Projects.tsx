@@ -279,7 +279,7 @@ function InjectModal({
       ) : (
         <>
           <div className="inject-hint">
-            <strong>默认只勾选该项目实际使用的 Agent。</strong>
+            <strong>每个 Agent 的人设、记忆和技能不同，所以契约内容不同。</strong>
             {project.agentHints.length > 0 ? (
               <span>
                 {" "}
@@ -308,6 +308,16 @@ function InjectModal({
                 onClick={() => setSelected(new Set([UNIVERSAL]))}
               >
                 只选通用契约
+              </button>
+              <button
+                className="chip-btn"
+                onClick={() =>
+                  setSelected(
+                    new Set([UNIVERSAL, ...agents.filter((a) => a.installed).map((a) => a.id)]),
+                  )
+                }
+              >
+                全选已安装
               </button>
               <button className="chip-btn" onClick={() => setSelected(new Set())}>
                 清空
@@ -657,7 +667,7 @@ export function Projects({
   const exportConversations = async (p: ProjectView) => {
     try {
       const path = await api.exportProjectConversations(p.id);
-      notify("ok", "已整合本地会话与账本，已打开导出目录");
+      notify("ok", "已导出会话正文与账本附录，并打开导出目录");
       onOpenPath(path.replace(/[\\/][^\\/]+$/, ""));
     } catch (e) {
       notify("error", errText(e));
@@ -1089,6 +1099,52 @@ export function Projects({
           );
         })
       )}
+
+      <div className="section-head">
+        <h2>项目 Token 用量</h2>
+        <span className="muted small">
+          网关累计 · 归属键是项目，换 Agent 继续累加
+        </span>
+      </div>
+      <div className="panel">
+        <div className="panel-body" style={{ paddingTop: 10 }}>
+          {(snapshot.usage ?? []).length === 0 ? (
+            <p className="muted small" style={{ lineHeight: 1.7, margin: 0 }}>
+              还没有经过网关的调用。用 Log Trace 启动待办，或把 Agent 的 Base URL
+              指向网关后，这里会按项目累计 Token 和 Agent 拆分。
+            </p>
+          ) : (
+            <div className="version-list">
+              {(snapshot.usage ?? []).map((u) => {
+                const target = snapshot.projects.find(
+                  (p) => p.id === u.projectId || p.name === u.project,
+                );
+                return (
+                  <div className="version-row" key={u.projectId || u.project}>
+                    <div className="version-main">
+                      <strong>{target?.alias || target?.name || u.project}</strong>
+                      <span className="mono">
+                        {u.calls} 次 · 输入 {u.inputTokens} / 输出 {u.outputTokens}
+                      </span>
+                      <span>
+                        {u.agents
+                          .map((a) => `${a.agent} ${fmtTokens(a.tokens)}（${a.calls} 次）`)
+                          .join(" · ") || "Agent 未知"}
+                      </span>
+                    </div>
+                    <span className="chip violet">{fmtTokens(u.totalTokens)} tok</span>
+                    {u.unobservedCalls > 0 && (
+                      <span className="chip warn" title="上游没有返回 usage，未计入权威总量">
+                        {u.unobservedCalls} 次未计量
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
 
       <div className="section-head">
         <h2>账本与治理配置</h2>

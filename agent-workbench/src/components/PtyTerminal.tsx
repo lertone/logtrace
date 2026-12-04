@@ -72,6 +72,7 @@ export function PtyTerminal({
       <div className="pty-panel" onClick={(e) => e.stopPropagation()}>
         <div className="pty-head">
           <strong>终端 · {title}</strong>
+          <span className="muted small">待办执行 Agent 的 CLI；AI 助手通过同一 PTY 读写</span>
           <span className={`chip ${status.running ? "ok" : "muted"}`}>
             {status.running ? "运行中" : "已退出"}
           </span>
@@ -80,7 +81,8 @@ export function PtyTerminal({
           </button>
         </div>
         <pre className="pty-output" ref={outputRef}>
-          {status.output || "尚无输出。CLI 在 PTY 中启动后，stdout/stderr 会实时显示在这里。"}
+          {status.output ||
+            "尚无输出。Log Trace 启动的 CLI 会在 PTY 中实时输出；若启动即退出且没有输出，通常是命令包装器执行失败，可重试。"}
         </pre>
         <div className="pty-input">
           <input
