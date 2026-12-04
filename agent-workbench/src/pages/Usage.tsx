@@ -22,6 +22,7 @@ export function Usage({
   const totalTokens = usage.reduce((sum, item) => sum + item.totalTokens, 0);
   const totalCalls = usage.reduce((sum, item) => sum + item.calls, 0);
   const unobserved = usage.reduce((sum, item) => sum + item.unobservedCalls, 0);
+  const localTotal = snapshot.projects.reduce((sum, project) => sum + project.tokens, 0);
   const doneTodos = snapshot.todos.filter((todo) => todo.status === "done");
   const timingWithData = timing.filter((item) => item.doneTodos > 0);
   const overallAvg = timingWithData.length
@@ -36,6 +37,11 @@ export function Usage({
         <div className="toolbar-left">
           <span className="chip violet">{fmtTokens(totalTokens)} tok</span>
           <span className="chip mono">{totalCalls} 次调用</span>
+          {localTotal > 0 && (
+            <span className="chip muted" title="Agent 会话日志里的本地计数，仅作参考">
+              本地会话 {fmtTokens(localTotal)} tok
+            </span>
+          )}
           {unobserved > 0 && <span className="chip warn">{unobserved} 次未计量</span>}
           <span className="chip accent">
             <Clock3 size={11} /> 平均待办周期 {fmtDuration(overallAvg)}
@@ -77,7 +83,9 @@ export function Usage({
                             .map((agent) => `${agent.agent} ${fmtTokens(agent.tokens)}`)
                             .join(" / ") || "Agent 未知"
                         }`
-                      : "未经过网关，暂无 Token 数据"}
+                      : project.tokens > 0
+                        ? `本地会话记录 ${fmtTokens(project.tokens)} tok（${project.tokenSessions} 个会话，未经网关）`
+                        : "未经过网关，暂无 Token 数据"}
                   </span>
                   <span>
                     {timingItem
@@ -94,9 +102,22 @@ export function Usage({
                   </span>
                 </div>
                 <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-                  <span className={`chip ${usageItem?.totalTokens ? "violet" : "muted"}`}>
-                    <Coins size={11} /> {fmtTokens(usageItem?.totalTokens ?? 0)} tok
-                  </span>
+                  {usageItem && usageItem.totalTokens > 0 ? (
+                    <span className="chip violet">
+                      <Coins size={11} /> {fmtTokens(usageItem.totalTokens)} tok
+                    </span>
+                  ) : project.tokens > 0 ? (
+                    <span
+                      className="chip muted"
+                      title={`来自 ${project.tokenSessions} 个本地会话，未经网关，仅供参考`}
+                    >
+                      <Coins size={11} /> 本地 {fmtTokens(project.tokens)} tok
+                    </span>
+                  ) : (
+                    <span className="chip muted">
+                      <Coins size={11} /> — tok
+                    </span>
+                  )}
                   {usageItem && usageItem.unobservedCalls > 0 && (
                     <span className="chip warn">{usageItem.unobservedCalls} 次未计量</span>
                   )}
@@ -118,6 +139,10 @@ export function Usage({
           <div>
             <strong>Token：</strong>来自本地网关的请求级 usage，归属键是项目；换 Agent
             后继续累加到同一项目。上游没返回 usage 的请求记为「未计量」，不计入权威总量。
+          </div>
+          <div>
+            <strong>本地会话：</strong>WorkBuddy、Cindy 等不经过网关的 Agent，会读取其本地会话日志里的
+            token 计数并标为「本地」。它只作参考；同一项目同时有网关数据时，以网关为准。
           </div>
           <div>
             <strong>耗时：</strong>待办从创建到回写 done 的周期，直接从账本推导，不依赖 Agent

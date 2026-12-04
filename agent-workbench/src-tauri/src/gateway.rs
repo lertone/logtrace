@@ -97,7 +97,7 @@ pub fn status() -> GatewayStatus {
         tokens_today: tokens,
         estimated_today: estimated,
         detail: if running {
-            "网关运行中；Log Trace 启动的 CLI 会自动走项目专属地址。按项目累计的 Token 见项目页。".into()
+            "网关运行中；Log Trace 启动的 CLI 会自动走项目专属地址，无需逐个 Agent 配置。按项目累计见「用量与耗时」页；IDE/桌面 Agent 不经过网关时用本地会话记录兜底。".into()
         } else if config.gateway_enabled {
             "配置已开启，但端口未监听；可在设置里重新启动。".into()
         } else {
