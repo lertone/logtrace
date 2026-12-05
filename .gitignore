@@ -2,6 +2,10 @@
 .screenshots/
 *.log
 
+# Local installers and generated share packages
+Log Trace_*.exe
+.trae-html-share-packages/
+
 # Frontend
 agent-workbench/node_modules/
 agent-workbench/dist/

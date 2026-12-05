@@ -1,5 +1,7 @@
 mod assistant;
+mod attachments;
 mod commands;
+mod companion;
 mod detection;
 mod discovery;
 mod gateway;
@@ -11,7 +13,6 @@ mod models;
 mod paths;
 mod personas;
 mod projects;
-mod pty;
 mod security;
 mod sessions;
 mod skills;
@@ -33,7 +34,6 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             paths::ensure_dirs()?;
-            pty::set_app(app.handle().clone());
             // Ctrl+Alt+L releases the widget from click-through mode.
             let pin_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL);
             let handle = app.handle().clone();
@@ -57,6 +57,13 @@ pub fn run() {
             let config = ledger::load_config();
             if config.gateway_enabled {
                 let _ = gateway::start(config.gateway_port);
+            }
+            if config.companion_enabled {
+                let _ = companion::start(
+                    app.handle().clone(),
+                    config.companion_port,
+                    config.companion_lan,
+                );
             }
             // Some Windows setups report a larger logical monitor than the
             // physical work area (150% scaling), which pushes the bottom of
@@ -123,6 +130,7 @@ pub fn run() {
             commands::append_project_brief,
             commands::inject_contract,
             commands::append_note,
+            commands::import_attachments,
             commands::update_todo,
             commands::set_project_executor,
             commands::update_project_label,
@@ -133,12 +141,10 @@ pub fn run() {
             commands::scan_agent_sessions,
             commands::preview_todo_agent,
             commands::run_todo,
-            commands::stop_todo,
-            commands::pty_output,
-            commands::pty_write,
-            commands::pty_stop,
             commands::gateway_status,
             commands::gateway_restart,
+            commands::companion_status,
+            commands::companion_restart,
             commands::assistant_dispatch_todo,
             commands::cleanup_dev_artifacts,
             commands::decide_proposal,

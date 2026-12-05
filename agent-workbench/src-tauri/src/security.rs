@@ -6,6 +6,7 @@ use crate::paths;
 use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 const PATTERNS: &[(&str, &str)] = &[
     (
@@ -59,11 +60,20 @@ fn mask(preview: &str) -> String {
     }
 }
 
+/// Compiled once: scanning diffs calls `scan_line` for every added line, and
+/// compiling ten regexes per line dominated large scans.
+fn compiled_patterns() -> &'static [(&'static str, Regex)] {
+    static REGEXES: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
+    REGEXES.get_or_init(|| {
+        PATTERNS
+            .iter()
+            .filter_map(|(rule, pattern)| Regex::new(pattern).ok().map(|re| (*rule, re)))
+            .collect()
+    })
+}
+
 pub fn scan_line(line: &str) -> Option<(&'static str, String)> {
-    for (rule, pattern) in PATTERNS {
-        let Ok(re) = Regex::new(pattern) else {
-            continue;
-        };
+    for (rule, re) in compiled_patterns() {
         if let Some(m) = re.find(line) {
             let matched = m.as_str();
             let head: String = matched.chars().take(6).collect();

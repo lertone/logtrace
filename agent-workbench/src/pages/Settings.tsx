@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   ShieldX,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Trash2,
   Unlock,
@@ -24,6 +25,7 @@ import type {
   AclStatus,
   AppInfo,
   AssistantStatus,
+  CompanionStatus,
   Config,
   GatewayStatus,
   GithubConfigView,
@@ -172,6 +174,7 @@ type SettingsGroupId =
   | "approval"
   | "assistant"
   | "gateway"
+  | "companion"
   | "contract"
   | "github"
   | "security"
@@ -230,6 +233,9 @@ export function Settings({
   const [keyBusy, setKeyBusy] = useState(false);
   const [gateway, setGateway] = useState<GatewayStatus | null>(null);
   const [gatewayBusy, setGatewayBusy] = useState(false);
+  const [companion, setCompanion] = useState<CompanionStatus | null>(null);
+  const [companionBusy, setCompanionBusy] = useState(false);
+  const [showPairToken, setShowPairToken] = useState(false);
   const [hooksBusy, setHooksBusy] = useState(false);
   const [installingAll, setInstallingAll] = useState(false);
   const [contractFor, setContractFor] = useState<string | null>(null);
@@ -262,6 +268,7 @@ export function Settings({
     api.aclStatus().then(setAcl).catch(() => {});
     api.assistantStatus().then(setAssistant).catch(() => {});
     api.gatewayStatus().then(setGateway).catch(() => {});
+    api.companionStatus().then(setCompanion).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -286,6 +293,32 @@ export function Settings({
     } finally {
       setGatewayBusy(false);
     }
+  };
+
+  const saveCompanion = async () => {
+    setCompanionBusy(true);
+    try {
+      const saved = await api.updateConfig(draft);
+      setDraft(saved);
+      const status = await api.companionRestart();
+      setCompanion(status);
+      notify(
+        status.running ? "ok" : "info",
+        status.running
+          ? `手机伴侣已启动：${status.urls[0] ?? `http://127.0.0.1:${status.port}`}`
+          : "手机伴侣已关闭",
+      );
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setCompanionBusy(false);
+    }
+  };
+
+  const copyPairUrl = async (url: string) => {
+    const token = companion?.token ?? "";
+    const ok = await copyText(`${url}/?token=${encodeURIComponent(token)}`);
+    notify(ok ? "ok" : "error", ok ? "已复制带配对令牌的地址" : "复制失败");
   };
 
   const saveConfig = async () => {
@@ -624,6 +657,11 @@ export function Settings({
     : gateway
       ? "网关已关闭"
       : "网关读取中";
+  const companionBadgeText = companion?.running
+    ? `伴侣运行中 · :${companion.port}`
+    : companion
+      ? "伴侣已关闭"
+      : "伴侣读取中";
   const githubBadgeText =
     gh?.mode === "gh"
       ? `gh 登录${gh.ghLogin ? ` @${gh.ghLogin}` : ""}`
@@ -675,6 +713,18 @@ export function Settings({
         {
           text: gatewayBadgeText,
           tone: gateway?.running ? "ok" : "muted",
+        },
+      ],
+    },
+    {
+      id: "companion",
+      title: "手机与配对",
+      summary: "PWA 遥控器、局域网连接与配对令牌",
+      icon: <Smartphone size={18} />,
+      badges: [
+        {
+          text: companionBadgeText,
+          tone: companion?.running ? "ok" : "muted",
         },
       ],
     },
@@ -1084,7 +1134,7 @@ export function Settings({
                       />
                     </div>
                     <div className="field">
-                      <label>OpenAI 上游</label>
+                      <label>OpenAI 上游（Base URL）</label>
                       <input
                         className="input"
                         value={draft.gatewayOpenaiUpstream}
@@ -1095,7 +1145,7 @@ export function Settings({
                       />
                     </div>
                     <div className="field">
-                      <label>Anthropic 上游</label>
+                      <label>Anthropic 上游（Base URL）</label>
                       <input
                         className="input"
                         value={draft.gatewayAnthropicUpstream}
@@ -1147,17 +1197,148 @@ export function Settings({
                     )}
                   </div>
                   <div className="muted small" style={{ marginTop: 10, lineHeight: 1.8 }}>
-                    其它应用把 Base URL 填成{" "}
+                    要让请求真正经过网关：Log Trace 启动的 CLI 会自动注入{" "}
+                    <span className="mono">OPENAI_BASE_URL</span> /{" "}
+                    <span className="mono">ANTHROPIC_BASE_URL</span>；GUI/IDE Agent
+                    需要在厂商设置里把自定义 API 地址改成{" "}
                     <span className="mono">
                       {gateway?.openaiBase || "http://127.0.0.1:8787/v1"}
                     </span>{" "}
                     或{" "}
                     <span className="mono">
                       {gateway?.anthropicBase || "http://127.0.0.1:8787"}
-                    </span>{" "}
-                    即可；想按项目归属，用 <span className="mono">/p/&lt;项目&gt;/v1</span>{" "}
-                    前缀。Log Trace 启动的 CLI 会自动带项目前缀，不需要手填。
+                    </span>
+                    。想按项目归属，用 <span className="mono">/p/&lt;项目&gt;/v1</span>{" "}
+                    前缀。如果系统环境变量里已经设置了{" "}
+                    <span className="mono">OPENAI_BASE_URL</span>，Log Trace
+                    不会覆盖它，请先删除或改成网关地址，否则请求会直连上游、不产生网关数据。
                   </div>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {activeEntry.id === "companion" && (
+            <div className="settings-stack">
+              <section className="panel">
+                <div className="panel-head">
+                  <div className="panel-title">
+                    <Smartphone size={14} /> 手机遥控器（PWA）
+                  </div>
+                  <span className={`chip ${companion?.running ? "ok" : "muted"}`}>
+                    {companion
+                      ? companion.running
+                        ? `运行中 · :${companion.port}`
+                        : "已关闭"
+                      : "读取中…"}
+                  </span>
+                </div>
+                <div className="panel-body">
+                  <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
+                    手机只是遥控器：能看项目与待办、速记、启动/停止待办；Agent、账本和密钥都留在电脑。
+                    <HelpTip text="PWA 由本机 companion 服务直接提供。默认只监听 127.0.0.1；手机要访问必须打开「允许局域网」，并放行 Windows 防火墙。" />
+                  </p>
+                  <div className="switch-row">
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>启用手机伴侣</strong>
+                      <div className="muted small" style={{ marginTop: 3, lineHeight: 1.7 }}>
+                        默认端口 {draft.companionPort}；关闭后手机立即无法连接。
+                      </div>
+                    </div>
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={draft.companionEnabled}
+                        onChange={(e) =>
+                          setDraft({ ...draft, companionEnabled: e.target.checked })
+                        }
+                      />
+                      启用
+                    </label>
+                  </div>
+                  <div className="config-grid" style={{ marginTop: 10 }}>
+                    <div className="field">
+                      <label>端口</label>
+                      <input
+                        className="input"
+                        type="number"
+                        value={draft.companionPort}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            companionPort: Number(e.target.value) || 8789,
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label>监听范围</label>
+                      <label className="check" style={{ minHeight: 34 }}>
+                        <input
+                          type="checkbox"
+                          checked={draft.companionLan}
+                          onChange={(e) =>
+                            setDraft({ ...draft, companionLan: e.target.checked })
+                          }
+                        />
+                        允许局域网访问（关闭时仅本机）
+                      </label>
+                    </div>
+                  </div>
+                  <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      className="btn primary sm"
+                      onClick={saveCompanion}
+                      disabled={companionBusy}
+                    >
+                      {companionBusy ? "重启中…" : "保存并重启伴侣"}
+                    </button>
+                    {companion?.running && companion.lan && companion.urls.length > 0 && (
+                      <button
+                        className="btn ghost sm"
+                        onClick={() => copyPairUrl(companion.urls[companion.urls.length - 1])}
+                      >
+                        复制手机配对链接
+                      </button>
+                    )}
+                  </div>
+
+                  {companion?.running ? (
+                    <>
+                      <div className="divider" />
+                      <div className="kv-row">
+                        <span className="k">手机打开</span>
+                        <span className="v mono" style={{ wordBreak: "break-all" }}>
+                          {companion.lan
+                            ? (companion.urls[companion.urls.length - 1] ?? "—")
+                            : "仅本机访问；先勾选「允许局域网访问」"}
+                        </span>
+                      </div>
+                      <div className="kv-row">
+                        <span className="k">配对令牌</span>
+                        <span className="v mono" style={{ wordBreak: "break-all" }}>
+                          {showPairToken
+                            ? companion.token
+                            : `${companion.token.slice(0, 6)}…${companion.token.slice(-6)}`}
+                          <button
+                            className="chip-btn"
+                            style={{ marginLeft: 8 }}
+                            onClick={() => setShowPairToken(!showPairToken)}
+                          >
+                            {showPairToken ? "隐藏" : "显示"}
+                          </button>
+                        </span>
+                      </div>
+                      <p className="muted small" style={{ lineHeight: 1.7, marginTop: 8 }}>
+                        iPhone 用 Safari 打开上面的地址，加入主屏幕即可全屏使用；首次打开会自动带上令牌。
+                        若打不开，请确认手机与电脑在同一 Wi-Fi，并允许 Windows 防火墙的专用网络入站。
+                      </p>
+                    </>
+                  ) : (
+                    <p className="muted small" style={{ marginTop: 10 }}>
+                      伴侣未运行。保存并重启后，这里会显示手机可打开的地址与配对令牌。
+                    </p>
+                  )}
                 </div>
               </section>
             </div>

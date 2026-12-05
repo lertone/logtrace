@@ -1,0 +1,10 @@
+[0m
+> build · big-pickle
+[0m
+[0m← [0mWrite answer.txt
+Wrote file successfully.
+[0m
+[0m$ [0m$ts = (Get-Date).ToString("o"); Add-Content -LiteralPath ".\.ab-ledger.jsonl" -Value ('{"type":"agent_record","timestamp":"' + $ts + '","project":"AB-Benchmark","agent":"通用契约","summary":"创建 answer.txt，内容为 42"}') -Encoding UTF8
+(no output)
+[0m
+DONE

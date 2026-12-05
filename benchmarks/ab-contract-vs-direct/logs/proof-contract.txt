@@ -1,0 +1,28 @@
+=== Log Trace A/B · 契约模式 ===
+Model : opencode/big-pickle
+Task  : 在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。
+Dir   : C:\Users\HP\AppData\Local\Temp\logtrace-ab\contract
+Wall  : 24231 ms
+Tokens: input 20727 | output 459 | reasoning 617
+Cache : read 34432 | write 0
+Artifact: answer.txt =  | ledger lines = 
+Session: ses_db974ecd8ffe7XPN3xuWs21jHq
+
+--- opencode output (head) ---
+[0m
+> build · big-pickle
+[0m
+[0m$ [0mGet-Content -LiteralPath "C:\Users\HP\.agent-ledger\agents\opencode.md" -ErrorAction SilentlyContinue | Out-String
+# Agent 上下文 · OpenCode
+
+> 由 Log Trace 自动生成，请勿编辑，也不要提交到项目仓库。
+> 人设、记忆或技能变更后会自动重写本文件。
+
+- 暂无分配的人设池。如果你确定用户拖入过 Agent，请提醒用户在 Log Trace 里重新分配或点「同步人设到最近项目」，不要自行编造人设。
+
+**技能索引**：当前没有分配专属技能。确有必要时可以读取其他 SKILL.md，但不要默认加载全部。
+[0m
+[0m$ [0mGet-Content -LiteralPath "C:\Users\HP\.agent-ledger\inbox\AB-Benchmark.md" -ErrorAction SilentlyContinue | Out-String
+
+...
+DONE

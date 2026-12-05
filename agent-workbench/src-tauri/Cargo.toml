@@ -1,6 +1,6 @@
 [package]
 name = "agent-workbench"
-version = "0.6.5"
+version = "0.6.8"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -18,7 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
@@ -29,7 +29,6 @@ regex = "1"
 notify = "8"
 dirs = "6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
-portable-pty = "0.8"
 tiny_http = "0.12"
 base64 = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }

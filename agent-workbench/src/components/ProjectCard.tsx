@@ -4,12 +4,14 @@ import {
   FolderOpen,
   GripVertical,
   LineChart,
+  ListTodo,
   ShieldCheck,
   ShieldOff,
   Trash2,
 } from "lucide-react";
 import type { ProjectView } from "../lib/types";
 import { shortPath } from "../lib/format";
+import { AgentIcon } from "./AgentIcon";
 
 function abbrOf(project: ProjectView): string {
   const label = project.alias || project.name;
@@ -33,6 +35,7 @@ export function ProjectCard({
   onInject,
   onProgress,
   onRemove,
+  onAddTodo,
 }: {
   project: ProjectView;
   todoCount: number;
@@ -42,6 +45,7 @@ export function ProjectCard({
   onInject: () => void;
   onProgress: () => void;
   onRemove: () => void;
+  onAddTodo: () => void;
 }) {
   const guardOk = project.guardInstalled;
   const contractCount = project.injected.filter((i) => i.injected).length;
@@ -178,7 +182,25 @@ export function ProjectCard({
         {project.lastSummary || "尚无账本记录。向该项目注入记账契约后，Agent 会在工作结束时自动写入。"}
       </p>
 
+      {project.lastAgent && (
+        <div
+          className="row muted small"
+          style={{ marginTop: 6, gap: 6, alignItems: "center" }}
+          title={`上次接手：${project.lastAgent}`}
+        >
+          <AgentIcon
+            id={project.lastAgentId || ""}
+            name={project.lastAgent}
+            size={16}
+          />
+          <span>上次接手：{project.lastAgent}</span>
+        </div>
+      )}
+
       <div className="project-actions-row">
+        <button className="card-action" title="为该项目登记待办" onClick={stop(onAddTodo)}>
+          <ListTodo size={12} /> 待办
+        </button>
         <button className="card-action" title="打开项目目录" onClick={stop(onOpenFolder)}>
           <FolderOpen size={12} /> 目录
         </button>
@@ -188,8 +210,8 @@ export function ProjectCard({
         <button className="card-action" title="查看折线与进度" onClick={stop(onProgress)}>
           <LineChart size={12} /> 折线
         </button>
-        <button className="card-action danger" title="删除项目" onClick={stop(onRemove)}>
-          <Trash2 size={12} /> 删除
+        <button className="card-action danger" title="移除项目面板（不删文件）" onClick={stop(onRemove)}>
+          <Trash2 size={12} /> 移除
         </button>
       </div>
     </article>

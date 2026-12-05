@@ -7,6 +7,43 @@ use std::time::{Duration, Instant};
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static PORT: AtomicU16 = AtomicU16::new(0);
 
+/// Random token required by `/logtrace/report`. It is generated once per
+/// process from OS-seeded hashers and written to `~/.agent-ledger/gateway.token`
+/// so local hook scripts (and Log Trace launched CLIs) can authenticate.
+pub fn report_token() -> &'static str {
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let mut token = String::with_capacity(64);
+        for round in 0..4u64 {
+            let state = std::collections::hash_map::RandomState::new();
+            let mut hasher = state.build_hasher();
+            round.hash(&mut hasher);
+            token.push_str(&format!("{:016x}", hasher.finish()));
+        }
+        token
+    })
+}
+
+fn publish_report_token() {
+    #[cfg(not(test))]
+    {
+        let path = crate::paths::ledger_home().join("gateway.token");
+        let _ = std::fs::write(path, report_token());
+    }
+}
+
+fn query_param(url: &str, key: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name == key {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
 fn server_slot() -> &'static std::sync::Mutex<Option<std::sync::Arc<tiny_http::Server>>> {
     static SERVER: std::sync::OnceLock<
         std::sync::Mutex<Option<std::sync::Arc<tiny_http::Server>>>,
@@ -247,13 +284,16 @@ pub fn start(preferred: u16) -> Result<u16, String> {
             Ok(server) => {
                 PORT.store(port, Ordering::Relaxed);
                 RUNNING.store(true, Ordering::Relaxed);
+                publish_report_token();
                 let server = std::sync::Arc::new(server);
                 if let Ok(mut slot) = server_slot().lock() {
                     *slot = Some(server.clone());
                 }
                 std::thread::spawn(move || {
                     for request in server.incoming_requests() {
-                        handle(request);
+                        // One thread per request: a long SSE stream must not
+                        // block the next Agent's call.
+                        std::thread::spawn(move || handle(request));
                     }
                     RUNNING.store(false, Ordering::Relaxed);
                 });
@@ -293,6 +333,32 @@ fn json_response(code: u16, value: serde_json::Value) -> tiny_http::Response<std
     response
 }
 
+/// Forwards the upstream body to the client while keeping a bounded copy for
+/// usage parsing, then records the call when the stream ends. Without this the
+/// gateway buffers the whole response, so SSE clients see nothing until the
+/// upstream finishes.
+struct StreamTap<R> {
+    inner: R,
+    buffer: Vec<u8>,
+    limit: usize,
+    on_done: Option<Box<dyn FnOnce(Vec<u8>) + Send>>,
+}
+
+impl<R: Read> Read for StreamTap<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n == 0 {
+            if let Some(on_done) = self.on_done.take() {
+                on_done(std::mem::take(&mut self.buffer));
+            }
+        } else if self.buffer.len() < self.limit {
+            let room = self.limit - self.buffer.len();
+            self.buffer.extend_from_slice(&buf[..n.min(room)]);
+        }
+        Ok(n)
+    }
+}
+
 fn handle(mut request: tiny_http::Request) {
     let url = request.url().to_string();
     let path = url.split('?').next().unwrap_or(&url).to_string();
@@ -309,6 +375,15 @@ fn handle(mut request: tiny_http::Request) {
     let _ = request.as_reader().read_to_end(&mut body);
 
     if path == "/logtrace/report" {
+        let supplied = header(&request, "x-logtrace-token")
+            .or_else(|| query_param(&url, "token"));
+        if supplied.as_deref() != Some(report_token()) {
+            let _ = request.respond(json_response(
+                403,
+                serde_json::json!({ "error": "missing or invalid report token" }),
+            ));
+            return;
+        }
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
             record_report(&v);
         }
@@ -454,75 +529,82 @@ fn handle(mut request: tiny_http::Request) {
         .unwrap_or("application/json")
         .to_string();
     let is_stream = content_type.contains("text/event-stream");
-    let mut bytes = Vec::new();
-    if let Err(e) = response.take(20 * 1024 * 1024).read_to_end(&mut bytes) {
-        let _ = request.respond(json_response(
-            502,
-            serde_json::json!({ "error": format!("read upstream: {e}") }),
-        ));
-        return;
-    }
-    let latency_ms = started.elapsed().as_millis() as u64;
-
-    let mut model = String::new();
-    let mut input = 0i64;
-    let mut output = 0i64;
-    let mut observed = false;
-    if is_stream {
-        let (i, o, m, found) = parse_sse_usage(&bytes);
-        input = i;
-        output = o;
-        model = m;
-        observed = found;
-    } else if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-        model = value
-            .get("model")
-            .and_then(|x| x.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let (i, o, found) = usage_from_value(&value);
-        input = i;
-        output = o;
-        observed = found;
-    }
-
     let user_agent = header(&request, "user-agent").unwrap_or_default();
-    let mut call = usage::new_call();
-    call.project = if project.is_empty() {
+    let run_id = header(&request, "x-logtrace-run").unwrap_or_default();
+    let todo_header = header(&request, "x-logtrace-todo").unwrap_or_default();
+    let agent_header = header(&request, "x-logtrace-agent");
+    let project_name = if project.is_empty() {
         "未归属".to_string()
     } else {
-        project
+        project.clone()
     };
-    call.run_id = header(&request, "x-logtrace-run").unwrap_or_default();
-    call.todo_id = header(&request, "x-logtrace-todo").unwrap_or_default();
-    call.agent = header(&request, "x-logtrace-agent")
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| infer_agent(&user_agent));
-    call.provider = provider_of(&upstream);
-    call.model = if model.is_empty() {
-        "unknown".to_string()
-    } else {
-        model
+    let provider = provider_of(&upstream);
+    let record = move |bytes: Vec<u8>| {
+        let mut model = String::new();
+        let mut input = 0i64;
+        let mut output = 0i64;
+        let mut observed = false;
+        if is_stream {
+            let (i, o, m, found) = parse_sse_usage(&bytes);
+            input = i;
+            output = o;
+            model = m;
+            observed = found;
+        } else if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            model = value
+                .get("model")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let (i, o, found) = usage_from_value(&value);
+            input = i;
+            output = o;
+            observed = found;
+        }
+        let mut call = usage::new_call();
+        call.project = project_name;
+        call.run_id = run_id;
+        call.todo_id = todo_header;
+        call.agent = agent_header
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| infer_agent(&user_agent));
+        call.provider = provider;
+        call.model = if model.is_empty() {
+            "unknown".to_string()
+        } else {
+            model
+        };
+        call.stream = is_stream;
+        call.input_tokens = input;
+        call.output_tokens = output;
+        call.total_tokens = input + output;
+        call.observed = observed && (200..300).contains(&status);
+        call.estimated = !call.observed && (200..300).contains(&status);
+        call.provider_request_id = provider_request_id;
+        call.status = status;
+        call.latency_ms = started.elapsed().as_millis() as u64;
+        usage::append(&call);
     };
-    call.stream = is_stream;
-    call.input_tokens = input;
-    call.output_tokens = output;
-    call.total_tokens = input + output;
-    call.observed = observed && (200..300).contains(&status);
-    call.estimated = !call.observed && (200..300).contains(&status);
-    call.provider_request_id = provider_request_id;
-    call.status = status;
-    call.latency_ms = latency_ms;
-    usage::append(&call);
 
-    let mut response = tiny_http::Response::from_data(bytes);
-    response = response.with_status_code(tiny_http::StatusCode(status));
-    if let Ok(value) = tiny_http::Header::from_bytes(
-        b"content-type".as_slice(),
-        content_type.as_bytes(),
-    ) {
-        let _ = response.add_header(value);
+    let tap = StreamTap {
+        inner: response,
+        buffer: Vec::new(),
+        limit: 20 * 1024 * 1024,
+        on_done: Some(Box::new(record)),
+    };
+    let mut headers = Vec::new();
+    if let Ok(value) =
+        tiny_http::Header::from_bytes(b"content-type".as_slice(), content_type.as_bytes())
+    {
+        headers.push(value);
     }
+    let response = tiny_http::Response::new(
+        tiny_http::StatusCode(status),
+        headers,
+        tap,
+        None,
+        None,
+    );
     let _ = request.respond(response);
 }
 
@@ -538,6 +620,18 @@ mod tests {
             .text()
             .expect("health text");
         assert!(text.contains("logtrace-gateway"), "{text}");
+    }
+
+    #[test]
+    fn report_without_token_is_rejected() {
+        let port = start(18988).expect("gateway start");
+        let response = reqwest::blocking::Client::new()
+            .post(format!("http://127.0.0.1:{port}/logtrace/report"))
+            .header("content-type", "application/json")
+            .body(r#"{"project":"forged"}"#)
+            .send()
+            .expect("report request");
+        assert_eq!(response.status().as_u16(), 403);
     }
 
     #[test]

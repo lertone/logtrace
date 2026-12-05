@@ -1,4 +1,5 @@
-use crate::models::{AssistantMessage, AssistantStatus, Config};
+use crate::models::{AssistantMessage, AssistantStatus, Attachment, Config};
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -185,8 +186,79 @@ pub async fn chat(
     chat_with_system(messages, config, &system).await
 }
 
-/// Same HTTP path as `chat`, but with a caller-provided system prompt. Used by
-/// the high-privilege Agent manager loop.
+/// Turn attachments into model-visible content. Images are inlined as data
+/// URLs; text-like files are read up to a small budget; videos and binaries
+/// are referenced by local path because chat APIs cannot consume them.
+fn attachment_text(item: &Attachment) -> String {
+    if item.kind == "file" {
+        let lower = item.name.to_lowercase();
+        let text_like = [
+            ".md", ".txt", ".json", ".csv", ".toml", ".yaml", ".yml", ".rs", ".ts", ".tsx",
+            ".js", ".py", ".html", ".css", ".log",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
+        if text_like {
+            if let Ok(content) = std::fs::read_to_string(&item.path) {
+                let excerpt: String = content.chars().take(8000).collect();
+                return format!("附件 {}：\n{}", item.name, excerpt);
+            }
+        }
+    }
+    format!("附件 {}（{}，本地路径 {}）", item.name, item.kind, item.path)
+}
+
+fn message_content(message: &AssistantMessage) -> serde_json::Value {
+    let has_image = message
+        .attachments
+        .iter()
+        .any(|item| item.kind == "image");
+    if !has_image {
+        let mut text = message.content.clone();
+        for item in &message.attachments {
+            text.push_str("\n\n");
+            text.push_str(&attachment_text(item));
+        }
+        return serde_json::Value::String(text);
+    }
+    let mut parts: Vec<serde_json::Value> = Vec::new();
+    if !message.content.trim().is_empty() {
+        parts.push(serde_json::json!({ "type": "text", "text": message.content }));
+    }
+    for item in &message.attachments {
+        if item.kind == "image" {
+            match std::fs::read(&item.path) {
+                Ok(bytes) if bytes.len() <= 8 * 1024 * 1024 => {
+                    let mime = if item.mime.is_empty() {
+                        "image/png"
+                    } else {
+                        &item.mime
+                    };
+                    parts.push(serde_json::json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{mime};base64,{}", B64.encode(bytes)) }
+                    }));
+                }
+                _ => parts.push(serde_json::json!({
+                    "type": "text",
+                    "text": format!("图片附件 {} 过大或无法读取：{}", item.name, item.path)
+                })),
+            }
+        } else {
+            parts.push(serde_json::json!({
+                "type": "text",
+                "text": attachment_text(item)
+            }));
+        }
+    }
+    if parts.is_empty() {
+        serde_json::Value::String(message.content.clone())
+    } else {
+        serde_json::Value::Array(parts)
+    }
+}
+
+/// High-privilege Agent manager loop shares this HTTP path.
 pub async fn chat_with_system(
     messages: &[AssistantMessage],
     config: &Config,
@@ -213,12 +285,12 @@ pub async fn chat_with_system(
         "content": system
     })];
     for message in messages.iter().rev().take(20).rev() {
-        if message.content.trim().is_empty() {
+        if message.content.trim().is_empty() && message.attachments.is_empty() {
             continue;
         }
         payload_messages.push(serde_json::json!({
             "role": if message.role == "assistant" { "assistant" } else { "user" },
-            "content": message.content
+            "content": message_content(message)
         }));
     }
     let body = serde_json::json!({
@@ -293,6 +365,7 @@ mod tests {
         let messages = vec![crate::models::AssistantMessage {
             role: "user".into(),
             content: "ping".into(),
+            attachments: Vec::new(),
         }];
         let reply = tauri::async_runtime::block_on(super::chat(&messages, &config, "test"))
             .expect("assistant reply");

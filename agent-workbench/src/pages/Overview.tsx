@@ -87,6 +87,7 @@ export function Overview({
   onDeleteEntry,
   onOpenPath,
   onRemoveProject,
+  onAddTodo,
 }: {
   snapshot: Snapshot;
   onNavigate: (p: Page) => void;
@@ -96,6 +97,7 @@ export function Overview({
   onDeleteEntry: (id: string) => void;
   onOpenPath: (path: string) => void;
   onRemoveProject: (project: ProjectView) => void;
+  onAddTodo: (projectId: string) => void;
 }) {
   const [savedOrder, setSavedOrder] = useState<string[]>(readSavedOrder);
   const [previewIds, setPreviewIds] = useState<string[] | null>(null);
@@ -673,6 +675,7 @@ export function Overview({
                     onNavigate("progress");
                   }}
                   onRemove={() => onRemoveProject(p)}
+                  onAddTodo={() => onAddTodo(p.id)}
                 />
               ))}
             </div>

@@ -1,0 +1,18 @@
+=== Log Trace A/B · 直接 Agent ===
+Model : opencode/big-pickle
+Task  : 在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。
+Dir   : C:\Users\HP\AppData\Local\Temp\logtrace-ab\direct
+Wall  : 8872 ms
+Tokens: input 10584 | output 78 | reasoning 163
+Cache : read 13824 | write 0
+Artifact: answer.txt = 
+Session: ses_db9738350ffeKdfwZfrIED5Xhu
+
+--- opencode output ---
+[0m
+> build · big-pickle
+[0m
+[0m← [0mWrite answer.txt
+Wrote file successfully.
+[0m
+DONE

@@ -22,7 +22,6 @@ import {
   Shield,
   ShieldCheck,
   Sparkles,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -31,12 +30,17 @@ import type {
   AssistantConversation,
   AssistantMode,
   AssistantTask,
+  Attachment,
   Config,
   Snapshot,
 } from "../lib/types";
 import { useAssistant } from "../lib/assistant-store";
+import {
+  AttachmentChips,
+  AttachmentPickerButton,
+  AttachmentPreview,
+} from "../components/Attachments";
 import { copyText, timeAgo } from "../lib/format";
-import { PtyTerminal } from "../components/PtyTerminal";
 
 const QUICK_PRESETS = [
   { name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
@@ -157,7 +161,6 @@ export function Assistant({
   const [tasks, setTasks] = useState<AssistantTask[]>([]);
   const [dispatching, setDispatching] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [terminal, setTerminal] = useState<{ id: string; title: string } | null>(null);
   const [contextOpen, setContextOpen] = useState(true);
   const [contextTab, setContextTab] = useState<"context" | "setup">("context");
   const [convSearchOpen, setConvSearchOpen] = useState(false);
@@ -165,6 +168,33 @@ export function Assistant({
   const convSearchRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const prevSending = useRef(false);
+  const [composerAttachments, setComposerAttachments] = useState<Attachment[]>([]);
+  const [preview, setPreview] = useState<Attachment | null>(null);
+
+  const submitMessage = () => {
+    if (!ready || sending || (!input.trim() && composerAttachments.length === 0)) return;
+    const files = composerAttachments;
+    setComposerAttachments([]);
+    void send(undefined, files);
+  };
+
+  // Bottom-right status toasts for AI replies, matching todo completion.
+  useEffect(() => {
+    if (sending && !prevSending.current) {
+      notify("info", "AI 助理正在回复…");
+    }
+    if (!sending && prevSending.current) {
+      const last = messages[messages.length - 1];
+      if (last?.role === "assistant") {
+        notify(
+          last.error ? "error" : "ok",
+          last.error ? "AI 助理回复失败" : "AI 助理已回复",
+        );
+      }
+    }
+    prevSending.current = sending;
+  }, [sending, messages, notify]);
 
   useEffect(() => {
     setDraft(snapshot.config);
@@ -326,15 +356,6 @@ export function Assistant({
     } catch (e) {
       notify("error", errText(e));
     }
-  };
-
-  const openTerminal = () => {
-    const task = activeTasks[0] ?? tasks[0];
-    if (!task) {
-      notify("info", "还没有可查看的 Agent 终端。派发待办后这里会出现运行中的任务。");
-      return;
-    }
-    setTerminal({ id: task.todoId, title: task.content.slice(0, 40) });
   };
 
   const useSuggestion = (prompt: string) => {
@@ -548,6 +569,10 @@ export function Assistant({
                     </div>
                   ) : null}
                   <div className="assistant-msg-content">{message.content}</div>
+                  <AttachmentChips
+                    items={message.attachments ?? []}
+                    onPreview={setPreview}
+                  />
                   {((message.thinking?.length ?? 0) > 0 ||
                     (message.actions?.length ?? 0) > 0) && (
                     <details className="assistant-think">
@@ -645,12 +670,31 @@ export function Assistant({
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  send();
+                  submitMessage();
                 }
               }}
-              placeholder="随心输入，Enter 发送"
+              placeholder="随心输入，Enter 发送；也可以添加图片、视频或文件"
               rows={2}
               disabled={sending}
+            />
+            <div className="attachment-compose-row">
+              <AttachmentPickerButton
+                notify={notify}
+                disabled={sending}
+                onPicked={(items) =>
+                  setComposerAttachments((list) => [...list, ...items])
+                }
+              />
+              <span className="muted small">
+                图片会作为多模态输入；视频/文件发送本地路径与文本摘要
+              </span>
+            </div>
+            <AttachmentChips
+              items={composerAttachments}
+              onPreview={setPreview}
+              onRemove={(index) =>
+                setComposerAttachments((list) => list.filter((_, i) => i !== index))
+              }
             />
             <div className="assistant-composer-foot">
               <div className="assistant-mode-seg" title={modeInfo.desc}>
@@ -682,8 +726,12 @@ export function Assistant({
                 </button>
                 <button
                   className="assistant-send"
-                  onClick={() => send()}
-                  disabled={!ready || sending || !input.trim()}
+                  onClick={submitMessage}
+                  disabled={
+                    !ready ||
+                    sending ||
+                    (!input.trim() && composerAttachments.length === 0)
+                  }
                   title={
                     !ready
                       ? "先配置模型与 API Key"
@@ -700,6 +748,7 @@ export function Assistant({
           <div className="assistant-composer-note">
             Enter 发送 · Shift+Enter 换行 · 拖入待办可交给项目 Agent
           </div>
+          <AttachmentPreview item={preview} onClose={() => setPreview(null)} />
         </div>
       </section>
 
@@ -726,21 +775,6 @@ export function Assistant({
             {contextTab === "context" ? (
               <>
                 <div className="assistant-open-grid">
-                  <button
-                    className="assistant-open-card"
-                    onClick={openTerminal}
-                    title="查看运行中的 Agent 终端"
-                  >
-                    <Terminal size={16} />
-                    <span>终端</span>
-                    <em>
-                      {activeTasks.length > 0
-                        ? `${activeTasks.length} 个运行中`
-                        : tasks.length > 0
-                          ? "最近任务"
-                          : "暂无任务"}
-                    </em>
-                  </button>
                   <button
                     className="assistant-open-card"
                     onClick={openDataDir}
@@ -843,17 +877,6 @@ export function Assistant({
                         <span className="assistant-running-name">
                           {task.project} · {task.agent || "选择中"}
                         </span>
-                        <button
-                          className="mini-btn"
-                          onClick={() =>
-                            setTerminal({
-                              id: task.todoId,
-                              title: task.content.slice(0, 40),
-                            })
-                          }
-                        >
-                          <Terminal size={10} /> 终端
-                        </button>
                       </div>
                     ))}
                   </section>
@@ -1000,15 +1023,6 @@ export function Assistant({
           </div>
         </div>
       </aside>
-
-      {terminal && (
-        <PtyTerminal
-          todoId={terminal.id}
-          title={terminal.title}
-          onClose={() => setTerminal(null)}
-          notify={notify}
-        />
-      )}
     </div>
   );
 }

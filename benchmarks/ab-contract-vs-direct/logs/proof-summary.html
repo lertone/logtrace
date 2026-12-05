@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; background:#0b0e14; color:#d7dde8;
+    font:13px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; }
+  .wrap { max-width:1520px; margin:0 auto; padding:26px 30px; }
+  .bar { display:flex; align-items:center; gap:10px; padding-bottom:10px;
+    margin-bottom:16px; border-bottom:1px solid #232a36; color:#8b96a8; font-size:12.5px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:#4fd1a5; }
+  pre { margin:0; white-space:pre-wrap; word-break:break-word; }
+  .foot { margin-top:18px; padding-top:10px; border-top:1px solid #232a36;
+    color:#6f7a8d; font-size:12px; }
+</style></head>
+<body><div class="wrap">
+  <div class="bar"><span class="dot"></span><span>Log Trace A/B · transcript</span>
+    <span style="margin-left:auto">Log Trace A/B · Summary</span></div>
+  <pre>=== Log Trace A/B &#183; 汇总（3 次中位数）===
+Model: opencode/big-pickle
+Task : 创建 answer.txt=42，输出 DONE
+Date : 12/05/2026 23:41:43
+
+指标                  直接          契约          变化
+Wall (ms)             9077        10644        +17.3%
+Input tokens          10477       11238       +761
+Output tokens         78           187           +109
+Reasoning tokens      56            239            +183
+Cache read            13824       14848       +1024
+Visible total         10611      11556      +8.9%
+
+判定: 通过线（可见 Token ≤25%，墙钟 ≤30%）
+      Token 8.9% &#183; Wall 17.3% &#183; passed=True
+
+--- 每次运行 ---
+direct   direct-1   wall 11289ms  visible 11130
+direct   direct-2   wall 6037ms  visible 10611
+direct   direct-3   wall 9077ms  visible 10531
+contract contract-1 wall 10644ms  visible 11683  ledger 1
+contract contract-2 wall 10068ms  visible 11556  ledger 1
+contract contract-3 wall 14384ms  visible 8292  ledger 1
+
+结论: 固定开销已从 +101% Token / +173% 墙钟降到 +8.9% / +17.3%；
+      待办只写结果文件，由 Log Trace 合并；普通任务只追加一次账本。</pre>
+  <div class="foot">Source: benchmarks/ab-contract-vs-direct/logs · rendered from captured stdout and OpenCode session DB</div>
+</div></body></html>

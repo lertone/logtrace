@@ -1,0 +1,16 @@
+[
+  {
+    "id": "ses_db922b0fbffeSEtAOHDLNbMlU3",
+    "model": "{\"id\":\"big-pickle\",\"providerID\":\"opencode\",\"variant\":\"default\"}",
+    "tokens_input": 10900,
+    "tokens_output": 53,
+    "tokens_reasoning": 177,
+    "tokens_cache_read": 10752,
+    "tokens_cache_write": 0,
+    "cost": 0,
+    "time_created": 1796485238532,
+    "time_updated": 1796485248381,
+    "ms": 9849,
+    "title": "创建 answer.txt 写入 42"
+  }
+]

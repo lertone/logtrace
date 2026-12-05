@@ -76,6 +76,7 @@ export function Usage({
   const totalCalls = usage.reduce((sum, item) => sum + item.calls, 0);
   const unobserved = usage.reduce((sum, item) => sum + item.unobservedCalls, 0);
   const localTotal = snapshot.projects.reduce((sum, project) => sum + project.tokens, 0);
+  const gatewayOn = snapshot.config.gatewayEnabled;
   const doneTodos = snapshot.todos.filter((todo) => todo.status === "done");
   const timingWithData = timing.filter((item) => item.doneTodos > 0);
   const overallAvg = timingWithData.length
@@ -83,6 +84,8 @@ export function Usage({
         timingWithData.reduce((sum, item) => sum + item.avgMinutes, 0) / timingWithData.length,
       )
     : 0;
+  const totalSessionMinutes = timing.reduce((sum, item) => sum + item.sessionMinutes, 0);
+  const totalSessionCount = timing.reduce((sum, item) => sum + item.sessionCount, 0);
 
   return (
     <div>
@@ -90,22 +93,38 @@ export function Usage({
         <div className="stat-seg">
           <span className="stat-label">网关 Token</span>
           <span className="stat-num">{fmtTokens(totalTokens)}</span>
-          <span className="stat-seg-foot">{totalCalls} 次调用</span>
+          <span className="stat-seg-foot">
+            {totalCalls > 0
+              ? `${totalCalls} 次调用`
+              : gatewayOn
+                ? "还没有请求经过本地网关"
+                : "网关已关闭，不产生数据"}
+          </span>
         </div>
         <div className="stat-seg">
           <span className="stat-label">本地会话</span>
           <span className="stat-num">{fmtTokens(localTotal)}</span>
-          <span className="stat-seg-foot">未经网关，仅作参考</span>
+          <span className="stat-seg-foot">
+            {localTotal > 0 ? "未经网关，仅作参考" : "还没有可读的本地会话日志"}
+          </span>
         </div>
         <div className="stat-seg">
           <span className="stat-label">平均待办周期</span>
           <span className="stat-num">{fmtDuration(overallAvg)}</span>
-          <span className="stat-seg-foot">{doneTodos.length} 条已完成待办</span>
+          <span className="stat-seg-foot">
+            {doneTodos.length > 0
+              ? `${doneTodos.length} 条已完成待办`
+              : "完成第一条待办后才有数据"}
+          </span>
         </div>
         <div className="stat-seg">
-          <span className="stat-label">未计量调用</span>
-          <span className="stat-num">{unobserved}</span>
-          <span className="stat-seg-foot">上游没有返回 usage</span>
+          <span className="stat-label">项目处理时间</span>
+          <span className="stat-num">{fmtDuration(totalSessionMinutes)}</span>
+          <span className="stat-seg-foot">
+            {totalSessionCount > 0
+              ? `${totalSessionCount} 个本地会话累计`
+              : "还没有可读的本地会话"}
+          </span>
         </div>
       </div>
 
@@ -139,7 +158,7 @@ export function Usage({
                   ? `本地会话 ${fmtTokens(project.tokens)} tok · ${project.tokenSessions} 个会话（未经网关）`
                   : "未经过网关，暂无 Token 数据";
             const timingLine = timingItem
-              ? `待办 ${timingItem.openTodos} 未开始 / ${timingItem.doingTodos} 进行中 / ${
+              ? `项目处理 ${fmtDuration(timingItem.sessionMinutes)}（${timingItem.sessionCount} 个会话） · 待办 ${timingItem.openTodos} 未开始 / ${timingItem.doingTodos} 进行中 / ${
                   timingItem.doneTodos
                 } 已完成 · 平均周期 ${fmtDuration(timingItem.avgMinutes)}${
                   timingItem.lastDoneAt
@@ -209,6 +228,21 @@ export function Usage({
       </div>
       <div className="panel">
         <div className="panel-body usage-notes">
+          <div>
+            <strong>怎么才会有数据</strong>
+            这是四个独立来源：网关 Token 需要 Agent 的 Base URL 指向本机网关；本地会话直接读
+            Agent 的本地日志；平均待办周期需要至少一条回写 done 的待办；未计量只统计网关请求里
+            上游没返回 usage 的调用。所以不经过网关时，只有「本地会话」会有数字。
+          </div>
+          <div>
+            <strong>项目处理时间</strong>
+            本地 Agent 会话日志的「创建 → 最后写入」时长之和，按项目目录归属；它不是待办周期，
+            也不是项目存在时长。视频/图片类会话无法计时，只统计有独立会话文件的 Agent。
+          </div>
+          <div>
+            <strong>未计量调用</strong>
+            当前 {unobserved} 次。只有请求经过网关、但上游没有返回 usage 时才会计数。
+          </div>
           <div>
             <strong>Token</strong>
             来自本地网关的请求级 usage，按项目归属；上游没返回 usage 的请求记为「未计量」，

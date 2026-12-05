@@ -135,7 +135,19 @@ fn pools_meta_file() -> PathBuf {
 }
 
 fn pool_dir(id: &str) -> PathBuf {
-    pools_root().join(id)
+    // Pool ids are generated as `pool-<timestamp>`; map anything else to a safe
+    // folder name so a hand-edited pools.json cannot escape `pools/`.
+    let safe: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    pools_root().join(safe)
 }
 
 fn load_pools_config() -> PersonaPoolsConfig {
@@ -197,7 +209,6 @@ pub fn list_pools() -> Vec<PersonaPoolView> {
 
 pub struct PersonaLink {
     pub pool_name: String,
-    pub agents: Vec<String>,
     /// 所有人都要读的共享人设。
     pub shared_files: Vec<String>,
     /// 只属于当前 Agent 的专属记忆，其他 Agent 不读取。
@@ -259,11 +270,6 @@ pub fn links_for(agent_id: &str) -> Vec<PersonaLink> {
             let (shared_files, own_files) = split_persona_files(files, Some(agent_id));
             PersonaLink {
                 pool_name: pool.name.clone(),
-                agents: pool
-                    .agents
-                    .iter()
-                    .map(|id| crate::detection::agent_name(id))
-                    .collect(),
                 shared_files,
                 own_files,
                 attachment_files,
@@ -364,6 +370,10 @@ fn agent_persona_template(agent_name: &str) -> String {
 /// - drop back to unassigned -> move the file to backups
 pub fn assign_agent(agent_id: &str, pool_id: Option<&str>) -> Vec<PersonaPoolView> {
     let mut config = load_pools_config();
+    // Only accept an existing pool id. The frontend may send a stale id after a
+    // pool was deleted; creating its folder anyway would leave orphan dirs and
+    // an assignment that never appears in the UI.
+    let pool_id = pool_id.filter(|id| config.pools.iter().any(|p| p.id == *id));
     let file_name = agent_file_name(agent_id);
     let old_pool = config
         .pools

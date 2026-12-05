@@ -1,0 +1,193 @@
+{
+  "generated_at": "2026-12-05T23:41:43.8538126+08:00",
+  "model": "opencode/big-pickle",
+  "task": "在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。",
+  "runs": 3,
+  "direct": {
+    "runs": [
+      {
+        "meta": {
+          "arm": "direct-1",
+          "model": "opencode/big-pickle",
+          "task": "在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。",
+          "dir": "C:\\Users\\HP\\AppData\\Local\\Temp\\logtrace-ab\\direct",
+          "exit_code": 0,
+          "elapsed_ms": 11289,
+          "answer": "42",
+          "ledger_lines": 0
+        },
+        "session": {
+          "id": "ses_db922b0fbffeSEtAOHDLNbMlU3",
+          "model": "{\"id\":\"big-pickle\",\"providerID\":\"opencode\",\"variant\":\"default\"}",
+          "tokens_input": 10900,
+          "tokens_output": 53,
+          "tokens_reasoning": 177,
+          "tokens_cache_read": 10752,
+          "tokens_cache_write": 0,
+          "cost": 0,
+          "time_created": 1796485238532,
+          "time_updated": 1796485248381,
+          "ms": 9849,
+          "title": "创建 answer.txt 写入 42"
+        }
+      },
+      {
+        "meta": {
+          "arm": "direct-2",
+          "model": "opencode/big-pickle",
+          "task": "在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。",
+          "dir": "C:\\Users\\HP\\AppData\\Local\\Temp\\logtrace-ab\\direct",
+          "exit_code": 0,
+          "elapsed_ms": 6037,
+          "answer": "42",
+          "ledger_lines": 0
+        },
+        "session": {
+          "id": "ses_db9228237ffevOmXY9nDEJABqC",
+          "model": "{\"id\":\"big-pickle\",\"providerID\":\"opencode\",\"variant\":\"default\"}",
+          "tokens_input": 10477,
+          "tokens_output": 78,
+          "tokens_reasoning": 56,
+          "tokens_cache_read": 13824,
+          "tokens_cache_write": 0,
+          "cost": 0,
+          "time_created": 1796485250504,
+          "time_updated": 1796485255390,
+          "ms": 4886,
+          "title": "创建 answer.txt 并写入 42"
+        }
+      },
+      {
+        "meta": {
+          "arm": "direct-3",
+          "model": "opencode/big-pickle",
+          "task": "在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。",
+          "dir": "C:\\Users\\HP\\AppData\\Local\\Temp\\logtrace-ab\\direct",
+          "exit_code": 0,
+          "elapsed_ms": 9077,
+          "answer": "42",
+          "ledger_lines": 0
+        },
+        "session": {
+          "id": "ses_db922674affeZbjXiwOQo5C1Jz",
+          "model": "{\"id\":\"big-pickle\",\"providerID\":\"opencode\",\"variant\":\"default\"}",
+          "tokens_input": 10437,
+          "tokens_output": 78,
+          "tokens_reasoning": 16,
+          "tokens_cache_read": 13824,
+          "tokens_cache_write": 0,
+          "cost": 0,
+          "time_created": 1796485257397,
+          "time_updated": 1796485265325,
+          "ms": 7928,
+          "title": "创建 answer.txt 并写入 42"
+        }
+      }
+    ],
+    "median": {
+      "wall_ms": 9077.0,
+      "input": 10477.0,
+      "output": 78.0,
+      "reasoning": 56.0,
+      "cache_read": 13824.0,
+      "visible": 10611.0,
+      "correct": true
+    }
+  },
+  "contract": {
+    "runs": [
+      {
+        "meta": {
+          "arm": "contract-1",
+          "model": "opencode/big-pickle",
+          "task": "在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。",
+          "dir": "C:\\Users\\HP\\AppData\\Local\\Temp\\logtrace-ab\\contract",
+          "exit_code": 0,
+          "elapsed_ms": 10644,
+          "answer": "42",
+          "ledger_lines": 1
+        },
+        "session": {
+          "id": "ses_db9224076ffev6Qp5XvMPPw5Tu",
+          "model": "{\"id\":\"big-pickle\",\"providerID\":\"opencode\",\"variant\":\"default\"}",
+          "tokens_input": 11240,
+          "tokens_output": 204,
+          "tokens_reasoning": 239,
+          "tokens_cache_read": 14208,
+          "tokens_cache_write": 0,
+          "cost": 0,
+          "time_created": 1796485267337,
+          "time_updated": 1796485276837,
+          "ms": 9500,
+          "title": "创建 answer.txt 并写入 42"
+        }
+      },
+      {
+        "meta": {
+          "arm": "contract-2",
+          "model": "opencode/big-pickle",
+          "task": "在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。",
+          "dir": "C:\\Users\\HP\\AppData\\Local\\Temp\\logtrace-ab\\contract",
+          "exit_code": 0,
+          "elapsed_ms": 10068,
+          "answer": "42",
+          "ledger_lines": 1
+        },
+        "session": {
+          "id": "ses_db9221394ffefCBP4mLzrwDhst",
+          "model": "{\"id\":\"big-pickle\",\"providerID\":\"opencode\",\"variant\":\"default\"}",
+          "tokens_input": 11238,
+          "tokens_output": 187,
+          "tokens_reasoning": 131,
+          "tokens_cache_read": 26752,
+          "tokens_cache_write": 0,
+          "cost": 0,
+          "time_created": 1796485278827,
+          "time_updated": 1796485287750,
+          "ms": 8923,
+          "title": "创建 answer.txt 并写入 42"
+        }
+      },
+      {
+        "meta": {
+          "arm": "contract-3",
+          "model": "opencode/big-pickle",
+          "task": "在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。",
+          "dir": "C:\\Users\\HP\\AppData\\Local\\Temp\\logtrace-ab\\contract",
+          "exit_code": 0,
+          "elapsed_ms": 14384,
+          "answer": "42",
+          "ledger_lines": 1
+        },
+        "session": {
+          "id": "ses_db921e950ffehOot0lhKllBXBd",
+          "model": "{\"id\":\"big-pickle\",\"providerID\":\"opencode\",\"variant\":\"default\"}",
+          "tokens_input": 7781,
+          "tokens_output": 131,
+          "tokens_reasoning": 380,
+          "tokens_cache_read": 14848,
+          "tokens_cache_write": 0,
+          "cost": 0,
+          "time_created": 1796485289647,
+          "time_updated": 1796485302955,
+          "ms": 13308,
+          "title": "创建 answer.txt 内容为 42"
+        }
+      }
+    ],
+    "median": {
+      "wall_ms": 10644.0,
+      "input": 11238.0,
+      "output": 187.0,
+      "reasoning": 239.0,
+      "cache_read": 14848.0,
+      "visible": 11556.0,
+      "correct": true
+    }
+  },
+  "overhead": {
+    "visible_token_pct": 8.9,
+    "wall_pct": 17.3
+  },
+  "passed": true
+}

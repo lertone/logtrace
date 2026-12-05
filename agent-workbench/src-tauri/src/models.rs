@@ -12,6 +12,22 @@ pub struct ChangeScale {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub size: u64,
+    /// "image" | "video" | "file"
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct LedgerEntry {
     /// Derived stable id (not stored by agents).
     #[serde(default)]
@@ -39,6 +55,9 @@ pub struct LedgerEntry {
     pub message: String,
     #[serde(default)]
     pub content: String,
+    /// Files imported into `~/.agent-ledger/attachments` for this entry.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     #[serde(default, alias = "todo_id")]
     pub todo_id: String,
     #[serde(default)]
@@ -49,10 +68,20 @@ pub struct LedgerEntry {
     pub extra: Map<String, Value>,
 }
 
+impl LedgerEntry {
+    /// Remote ledger lines are imported for history only; they must never
+    /// enter the local execution/approval flow.
+    pub fn trusted(&self) -> bool {
+        self.extra
+            .get("trusted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct Project {
-    pub id: String,
+pub struct Project {    pub id: String,
     pub name: String,
     pub path: String,
     pub added_at: String,
@@ -92,6 +121,12 @@ pub struct ProjectView {
     pub entry_count: usize,
     pub last_summary: String,
     pub last_activity: String,
+    /// Display name of the Agent that last wrote a record for this project.
+    #[serde(default)]
+    pub last_agent: String,
+    /// Detected Agent id for the logo; empty when the name is unknown.
+    #[serde(default)]
+    pub last_agent_id: String,
     pub current_version: String,
     pub is_git: bool,
     pub branch: String,
@@ -187,6 +222,13 @@ pub struct ProjectTiming {
     pub avg_minutes: i64,
     pub last_done_at: String,
     pub last_minutes: i64,
+    /// Sum of local Agent session durations for this project's directory.
+    #[serde(default)]
+    pub session_minutes: i64,
+    #[serde(default)]
+    pub session_count: usize,
+    #[serde(default)]
+    pub last_session_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -235,9 +277,20 @@ pub struct Config {
     pub gateway_openai_upstream: String,
     #[serde(default = "default_anthropic_upstream")]
     pub gateway_anthropic_upstream: String,
+    /// Mobile companion HTTP service. Localhost only unless LAN is opted in.
+    #[serde(default = "default_true")]
+    pub companion_enabled: bool,
+    #[serde(default = "default_companion_port")]
+    pub companion_port: u16,
+    #[serde(default)]
+    pub companion_lan: bool,
     /// 桌面组件上次是否处于迷你模式；显示/启动时沿用。
     #[serde(default)]
     pub widget_mini: bool,
+}
+
+fn default_companion_port() -> u16 {
+    8789
 }
 
 fn default_gateway_port() -> u16 {
@@ -284,6 +337,9 @@ impl Default for Config {
             gateway_port: 8787,
             gateway_openai_upstream: default_openai_upstream(),
             gateway_anthropic_upstream: default_anthropic_upstream(),
+            companion_enabled: true,
+            companion_port: 8789,
+            companion_lan: false,
             widget_mini: false,
         }
     }
@@ -295,6 +351,8 @@ pub struct TodoView {
     pub id: String,
     pub project: String,
     pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     /// "open" | "doing" | "done"
     pub status: String,
     pub created_at: String,
@@ -429,6 +487,8 @@ pub struct AssistantStatus {
 pub struct AssistantMessage {
     pub role: String,
     pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

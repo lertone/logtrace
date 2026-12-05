@@ -58,8 +58,18 @@ pub fn github_config_file() -> PathBuf {
     ledger_home().join("github.json")
 }
 
+/// Mobile companion pairing data: stable token + listening port.
+pub fn companion_file() -> PathBuf {
+    ledger_home().join("companion.json")
+}
+
 pub fn skills_dir() -> PathBuf {
     ledger_home().join("skills")
+}
+
+/// Imported todo/assistant attachments, kept out of project repositories.
+pub fn attachments_dir() -> PathBuf {
+    ledger_home().join("attachments")
 }
 
 /// Generated per-agent context files (persona, memory, skills). Project

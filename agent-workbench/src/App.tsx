@@ -40,11 +40,11 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState<
+    { kind: "quick_note" | "todo"; projectId?: string } | null
+  >(null);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
     const [selectedProject, setSelectedProject] = useState("");
-  const [trash, setTrash] = useState<{ project: ProjectView; until: number } | null>(null);
-  const [trashLeft, setTrashLeft] = useState(4);
   const [personaStats, setPersonaStats] = useState<{
     pools: number;
     personas: number;
@@ -54,6 +54,9 @@ export default function App() {
     assignments: number;
   } | null>(null);
   const toastId = useRef(0);
+  const refreshingRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
   const dialog = useDialog();
 
   const notify = useCallback((kind: ToastItem["kind"], message: string) => {
@@ -65,6 +68,13 @@ export default function App() {
   }, []);
 
   const refresh = useCallback(async () => {
+    // A mutation usually triggers both a direct refresh and the ledger event.
+    // Collapse them into one in-flight snapshot plus one trailing refresh.
+    if (refreshingRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
+    refreshingRef.current = true;
     setRefreshing(true);
     try {
       const s = await api.snapshot();
@@ -74,30 +84,17 @@ export default function App() {
     } catch (e) {
       setError(errText(e));
     } finally {
+      refreshingRef.current = false;
       setRefreshing(false);
+      if (pendingRefreshRef.current) {
+        pendingRefreshRef.current = false;
+        window.setTimeout(() => {
+          void refreshRef.current();
+        }, 80);
+      }
     }
   }, []);
-
-  useEffect(() => {
-    if (!trash) return;
-    const tick = () => {
-      const left = Math.max(0, trash.until - Date.now());
-      setTrashLeft(Math.ceil(left / 1000));
-      if (left > 0) return;
-      const target = trash.project;
-      setTrash(null);
-      api
-        .trashProject(target.id, true)
-        .then(async (message) => {
-          notify("ok", message);
-          await refresh();
-        })
-        .catch((e) => notify("error", errText(e)));
-    };
-    tick();
-    const timer = window.setInterval(tick, 200);
-    return () => window.clearInterval(timer);
-  }, [trash, notify, refresh]);
+  refreshRef.current = refresh;
 
   useEffect(() => {
     refresh();
@@ -128,10 +125,23 @@ export default function App() {
   }, [notify, refresh]);
 
   useEffect(() => {
+    const unlisten = listen<{ id: string; project: string; content: string }>(
+      "todo-done",
+      (event) => {
+        notify("ok", `待办完成：${event.payload.project} · ${event.payload.content}`);
+        refresh();
+      },
+    );
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [notify, refresh]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (snapshot?.projects.length) setQuickOpen(true);
+        if (snapshot?.projects.length) setQuickOpen({ kind: "quick_note" });
       }
     };
     window.addEventListener("keydown", onKey);
@@ -187,10 +197,26 @@ export default function App() {
     [dialog, notify, refresh],
   );
 
-  const removeProjectFlow = useCallback((project: ProjectView) => {
-    setTrashLeft(4);
-    setTrash({ project, until: Date.now() + 4000 });
-  }, []);
+  const removeProjectFlow = useCallback(
+    async (project: ProjectView) => {
+      const ok = await dialog.confirm({
+        title: "移除项目面板",
+        message:
+          `从 Log Trace 移除「${project.alias || project.name}」？\n\n` +
+          "只移除登记和面板，不删除磁盘文件；账本历史会先备份再清理。",
+        confirmText: "移除面板",
+      });
+      if (!ok) return;
+      try {
+        await api.removeProject(project.id);
+        notify("ok", "已移除项目面板，磁盘文件未改动");
+        await refresh();
+      } catch (e) {
+        notify("error", errText(e));
+      }
+    },
+    [dialog, notify, refresh],
+  );
 
   if (!snapshot) {
     return (
@@ -249,21 +275,6 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      {trash && (
-        <div className="trash-toast">
-          <div>
-            <strong>
-              「{trash.project.alias || trash.project.name}」将在 {trashLeft} 秒后移入项目垃圾桶
-            </strong>
-            <span>
-              项目目录会移入 Windows 回收站（可还原）；账本历史先备份再删除。
-            </span>
-          </div>
-          <button className="btn primary sm" onClick={() => setTrash(null)}>
-            撤回
-          </button>
-        </div>
-      )}
       <Sidebar page={page} snapshot={snapshot} onNavigate={setPage} />
       <div className="main">
         <TopBar
@@ -271,7 +282,7 @@ export default function App() {
           subtitle={meta.subtitle}
           refreshing={refreshing}
           onRefresh={refresh}
-          onQuickCapture={() => setQuickOpen(true)}
+          onQuickCapture={() => setQuickOpen({ kind: "quick_note" })}
           captureDisabled={snapshot.projects.length === 0}
         />
         <div
@@ -302,6 +313,7 @@ export default function App() {
               onDeleteEntry={deleteEntry}
               onOpenPath={openPath}
               onRemoveProject={removeProjectFlow}
+              onAddTodo={(projectId) => setQuickOpen({ kind: "todo", projectId })}
             />
           )}
           {page === "progress" && (
@@ -318,7 +330,7 @@ export default function App() {
               snapshot={snapshot}
               refresh={refresh}
               notify={notify}
-              onQuickCapture={() => setQuickOpen(true)}
+              onQuickCapture={() => setQuickOpen({ kind: "todo" })}
             />
           )}
           {page === "approvals" && (
@@ -364,6 +376,7 @@ export default function App() {
               onAddProject={addProjectFlow}
               onDiscover={() => setDiscoveryOpen(true)}
               onOpenPath={openPath}
+              onAddTodo={(projectId) => setQuickOpen({ kind: "todo", projectId })}
             />
           )}
           {page === "settings" && (
@@ -375,7 +388,9 @@ export default function App() {
       {quickOpen && (
         <QuickCapture
           snapshot={snapshot}
-          onClose={() => setQuickOpen(false)}
+          initialKind={quickOpen.kind}
+          initialProjectId={quickOpen.projectId}
+          onClose={() => setQuickOpen(null)}
           onDone={refresh}
           notify={notify}
         />

@@ -1,0 +1,10 @@
+{
+  "arm": "direct-clean",
+  "exit_code": 0,
+  "elapsed_ms": 8872,
+  "model": "opencode/big-pickle",
+  "dir": "C:\\Users\\HP\\AppData\\Local\\Temp\\logtrace-ab\\direct",
+  "task": "在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。",
+  "answer": "42",
+  "ledger_lines": 0
+}

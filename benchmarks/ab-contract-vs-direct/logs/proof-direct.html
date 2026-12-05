@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; background:#0b0e14; color:#d7dde8;
+    font:13px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; }
+  .wrap { max-width:1520px; margin:0 auto; padding:26px 30px; }
+  .bar { display:flex; align-items:center; gap:10px; padding-bottom:10px;
+    margin-bottom:16px; border-bottom:1px solid #232a36; color:#8b96a8; font-size:12.5px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:#4fd1a5; }
+  pre { margin:0; white-space:pre-wrap; word-break:break-word; }
+  .foot { margin-top:18px; padding-top:10px; border-top:1px solid #232a36;
+    color:#6f7a8d; font-size:12px; }
+</style></head>
+<body><div class="wrap">
+  <div class="bar"><span class="dot"></span><span>Log Trace A/B · transcript</span>
+    <span style="margin-left:auto">Log Trace A/B · Direct</span></div>
+  <pre>=== Log Trace A/B &#183; 直接 Agent（3 次中位数）===
+Model : opencode/big-pickle
+Task  : 在当前目录创建 answer.txt，内容为 42。完成后只输出 DONE。
+Runs  : 3
+Wall  : 9077 ms  (中位数)
+Tokens: input 10477 | output 78 | reasoning 56
+Visible total: 10611
+Cache : read 13824
+Artifact: answer.txt = 42 | ledger lines = 0
+Session: ses_db922674affeZbjXiwOQo5C1Jz
+
+--- opencode output（对应中位数墙钟的那一次）---
+
+&gt; build &#183; big-pickle
+
+← Write answer.txt
+Wrote file successfully.
+
+DONE</pre>
+  <div class="foot">Source: benchmarks/ab-contract-vs-direct/logs · rendered from captured stdout and OpenCode session DB</div>
+</div></body></html>

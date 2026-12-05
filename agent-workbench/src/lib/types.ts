@@ -3,6 +3,14 @@ export interface ChangeScale {
   files: number;
 }
 
+export interface Attachment {
+  name: string;
+  path: string;
+  mime: string;
+  size: number;
+  kind: "image" | "video" | "file" | string;
+}
+
 export interface LedgerEntry {
   id: string;
   kind: string;
@@ -16,6 +24,7 @@ export interface LedgerEntry {
   changeScale: ChangeScale | null;
   message: string;
   content: string;
+  attachments?: Attachment[];
   source: string;
   [key: string]: unknown;
 }
@@ -52,6 +61,8 @@ export interface ProjectView {
   entryCount: number;
   lastSummary: string;
   lastActivity: string;
+  lastAgent?: string;
+  lastAgentId?: string;
   currentVersion: string;
   isGit: boolean;
   branch: string;
@@ -104,6 +115,9 @@ export interface ProjectTiming {
   avgMinutes: number;
   lastDoneAt: string;
   lastMinutes: number;
+  sessionMinutes: number;
+  sessionCount: number;
+  lastSessionAt: string;
 }
 
 export interface DiscoveredProject {
@@ -173,7 +187,18 @@ export interface Config {
   gatewayPort: number;
   gatewayOpenaiUpstream: string;
   gatewayAnthropicUpstream: string;
+  companionEnabled: boolean;
+  companionPort: number;
+  companionLan: boolean;
   widgetMini: boolean;
+}
+
+export interface CompanionStatus {
+  running: boolean;
+  port: number;
+  lan: boolean;
+  token: string;
+  urls: string[];
 }
 
 export interface GatewayStatus {
@@ -187,11 +212,6 @@ export interface GatewayStatus {
   tokensToday: number;
   estimatedToday: number;
   detail: string;
-}
-
-export interface PtyStatus {
-  running: boolean;
-  output: string;
 }
 
 export interface AssistantStatus {
@@ -218,6 +238,7 @@ export interface ManagerReply {
 export interface AssistantChatMessage {
   role: "user" | "assistant";
   content: string;
+  attachments?: Attachment[];
   thinking?: string[];
   actions?: ManagerAction[];
   elapsedMs?: number;
@@ -271,6 +292,7 @@ export interface TodoView {
   id: string;
   project: string;
   content: string;
+  attachments?: Attachment[];
   status: "open" | "doing" | "done" | "failed";
   createdAt: string;
   updatedAt: string;

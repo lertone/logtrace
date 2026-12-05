@@ -12,15 +12,17 @@ import {
   RotateCcw,
   Save,
   Sparkles,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
-import type { SkillView, Snapshot, TodoView } from "../lib/types";
+import type { Attachment, SkillView, Snapshot, TodoView } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { Modal } from "../components/Modal";
-import { PtyTerminal } from "../components/PtyTerminal";
+import {
+  AttachmentChips,
+  AttachmentPreview,
+} from "../components/Attachments";
 import { fmtDateTime, projectLabel, timeAgo } from "../lib/format";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -64,7 +66,7 @@ export function Todos({
   const [skillLibrary, setSkillLibrary] = useState<SkillView[]>([]);
   const [taskSaving, setTaskSaving] = useState(false);
   const [taskLoading, setTaskLoading] = useState(false);
-  const [terminalTodo, setTerminalTodo] = useState<TodoView | null>(null);
+  const [preview, setPreview] = useState<Attachment | null>(null);
 
   const counts = useMemo(
     () => ({
@@ -168,18 +170,6 @@ export function Todos({
   };
 
   const run = async (todo: TodoView) => {
-    let agentPreview = "读取中…";
-    try {
-      agentPreview = await api.previewTodoAgent(todo.id);
-    } catch {
-      agentPreview = "无法预览";
-    }
-    const ok = await dialog.confirm({
-      title: "立即执行待办",
-      message: `将使用：${agentPreview}\n\n优先使用项目登记的原 Agent，避免误用其他项目残留的 Claude Code 会话。\n\n${todo.content}\n\nCLI Agent 会以非交互方式执行；只有它按契约写入 todo_update done，待办才会结束。IDE Agent 会打开项目并复制任务，不会仅凭退出就判定完成。继续？`,
-      confirmText: "开始执行",
-    });
-    if (!ok) return;
     setBusy(todo.id);
     try {
       const message = await api.runTodo(todo.id);
@@ -269,6 +259,9 @@ export function Todos({
           ))}
         </div>
         <div className="todo-head-actions">
+          <button className="btn primary sm" onClick={onQuickCapture}>
+            <ListTodo size={12} /> 新建待办
+          </button>
           {counts.failed > 0 && (
             <button
               className="btn ghost sm"
@@ -361,6 +354,10 @@ export function Todos({
                     {todo.content}
                   </div>
                 )}
+                <AttachmentChips
+                  items={todo.attachments ?? []}
+                  onPreview={setPreview}
+                />
                 <div className="todo-meta">
                   <span className="chip muted" title={todo.project}>
                     {projectLabel(snapshot.projects, todo.project)}
@@ -373,7 +370,7 @@ export function Todos({
                     {todo.executorAgent
                       ? snapshot.agents.find((a) => a.id === todo.executorAgent)?.name ||
                         todo.executorAgent
-                      : "自动"}
+                      : "项目默认"}
                   </span>
                   <span className={`todo-status ${todo.status}`}>{STATUS_LABEL[todo.status]}</span>
                   {todo.source === "agent" && <span className="chip violet">Agent 更新</span>}
@@ -390,37 +387,10 @@ export function Todos({
                   className="btn sm ok"
                   onClick={() => run(todo)}
                   disabled={busy === todo.id}
-                  title="按项目原有的 Agent 执行"
+                  title="直接按项目默认 Agent 执行"
                 >
                   <Rocket size={12} /> {todo.status === "failed" ? "重试" : "执行"}
                 </button>
-                {todo.status === "doing" && (
-                  <button
-                    className="btn ghost sm"
-                    onClick={() => setTerminalTodo(todo)}
-                    title="查看 PTY 实时输出并输入指令"
-                  >
-                    <Terminal size={12} /> 终端
-                  </button>
-                )}
-                {todo.status === "doing" && (
-                  <button
-                    className="btn ghost sm danger"
-                    disabled={busy === todo.id}
-                    onClick={async () => {
-                      try {
-                        const message = await api.stopTodo(todo.id);
-                        notify("ok", message);
-                        await refresh();
-                      } catch (e) {
-                        notify("error", errText(e));
-                      }
-                    }}
-                    title="停止 Log Trace 启动的 CLI 进程；IDE/桌面 Agent 请在应用内停止"
-                  >
-                    <X size={12} /> 停止
-                  </button>
-                )}
                 {todo.status !== "done" && (
                   <button
                     className="btn ghost sm"
@@ -556,14 +526,7 @@ export function Todos({
           </p>
         </Modal>
       )}
-      {terminalTodo && (
-        <PtyTerminal
-          todoId={terminalTodo.id}
-          title={terminalTodo.content.slice(0, 40)}
-          onClose={() => setTerminalTodo(null)}
-          notify={notify}
-        />
-      )}
+      <AttachmentPreview item={preview} onClose={() => setPreview(null)} />
     </div>
   );
 }

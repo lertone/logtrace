@@ -1,0 +1,3 @@
+Direct:   wall=9077ms visible=10611 input=10477 cache_read=13824 correct=True
+Contract: wall=10644ms visible=11556 input=11238 cache_read=14848 correct=True ledger=1,1,1
+Overhead: token=8.9% wall=17.3% passed=True

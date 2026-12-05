@@ -1,0 +1,14 @@
+=== Log Trace A/B · 汇总 ===
+Model: opencode/big-pickle
+Task : 创建 answer.txt=42，输出 DONE
+
+指标                  直接       契约       差值
+Wall (ms)             8872      24231      +15359
+Input tokens          10584     20727     +10143
+Output tokens         78         459        +381
+Reasoning tokens      163        617        +454
+Cache read            13824     34432     +20608
+Visible total         10825    21803    +10978
+
+结论: 简单任务契约模式约 2x Token / 2.7x 耗时；
+      增量主要是读取上下文与账本回写。正式评审建议 3 次取中位数。

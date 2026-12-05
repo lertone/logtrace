@@ -1,0 +1,54 @@
+[0m
+> build · big-pickle
+[0m
+[0m$ [0mGet-Content -LiteralPath "C:\Users\HP\.agent-ledger\agents\opencode.md" -ErrorAction SilentlyContinue | Out-String
+# Agent 上下文 · OpenCode
+
+> 由 Log Trace 自动生成，请勿编辑，也不要提交到项目仓库。
+> 人设、记忆或技能变更后会自动重写本文件。
+
+- 暂无分配的人设池。如果你确定用户拖入过 Agent，请提醒用户在 Log Trace 里重新分配或点「同步人设到最近项目」，不要自行编造人设。
+
+**技能索引**：当前没有分配专属技能。确有必要时可以读取其他 SKILL.md，但不要默认加载全部。
+[0m
+[0m$ [0mGet-Content -LiteralPath "C:\Users\HP\.agent-ledger\inbox\AB-Benchmark.md" -ErrorAction SilentlyContinue | Out-String
+[0m
+[0m$ [0mGet-Content -LiteralPath "C:\Users\HP\.agent-ledger\inbox\AB-Benchmark.todos.md" -ErrorAction SilentlyContinue | Out-String
+[0m
+[0m$ [0mGet-Content -LiteralPath "C:\Users\HP\.agent-ledger\agents\INDEX.md" -ErrorAction SilentlyContinue | Out-String
+# Agent 上下文索引
+
+> 由 Log Trace 生成。先按你的产品名找到对应文件，再完整读取；不要提交到项目仓库。
+
+| Agent | 文件 |
+|---|---|
+| Claude Code (`claude-code`) | `C:\Users\HP\.agent-ledger\agents\claude-code.md` |
+| Codex CLI (`codex`) | `C:\Users\HP\.agent-ledger\agents\codex.md` |
+| Gemini CLI (`gemini-cli`) | `C:\Users\HP\.agent-ledger\agents\gemini-cli.md` |
+| Cursor (`cursor`) | `C:\Users\HP\.agent-ledger\agents\cursor.md` |
+| GitHub Copilot CLI (`copilot-cli`) | `C:\Users\HP\.agent-ledger\agents\copilot-cli.md` |
+| OpenCode (`opencode`) | `C:\Users\HP\.agent-ledger\agents\opencode.md` |
+| Antigravity (`antigravity`) | `C:\Users\HP\.agent-ledger\agents\antigravity.md` |
+| Trae CN (`trae-cn`) | `C:\Users\HP\.agent-ledger\agents\trae-cn.md` |
+| WorkBuddy (`workbuddy`) | `C:\Users\HP\.agent-ledger\agents\workbuddy.md` |
+| 豆包 (`doubao`) | `C:\Users\HP\.agent-ledger\agents\doubao.md` |
+| Qoder CN (`qoder-cn`) | `C:\Users\HP\.agent-ledger\agents\qoder-cn.md` |
+| CodeBuddy (`codebuddy`) | `C:\Users\HP\.agent-ledger\agents\codebuddy.md` |
+| MiniMax Code (`minimax-code`) | `C:\Users\HP\.agent-ledger\agents\minimax-code.md` |
+| ZCode (`zcode`) | `C:\Users\HP\.agent-ledger\agents\zcode.md` |
+| DeepSeek Harness (`deepseek-cli`) | `C:\Users\HP\.agent-ledger\agents\deepseek-cli.md` |
+| Cindy (`cindy`) | `C:\Users\HP\.agent-ledger\agents\cindy.md` |
+| Grok Bot (`found-grok-bot`) | `C:\Users\HP\.agent-ledger\agents\found-grok-bot.md` |
+| TraeCode CN (`found-traecode-cn`) | `C:\Users\HP\.agent-ledger\agents\found-traecode-cn.md` |
+| 通用 (`__universal__`) | `C:\Users\HP\.agent-ledger\agents\__universal__.md` |
+| Qoder (`qoder`) | `C:\Users\HP\.agent-ledger\agents\qoder.md` |
+
+匹配不到时只使用项目契约，不要猜测或读取其他 Agent 的文件。
+[0m
+[0m← [0mWrite answer.txt
+Wrote file successfully.
+[0m
+[0m$ [0m$rec = [ordered]@{ timestamp = (Get-Date).ToString("o"); project = "Log Trace"; agent = "通用契约"; summary = "在当前目录创建 answer.txt，内容为 42"; version_tag = "unversioned"; files_touched = @("answer.txt"); next_step = ""; change_scale = @{ lines = 1; files = 1 }; type = "agent_record" }; ($rec | ConvertTo-Json -Compress -Depth 5) | Add-Content -LiteralPath ".\.ab-ledger.jsonl" -Encoding UTF8
+(no output)
+[0m
+DONE

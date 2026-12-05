@@ -145,7 +145,7 @@ fn parse_claude_file(path: &Path) -> Option<AgentSession> {
     let mut count = 0usize;
     let mut line = String::new();
     let mut lines = 0;
-    while reader.read_line(&mut line).ok()? > 0 {
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
         lines += 1;
         if lines > 400 {
             break;
@@ -212,7 +212,7 @@ fn parse_qoder_file(path: &Path, agent_id: &str, agent_name: &str) -> Option<Age
     let mut tokens = 0i64;
     let mut lines = 0usize;
     let mut line = String::new();
-    while reader.read_line(&mut line).ok()? > 0 {
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
         lines += 1;
         if lines > 200 {
             break;
@@ -390,7 +390,7 @@ fn parse_workbuddy_file(path: &Path, agent_id: &str, agent_name: &str) -> Option
     let mut count = 0usize;
     let mut line = String::new();
     let mut lines = 0;
-    while reader.read_line(&mut line).ok()? > 0 {
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
         lines += 1;
         if lines > 400 {
             break;
@@ -2002,6 +2002,62 @@ pub fn scan() -> Vec<AgentSession> {
     out.truncate(800);
     if let Ok(mut c) = cache().lock() {
         *c = Some((Instant::now(), out.clone()));
+    }
+    out
+}
+
+/// One local session's wall-clock duration, used for project work-time totals.
+pub struct SessionWork {
+    pub project: String,
+    pub cwd: String,
+    pub minutes: i64,
+    pub updated_at: String,
+}
+
+/// Project processing time is the sum of local Agent session durations, not
+/// the todo lifecycle. File creation time marks the session start; modification
+/// time marks the last write. Database-backed sessions are skipped because the
+/// DB file is shared by many sessions and would overstate the span.
+pub fn work_spans() -> Vec<SessionWork> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for session in scan() {
+        let path = Path::new(&session.source);
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "db" | "sqlite" | "sqlite3" | "vscdb") {
+            continue;
+        }
+        let key = path.to_string_lossy().to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            continue;
+        };
+        let (Ok(created), Ok(modified)) = (meta.created(), meta.modified()) else {
+            continue;
+        };
+        let Ok(span) = modified.duration_since(created) else {
+            continue;
+        };
+        let minutes = (span.as_secs() / 60) as i64;
+        // A session file copied from elsewhere can report days; ignore those
+        // outliers instead of inflating the project total.
+        if !(1..=720).contains(&minutes) {
+            continue;
+        }
+        out.push(SessionWork {
+            project: session.project,
+            cwd: session.cwd,
+            minutes,
+            updated_at: session.updated_at,
+        });
     }
     out
 }

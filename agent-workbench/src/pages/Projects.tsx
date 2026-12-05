@@ -11,6 +11,7 @@ import {
   FolderSearch,
   GitBranch,
   Github,
+  ListTodo,
   MessageSquare,
   Minus,
   Pencil,
@@ -372,10 +373,12 @@ function InjectModal({
 
 function AgentSelect({
   value,
+  fallbackId,
   agents,
   onChange,
 }: {
   value: string;
+  fallbackId?: string;
   agents: { id: string; name: string }[];
   onChange: (value: string) => void;
 }) {
@@ -404,7 +407,9 @@ function AgentSelect({
 
   useEffect(() => () => window.clearTimeout(hideTimer.current), []);
 
-  const current = agents.find((agent) => agent.id === value);
+  const current =
+    agents.find((agent) => agent.id === value) ||
+    agents.find((agent) => agent.id === fallbackId);
 
   return (
     <div className="agent-select" ref={boxRef}>
@@ -414,7 +419,7 @@ function AgentSelect({
         onClick={() => setOpen((v) => !v)}
         title="只影响待办启动时优先使用哪个 Agent，不改变契约注入目标"
       >
-        <span>{current ? current.name : "[自动] 执行 Agent"}</span>
+        <span>{current ? current.name : "选择执行 Agent"}</span>
         <ChevronDown size={14} className={`agent-select-caret${open ? " open" : ""}`} />
       </button>
       {open && (
@@ -426,16 +431,6 @@ function AgentSelect({
             hideTimer.current = window.setTimeout(() => setScrolling(false), 700);
           }}
         >
-          <button
-            type="button"
-            className={`agent-option${value === "" ? " selected" : ""}`}
-            onClick={() => {
-              onChange("");
-              setOpen(false);
-            }}
-          >
-            [自动] 执行 Agent
-          </button>
           {agents.map((agent) => (
             <button
               type="button"
@@ -462,6 +457,7 @@ export function Projects({
   onAddProject,
   onDiscover,
   onOpenPath,
+  onAddTodo,
 }: {
   snapshot: Snapshot;
   refresh: () => Promise<void>;
@@ -469,6 +465,7 @@ export function Projects({
   onAddProject: () => void;
   onDiscover: () => void;
   onOpenPath: (path: string) => void;
+  onAddTodo: (projectId: string) => void;
 }) {
   const [injectTarget, setInjectTarget] = useState<ProjectView | null>(null);
   const [briefTarget, setBriefTarget] = useState<ProjectView | null>(null);
@@ -480,7 +477,11 @@ export function Projects({
   const [syncingGithub, setSyncingGithub] = useState(false);
   const [removingKey, setRemovingKey] = useState("");
   const [upgrading, setUpgrading] = useState(false);
-  const [trash, setTrash] = useState<{ project: ProjectView; until: number } | null>(null);
+  const [trash, setTrash] = useState<{
+    project: ProjectView;
+    until: number;
+    deleteFiles: boolean;
+  } | null>(null);
   const [trashLeft, setTrashLeft] = useState(4);
   const dialog = useDialog();
 
@@ -493,7 +494,7 @@ export function Projects({
       const target = trash.project;
       setTrash(null);
       api
-        .trashProject(target.id, true)
+        .trashProject(target.id, trash.deleteFiles)
         .then(async (message) => {
           notify("ok", message);
           await refresh();
@@ -544,9 +545,7 @@ export function Projects({
       await api.setProjectExecutor(project.id, agentId || null);
       notify(
         "ok",
-        agentId
-          ? `「${project.name}」的任务将优先交给 ${snapshot.agents.find((a) => a.id === agentId)?.name ?? agentId}`
-          : `「${project.name}」已恢复自动选择执行 Agent`,
+        `「${project.name}」的任务将优先交给 ${snapshot.agents.find((a) => a.id === agentId)?.name ?? agentId}`,
       );
       await refresh();
     } catch (e) {
@@ -696,8 +695,35 @@ export function Projects({
   };
 
   const remove = async (p: ProjectView) => {
+    const ok = await dialog.confirm({
+      title: "移除项目面板",
+      message:
+        `从 Log Trace 移除「${p.alias || p.name}」？\n\n` +
+        "只移除登记和面板，不删除磁盘文件；账本历史会先备份再清理。",
+      confirmText: "移除面板",
+    });
+    if (!ok) return;
+    try {
+      await api.removeProject(p.id);
+      notify("ok", "已移除项目面板，磁盘文件未改动");
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const trashFiles = async (p: ProjectView) => {
+    const ok = await dialog.confirm({
+      title: "删除项目文件",
+      message:
+        `把「${p.alias || p.name}」的整个目录移入 Windows 回收站？\n\n` +
+        "账本历史会先备份再清理；目录可从回收站还原。",
+      confirmText: "删除文件",
+      danger: true,
+    });
+    if (!ok) return;
     setTrashLeft(4);
-    setTrash({ project: p, until: Date.now() + 4000 });
+    setTrash({ project: p, until: Date.now() + 4000, deleteFiles: true });
   };
 
   const exportConversations = async (p: ProjectView) => {
@@ -763,9 +789,13 @@ export function Projects({
       {trash && (
         <div className="trash-toast">
           <div>
-            <strong>「{trash.project.alias || trash.project.name}」将在 {trashLeft} 秒后移入项目垃圾桶</strong>
+            <strong>
+              「{trash.project.alias || trash.project.name}」将在 {trashLeft} 秒后移入项目垃圾桶
+            </strong>
             <span>
-              项目目录会移入 Windows 回收站（可还原）；账本历史先备份再删除。
+              {trash.deleteFiles
+                ? "项目目录会移入 Windows 回收站（可还原）；账本历史先备份再删除。"
+                : "只移除登记和面板，磁盘文件不会改动；账本历史先备份再删除。"}
             </span>
           </div>
           <button className="btn primary sm" onClick={() => setTrash(null)}>
@@ -860,6 +890,12 @@ export function Projects({
                     >
                       {p.alias || p.name}
                     </strong>
+                    {p.lastAgent && (
+                      <span className="chip muted" title={`上次接手：${p.lastAgent}`}>
+                        <AgentIcon id={p.lastAgentId || ""} name={p.lastAgent} size={14} />
+                        {p.lastAgent}
+                      </span>
+                    )}
                     <span
                       className="project-head-path"
                       title={p.path}
@@ -978,6 +1014,7 @@ export function Projects({
                   <div className="row" style={{ marginTop: 7, gap: 7 }}>
                     <AgentSelect
                       value={p.executorAgent || ""}
+                      fallbackId={p.lastAgentId}
                       agents={snapshot.agents
                         .filter((a) => a.installed)
                         .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))}
@@ -1006,6 +1043,13 @@ export function Projects({
                 </div>
                 <div className="project-head-side">
                   <div className="detail-actions">
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => onAddTodo(p.id)}
+                    title="为该项目登记待办"
+                  >
+                    <ListTodo size={12} /> 待办
+                  </button>
                   <button
                     className="btn ghost sm"
                     onClick={() => onOpenPath(p.path)}
@@ -1091,8 +1135,12 @@ export function Projects({
                   >
                     <Github size={12} /> {syncingGithub ? "同步中" : "GitHub 同步"}
                   </button>
-                  <button className="btn ghost sm" onClick={() => remove(p)} title="移除登记">
-                    <Trash2 size={12} /> 删除
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => remove(p)}
+                    title="只移除项目面板，不删除磁盘文件"
+                  >
+                    移除面板
                   </button>
                   </div>
                   <button
@@ -1142,6 +1190,19 @@ export function Projects({
                   ))}
                 </div>
               )}
+
+              <div className="row" style={{ marginTop: 10 }}>
+                <button
+                  className="btn sm danger"
+                  onClick={() => trashFiles(p)}
+                  title="删除整个项目目录（移入回收站）"
+                >
+                  <Trash2 size={12} /> 删除项目文件
+                </button>
+                <span className="hint" style={{ marginLeft: 8 }}>
+                  目录进回收站，可在 Windows 还原
+                </span>
+              </div>
 
               {report && (
                 <div className={`scan-result ${report.clean ? "ok" : "bad"}`}>
