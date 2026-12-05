@@ -214,6 +214,12 @@ export interface GatewayStatus {
   detail: string;
 }
 
+export interface GatewayHijackStatus {
+  enabled: boolean;
+  files: string[];
+  entries: number;
+}
+
 export interface AssistantStatus {
   enabled: boolean;
   keyPresent: boolean;
@@ -413,6 +419,7 @@ export interface Snapshot {
   ledgerPath: string;
   usage: ProjectUsage[];
   timing: ProjectTiming[];
+  gatewayHijack: GatewayHijackStatus;
 }
 
 export interface ScanHit {

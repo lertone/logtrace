@@ -1,6 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Clock3, Coins, FolderOpen } from "lucide-react";
 import type { Snapshot, UsagePoint } from "../lib/types";
+import { api, errText } from "../lib/api";
+import { useDialog } from "../components/Dialog";
 import { fmtDuration, fmtTokens, timeAgo } from "../lib/format";
 
 function UsageBars({ points }: { points: UsagePoint[] }) {
@@ -66,10 +68,16 @@ function UsageBars({ points }: { points: UsagePoint[] }) {
 export function Usage({
   snapshot,
   onOpenPath,
+  notify,
+  refresh,
 }: {
   snapshot: Snapshot;
   onOpenPath: (path: string) => void;
+  notify: (kind: "ok" | "error" | "info", message: string) => void;
+  refresh: () => Promise<void>;
 }) {
+  const dialog = useDialog();
+  const [hijackBusy, setHijackBusy] = useState(false);
   const usage = snapshot.usage ?? [];
   const timing = snapshot.timing ?? [];
   const totalTokens = usage.reduce((sum, item) => sum + item.totalTokens, 0);
@@ -86,19 +94,69 @@ export function Usage({
     : 0;
   const totalSessionMinutes = timing.reduce((sum, item) => sum + item.sessionMinutes, 0);
   const totalSessionCount = timing.reduce((sum, item) => sum + item.sessionCount, 0);
+  const hijack = snapshot.gatewayHijack;
+
+  const toggleHijack = async () => {
+    const enabling = !hijack.enabled;
+    const ok = await dialog.confirm({
+      title: enabling ? "开启网关接管" : "恢复 Agent 配置",
+      message: enabling
+        ? "将把 Claude Code / OpenCode / Codex 的 Base URL 改到 Log Trace 网关，并保留密钥与模型；修改前备份，可随时恢复。继续？"
+        : "将恢复接管前的 Base URL。继续？",
+      confirmText: enabling ? "开启" : "恢复",
+      danger: !enabling,
+    });
+    if (!ok) return;
+    setHijackBusy(true);
+    try {
+      const status = enabling
+        ? await api.gatewayHijackEnable(snapshot.config.gatewayPort)
+        : await api.gatewayHijackDisable();
+      notify(
+        status.enabled ? "ok" : "info",
+        status.enabled
+          ? `已接管 ${status.entries} 处 Base URL；新会话生效`
+          : "已恢复原始 Base URL",
+      );
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setHijackBusy(false);
+    }
+  };
 
   return (
     <div>
       <div className="stat-strip usage-stats">
         <div className="stat-seg">
-          <span className="stat-label">网关 Token</span>
+          <span
+            className="stat-label"
+            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}
+          >
+            网关 Token
+            <button
+              className="chip-btn"
+              onClick={toggleHijack}
+              disabled={hijackBusy}
+              title={
+                hijack.enabled
+                  ? "恢复 Claude Code / OpenCode / Codex 的原始 Base URL"
+                  : "自动把 Agent 的 Base URL 指向本机网关"
+              }
+            >
+              {hijackBusy ? "处理中…" : hijack.enabled ? "关闭接管" : "开启接管"}
+            </button>
+          </span>
           <span className="stat-num">{fmtTokens(totalTokens)}</span>
           <span className="stat-seg-foot">
-            {totalCalls > 0
-              ? `${totalCalls} 次调用`
-              : gatewayOn
-                ? "还没有请求经过本地网关"
-                : "网关已关闭，不产生数据"}
+            {hijack.enabled
+              ? `已接管 ${hijack.entries} 处 Agent 配置`
+              : totalCalls > 0
+                ? `${totalCalls} 次调用`
+                : gatewayOn
+                  ? "还没有请求经过本地网关"
+                  : "网关已关闭，不产生数据"}
           </span>
         </div>
         <div className="stat-seg">

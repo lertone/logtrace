@@ -366,7 +366,12 @@ export default function App() {
             />
           )}
           {page === "usage" && (
-            <Usage snapshot={snapshot} onOpenPath={openPath} />
+            <Usage
+              snapshot={snapshot}
+              onOpenPath={openPath}
+              notify={notify}
+              refresh={refresh}
+            />
           )}
           {page === "projects" && (
             <Projects

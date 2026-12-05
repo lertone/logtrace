@@ -27,6 +27,7 @@ import type {
   AssistantStatus,
   CompanionStatus,
   Config,
+  GatewayHijackStatus,
   GatewayStatus,
   GithubConfigView,
   Snapshot,
@@ -233,6 +234,10 @@ export function Settings({
   const [keyBusy, setKeyBusy] = useState(false);
   const [gateway, setGateway] = useState<GatewayStatus | null>(null);
   const [gatewayBusy, setGatewayBusy] = useState(false);
+  const [hijack, setHijack] = useState<GatewayHijackStatus | null>(
+    snapshot.gatewayHijack,
+  );
+  const [hijackBusy, setHijackBusy] = useState(false);
   const [companion, setCompanion] = useState<CompanionStatus | null>(null);
   const [companionBusy, setCompanionBusy] = useState(false);
   const [showPairToken, setShowPairToken] = useState(false);
@@ -275,6 +280,10 @@ export function Settings({
     setDraft(snapshot.config);
   }, [snapshot.config]);
 
+  useEffect(() => {
+    setHijack(snapshot.gatewayHijack);
+  }, [snapshot.gatewayHijack]);
+
   const saveGateway = async () => {
     setGatewayBusy(true);
     try {
@@ -292,6 +301,45 @@ export function Settings({
       notify("error", errText(e));
     } finally {
       setGatewayBusy(false);
+    }
+  };
+
+  const toggleHijack = async () => {
+    const enabling = !hijack?.enabled;
+    const ok = await dialog.confirm({
+      title: enabling ? "接管 Agent 网关" : "恢复 Agent 原始配置",
+      message: enabling
+        ? "将检测 Claude Code / OpenCode / Codex 的本地配置，把 Base URL 改到 Log Trace 网关，并保留密钥、模型等其他字段。修改前会自动备份，关闭时可恢复。继续？"
+        : "将把 Base URL 恢复为接管前的值（只恢复仍等于 Log Trace 注入值的字段）。继续？",
+      confirmText: enabling ? "开启接管" : "恢复",
+      danger: !enabling,
+    });
+    if (!ok) return;
+    setHijackBusy(true);
+    try {
+      const status = enabling
+        ? await api.gatewayHijackEnable(draft.gatewayPort)
+        : await api.gatewayHijackDisable();
+      setHijack(status);
+      notify(
+        status.enabled ? "ok" : "info",
+        status.enabled
+          ? `已接管 ${status.entries} 处 Base URL，涉及 ${status.files.length} 个配置文件；新会话生效`
+          : "已恢复原始 Base URL 配置",
+      );
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setHijackBusy(false);
+    }
+  };
+
+  const openFirewall = async () => {
+    try {
+      notify("info", await api.openCompanionFirewall());
+    } catch (e) {
+      notify("error", errText(e));
     }
   };
 
@@ -1213,6 +1261,36 @@ export function Settings({
                     <span className="mono">OPENAI_BASE_URL</span>，Log Trace
                     不会覆盖它，请先删除或改成网关地址，否则请求会直连上游、不产生网关数据。
                   </div>
+                  <div className="divider" />
+                  <div className="switch-row">
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>Agent 自动走网关（可恢复）</strong>
+                      <p className="muted small" style={{ marginTop: 2, lineHeight: 1.7 }}>
+                        自动检测 Claude Code / OpenCode / Codex 的 Base URL，改成 Log Trace
+                        网关；只改地址，保留密钥、模型和其他配置。修改前备份，关闭时恢复原值。
+                      </p>
+                      {hijack?.enabled ? (
+                        <p className="muted small" style={{ marginTop: 2 }}>
+                          已接管 {hijack.entries} 处，涉及 {hijack.files.length} 个文件；新会话生效。
+                        </p>
+                      ) : (
+                        <p className="muted small" style={{ marginTop: 2 }}>
+                          WorkBuddy 的模型地址可能保存在加密存储中，暂不自动修改。
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      className={`btn ${hijack?.enabled ? "danger" : "primary"} sm`}
+                      onClick={toggleHijack}
+                      disabled={hijackBusy}
+                    >
+                      {hijackBusy
+                        ? "处理中…"
+                        : hijack?.enabled
+                          ? "恢复原配置"
+                          : "开启接管"}
+                    </button>
+                  </div>
                 </div>
               </section>
             </div>
@@ -1301,7 +1379,17 @@ export function Settings({
                         复制手机配对链接
                       </button>
                     )}
+                    {draft.companionLan && (
+                      <button className="btn ghost sm" onClick={openFirewall}>
+                        放行防火墙
+                      </button>
+                    )}
                   </div>
+                  {!draft.companionLan && (
+                    <p className="muted small" style={{ marginTop: 8 }}>
+                      当前仅本机可访问。手机要连接，请勾选「允许局域网访问」、保存并重启伴侣，再放行防火墙。
+                    </p>
+                  )}
 
                   {companion?.running ? (
                     <>

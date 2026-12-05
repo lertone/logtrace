@@ -19,6 +19,7 @@ import type {
   DevCleanupResult,
   DiscoveredProject,
   GatewayStatus,
+  GatewayHijackStatus,
   GitCommit,
   GithubConfigView,
   GithubRepoData,
@@ -93,6 +94,11 @@ export const api = {
     invoke<string>("run_todo", { todoId, agentId }),
   gatewayStatus: () => invoke<GatewayStatus>("gateway_status"),
   gatewayRestart: () => invoke<GatewayStatus>("gateway_restart"),
+  gatewayHijackStatus: () => invoke<GatewayHijackStatus>("gateway_hijack_status"),
+  gatewayHijackEnable: (port?: number) =>
+    invoke<GatewayHijackStatus>("gateway_hijack_enable", { port }),
+  gatewayHijackDisable: () => invoke<GatewayHijackStatus>("gateway_hijack_disable"),
+  openCompanionFirewall: () => invoke<string>("open_companion_firewall"),
   companionStatus: () => invoke<CompanionStatus>("companion_status"),
   companionRestart: () => invoke<CompanionStatus>("companion_restart"),
   assistantDispatchTodo: (todoId: string) =>
