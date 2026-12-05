@@ -134,19 +134,12 @@ export function Approvals({
     <div>
       <div className="threshold-grid">
         <div className="threshold-card">
-          <div className="k">不可逆出口</div>
-          <div className="v">push / release 永不自动触发</div>
-          <span className="chip accent" style={{ marginTop: 8 }}>
-            必须人工审批
-          </span>
-        </div>
-        <div className="threshold-card">
-          <div className="k">超限提交</div>
+          <div className="k">轻量 checkpoint</div>
           <div className="v">
-            &gt; {snapshot.config.splitAboveLines} 行 或 &gt; {snapshot.config.splitAboveFiles} 文件
+            ≤ {snapshot.config.autoAllowMaxLines} 行 且 ≤ {snapshot.config.autoAllowMaxFiles} 文件
           </div>
-          <span className="chip danger" style={{ marginTop: 8 }}>
-            强制拆分
+          <span className="chip ok" style={{ marginTop: 8 }}>
+            自动放行
           </span>
         </div>
         <div className="threshold-card">
@@ -159,12 +152,19 @@ export function Approvals({
           </span>
         </div>
         <div className="threshold-card">
-          <div className="k">轻量 checkpoint</div>
+          <div className="k">超限提交</div>
           <div className="v">
-            ≤ {snapshot.config.autoAllowMaxLines} 行 且 ≤ {snapshot.config.autoAllowMaxFiles} 文件
+            &gt; {snapshot.config.splitAboveLines} 行 或 &gt; {snapshot.config.splitAboveFiles} 文件
           </div>
-          <span className="chip ok" style={{ marginTop: 8 }}>
-            自动放行
+          <span className="chip danger" style={{ marginTop: 8 }}>
+            强制拆分
+          </span>
+        </div>
+        <div className="threshold-card">
+          <div className="k">不可逆出口</div>
+          <div className="v">push / release 永不自动触发</div>
+          <span className="chip accent" style={{ marginTop: 8 }}>
+            必须人工审批
           </span>
         </div>
       </div>

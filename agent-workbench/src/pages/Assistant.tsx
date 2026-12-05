@@ -865,46 +865,42 @@ export function Assistant({
                     <span>最近动作</span>
                     <span className="count">{recentActions.length}</span>
                   </div>
-                  {recentActions.length === 0 ? (
-                    <div className="assistant-section-empty">工具调用会显示在这里。</div>
-                  ) : (
-                    (showAllActions ? recentActions : recentActions.slice(0, 3)).map(
-                      (action, index) => (
-                        <div
-                          className="assistant-action-row"
-                          key={`${action.tool}-${index}`}
+                  <div className="assistant-action-split">
+                    <div className="assistant-action-list">
+                      {recentActions.length === 0 ? (
+                        <div className="assistant-section-empty">工具调用会显示在这里。</div>
+                      ) : (
+                        (showAllActions ? recentActions : recentActions.slice(0, 3)).map(
+                          (action, index) => (
+                            <div
+                              className="assistant-action-row"
+                              key={`${action.tool}-${index}`}
+                            >
+                              <span className={`dot${action.ok ? "" : " fail"}`} />
+                              <span>
+                                <strong>{action.tool}</strong>
+                                <br />
+                                {action.summary}
+                              </span>
+                            </div>
+                          ),
+                        )
+                      )}
+                      {recentActions.length > 3 && (
+                        <button
+                          className="btn ghost sm"
+                          style={{ width: "100%", marginTop: 4 }}
+                          onClick={() => setShowAllActions((value) => !value)}
                         >
-                          <span className={`dot${action.ok ? "" : " fail"}`} />
-                          <span>
-                            <strong>{action.tool}</strong>
-                            <br />
-                            {action.summary}
-                          </span>
-                        </div>
-                      ),
-                    )
-                  )}
-                  {recentActions.length > 3 && (
-                    <button
-                      className="btn ghost sm"
-                      style={{ width: "100%", marginTop: 4 }}
-                      onClick={() => setShowAllActions((value) => !value)}
-                    >
-                      {showAllActions ? "收起" : `查看全部 ${recentActions.length}`}
-                    </button>
-                  )}
-                </section>
-
-                <section className="assistant-section assistant-permission">
-                  <div className="assistant-section-head">
-                    <Shield size={12} />
-                    <span>权限</span>
-                    <span className="count">{modeInfo.label}</span>
+                          {showAllActions ? "收起" : `查看全部 ${recentActions.length}`}
+                        </button>
+                      )}
+                    </div>
+                    <span className="assistant-perm-mini" title={modeInfo.desc}>
+                      <Shield size={11} />
+                      权限 · {modeInfo.label}
+                    </span>
                   </div>
-                  <p className="assistant-section-text">
-                    当前：{modeInfo.desc}。不能删项目、读密钥、push 或执行任意
-                    shell；这些仍由你在工作台操作。
-                  </p>
                 </section>
               </>
             ) : (

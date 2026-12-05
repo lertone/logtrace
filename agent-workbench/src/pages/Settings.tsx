@@ -3,10 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowLeft,
   BookOpen,
   CheckCircle2,
-  ChevronRight,
   Cloud,
   FolderOpen,
   HardDrive,
@@ -173,6 +171,7 @@ const MODEL_PRESETS = [
 type SettingsGroupId =
   | "approval"
   | "assistant"
+  | "gateway"
   | "contract"
   | "github"
   | "security"
@@ -233,9 +232,8 @@ export function Settings({
   const [gatewayBusy, setGatewayBusy] = useState(false);
   const [hooksBusy, setHooksBusy] = useState(false);
   const [installingAll, setInstallingAll] = useState(false);
-  const [widgetBusy, setWidgetBusy] = useState(false);
   const [contractFor, setContractFor] = useState<string | null>(null);
-  const [active, setActive] = useState<SettingsGroupId | null>(null);
+  const [active, setActive] = useState<SettingsGroupId>("approval");
   const rootRef = useRef<HTMLDivElement>(null);
   const dialog = useDialog();
   const { refreshStatus: refreshAssistantStatus } = useAssistant();
@@ -435,30 +433,6 @@ export function Settings({
     }
   };
 
-  const toggleWidget = async (visible: boolean) => {
-    setWidgetBusy(true);
-    try {
-      await api.setWidgetVisible(visible);
-      notify("info", visible ? "桌面组件已显示，可拖动到任意位置" : "桌面组件已隐藏");
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setWidgetBusy(false);
-    }
-  };
-
-  const unlockWidget = async () => {
-    setWidgetBusy(true);
-    try {
-      await api.setWidgetPinned(false);
-      notify("ok", "桌面组件已解除固定，可以重新拖动和交互");
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setWidgetBusy(false);
-    }
-  };
-
   const saveGithub = async (withToken: boolean) => {
     setGhBusy("save");
     try {
@@ -624,20 +598,7 @@ export function Settings({
     }
   };
 
-  const resetScroll = () => {
-    rootRef.current?.closest<HTMLElement>(".content")?.scrollTo({ top: 0 });
-  };
-
-  const openGroup = (id: SettingsGroupId) => {
-    setActive(id);
-    resetScroll();
-  };
-
-  const closeGroup = () => {
-    setActive(null);
-    resetScroll();
-  };
-
+  
   const gitProjects = snapshot.projects.filter((p) => p.isGit);
   const guarded = gitProjects.filter((p) => p.guardInstalled).length;
   const claude = snapshot.agents.find((a) => a.id === "claude-code");
@@ -696,16 +657,24 @@ export function Settings({
     {
       id: "assistant",
       title: "模型与 AI 助理",
-      summary: "API 助理模型、密钥与本机用量网关",
+      summary: "API 助理模型与密钥",
       icon: <Sparkles size={18} />,
+      badges: [
+        {
+          text: assistantBadgeText,
+          tone: assistantReady ? "ok" : "muted",
+        },
+      ],
+    },
+    {
+      id: "gateway",
+      title: "用量网关",
+      summary: "本机统一计量、端口与上游地址",
+      icon: <Cloud size={18} />,
       badges: [
         {
           text: gatewayBadgeText,
           tone: gateway?.running ? "ok" : "muted",
-        },
-        {
-          text: assistantBadgeText,
-          tone: assistantReady ? "ok" : "muted",
         },
       ],
     },
@@ -767,7 +736,7 @@ export function Settings({
     {
       id: "general",
       title: "通用与外观",
-      summary: "启动行为与桌面小组件",
+      summary: "启动行为",
       icon: <MonitorUp size={18} />,
       badges: [
         {
@@ -793,21 +762,32 @@ export function Settings({
   const activeEntry = entries.find((entry) => entry.id === active);
 
   return (
-    <div className="settings-center" ref={rootRef}>
-      {activeEntry ? (
-        <div className="settings-detail">
-          <button type="button" className="settings-back" onClick={closeGroup}>
-            <ArrowLeft size={14} /> 返回设置
+    <div className="settings-center settings-split" ref={rootRef}>
+      <aside className="settings-nav">
+        {entries.map((entry) => (
+          <button
+            type="button"
+            key={entry.id}
+            className={`settings-nav-item${active === entry.id ? " active" : ""}`}
+            onClick={() => setActive(entry.id)}
+            title={entry.summary}
+          >
+            <span className="settings-nav-icon">{entry.icon}</span>
+            <span className="settings-nav-name">{entry.title}</span>
           </button>
+        ))}
+      </aside>
 
-          <header className="settings-detail-head">
-            <span className="settings-detail-icon">{activeEntry.icon}</span>
-            <div className="settings-detail-title">
-              <h2>{activeEntry.title}</h2>
-              <p>{activeEntry.summary}</p>
-            </div>
-            <SettingsBadges badges={activeEntry.badges} />
-          </header>
+      <div className="settings-detail settings-pane">
+        {activeEntry && (
+          <>
+            <header className="settings-detail-head">
+              <span className="settings-detail-icon">{activeEntry.icon}</span>
+              <div className="settings-detail-title">
+                <h2>{activeEntry.title}</h2>
+              </div>
+              <SettingsBadges badges={activeEntry.badges} />
+            </header>
 
           {activeEntry.id === "approval" && (
             <div className="settings-stack">
@@ -1040,7 +1020,11 @@ export function Settings({
                   </p>
                 </div>
               </section>
+            </div>
+          )}
 
+          {activeEntry.id === "gateway" && (
+            <div className="settings-stack">
               <section className="panel">
                 <div className="panel-head">
                   <div className="panel-title">
@@ -1757,48 +1741,7 @@ export function Settings({
                 </div>
               </section>
 
-              <section className="panel">
-                <div className="panel-head">
-                  <div className="panel-title">
-                    <MonitorUp size={14} /> 桌面组件
-                  </div>
-                  <span className="chip muted">常驻置顶 · 可拖动</span>
-                </div>
-                <div className="panel-body row" style={{ gap: 16, flexWrap: "wrap" }}>
-                  <p
-                    className="muted small"
-                    style={{ flex: 1, minWidth: 280, lineHeight: 1.7, margin: 0 }}
-                  >
-                    右侧全高小窗：速记 / 待办 / 指令登记、速记与待办编辑删除、Agent
-                    会话登记/打开目录、进行中任务与最近 14 天进度折线（悬停/轻触看每日条数）。
-                    顶部栏可拖动、切换迷你模式、固定/取消固定和隐藏；固定只锁定位置，固定键仍可点击解除。
-                  </p>
-                  <div className="row">
-                    <button
-                      className="btn"
-                      onClick={() => toggleWidget(true)}
-                      disabled={widgetBusy}
-                    >
-                      显示组件
-                    </button>
-                    <button
-                      className="btn ghost"
-                      onClick={() => toggleWidget(false)}
-                      disabled={widgetBusy}
-                    >
-                      隐藏组件
-                    </button>
-                    <button
-                      className="btn ghost"
-                      onClick={unlockWidget}
-                      disabled={widgetBusy}
-                    >
-                      解除固定
-                    </button>
-                  </div>
-                </div>
-              </section>
-            </div>
+              </div>
           )}
 
           {activeEntry.id === "about" && (
@@ -1856,27 +1799,9 @@ export function Settings({
               </section>
             </div>
           )}
-        </div>
-      ) : (
-        <div className="settings-home">
-          {entries.map((entry) => (
-            <button
-              type="button"
-              key={entry.id}
-              className="settings-entry"
-              onClick={() => openGroup(entry.id)}
-            >
-              <span className="settings-entry-icon">{entry.icon}</span>
-              <span className="settings-entry-text">
-                <span className="settings-entry-title">{entry.title}</span>
-                <span className="settings-entry-summary">{entry.summary}</span>
-              </span>
-              <SettingsBadges badges={entry.badges} />
-              <ChevronRight size={16} className="settings-entry-chevron" />
-            </button>
-          ))}
-        </div>
-      )}
+        </>
+        )}
+      </div>
 
       {contractFor && (
         <ContractModal projectName={contractFor} onClose={() => setContractFor(null)} />

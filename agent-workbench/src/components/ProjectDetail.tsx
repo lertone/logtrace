@@ -2,6 +2,7 @@ import { ChevronLeft, FolderOpen } from "lucide-react";
 import type { ProjectView, Snapshot } from "../lib/types";
 import { shortPath } from "../lib/format";
 import { Progress } from "../pages/Progress";
+import { GithubPanel } from "./GithubPanel";
 
 export function ProjectDetail({
   project,
@@ -32,8 +33,11 @@ export function ProjectDetail({
         <span className="detail-page-path" title={project.path}>
           {shortPath(project.path, 72)}
         </span>
+        <span className="detail-page-open">
+          <GithubPanel project={project} notify={notify} />
+        </span>
         <button
-          className="btn ghost sm detail-page-open"
+          className="btn ghost sm"
           onClick={() => onOpenPath(project.path)}
           title="打开项目目录"
         >

@@ -4,14 +4,18 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowUpRight,
+  Bot,
   Check,
   ChevronDown,
   ChevronRight,
   FolderOpen,
   GripHorizontal,
+  LineChart,
   ListPlus,
+  ListTodo,
   Maximize2,
   Minimize2,
+  NotebookPen,
   Pencil,
   Pin,
   Play,
@@ -39,6 +43,28 @@ function dayKey(date: Date) {
   return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
 }
 
+/// Catmull-Rom to cubic Bezier, so the daily points read as a smooth trend
+/// instead of a jagged polyline.
+function smoothPath(points: [number, number][]): string {
+  if (points.length === 0) return "";
+  if (points.length === 1) return `M${points[0][0]},${points[0][1]}`;
+  let d = `M${points[0][0]},${points[0][1]}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i - 1] ?? points[i];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[i + 2] ?? p2;
+    const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+    d += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(
+      1,
+    )} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+  }
+  return d;
+}
+
 function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
   const [active, setActive] = useState<number | null>(null);
   const days = useMemo(() => {
@@ -60,54 +86,114 @@ function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
   }, [entries]);
 
   const max = Math.max(1, ...days.map((d) => d.count));
-  const width = 300;
-  const height = 68;
-  const step = width / Math.max(1, days.length - 1);
-  const points = days
-    .map((d, i) => `${i * step},${height - 8 - (d.count / max) * (height - 20)}`)
-    .join(" ");
   const total = days.reduce((n, d) => n + d.count, 0);
+  const today = days[days.length - 1]?.count ?? 0;
+  const peakIndex = days.reduce(
+    (best, day, index) => (day.count > days[best].count ? index : best),
+    0,
+  );
+
+  const width = 320;
+  const height = 96;
+  const padX = 6;
+  const top = 12;
+  const base = height - 10;
+  const step = (width - padX * 2) / Math.max(1, days.length - 1);
+  const xOf = (i: number) => padX + i * step;
+  const yOf = (count: number) => base - (count / max) * (base - top);
+  const points = days.map((d, i) => [xOf(i), yOf(d.count)] as [number, number]);
+  const line = smoothPath(points);
+  const area = `${line} L${xOf(days.length - 1)},${base} L${padX},${base} Z`;
 
   return (
     <div className="widget-chart">
       <div className="widget-chart-head">
-        <strong>最近 14 天进度</strong>
-        <span>{total} 条记录</span>
+        <strong>
+          <LineChart size={11} /> 最近 14 天
+        </strong>
+        <span>
+          {total} 条 · 今日 {today}
+        </span>
       </div>
       <div className="widget-chart-plot">
-        <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          preserveAspectRatio="none"
+          role="img"
+          aria-label={`最近 14 天共 ${total} 条记录`}
+        >
           <defs>
             <linearGradient id="wchart" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="rgba(110,168,254,0.35)" />
-              <stop offset="100%" stopColor="rgba(110,168,254,0)" />
+              <stop offset="0%" stopColor="rgba(237,237,237,0.26)" />
+              <stop offset="100%" stopColor="rgba(237,237,237,0)" />
             </linearGradient>
           </defs>
-          <polygon points={`0,${height} ${points} ${width},${height}`} fill="url(#wchart)" />
-          <polyline points={points} fill="none" stroke="#6ea8fe" strokeWidth="2" />
+          {[0.33, 0.66].map((f) => (
+            <line
+              key={f}
+              x1={padX}
+              x2={width - padX}
+              y1={base - f * (base - top)}
+              y2={base - f * (base - top)}
+              stroke="rgba(255,255,255,0.06)"
+              strokeDasharray="2 5"
+            />
+          ))}
+          <line
+            x1={padX}
+            x2={width - padX}
+            y1={base}
+            y2={base}
+            stroke="rgba(255,255,255,0.12)"
+          />
+          <path d={area} fill="url(#wchart)" />
+          <path
+            d={line}
+            fill="none"
+            stroke="#ededed"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
           {active !== null && (
             <line
-              x1={active * step}
-              y1={0}
-              x2={active * step}
-              y2={height}
-              stroke="rgba(139,124,255,0.55)"
-              strokeDasharray="3 3"
+              x1={xOf(active)}
+              y1={top}
+              x2={xOf(active)}
+              y2={base}
+              stroke="rgba(237,237,237,0.35)"
+              strokeDasharray="3 4"
               strokeWidth="1"
             />
           )}
-          {days.map((d, i) => (
+          <circle
+            cx={xOf(peakIndex)}
+            cy={yOf(days[peakIndex].count)}
+            r="3.2"
+            fill="#ededed"
+          />
+          <circle
+            cx={xOf(days.length - 1)}
+            cy={yOf(today)}
+            r={active === days.length - 1 ? 4.4 : 3.2}
+            fill="#0d0d0d"
+            stroke="#ededed"
+            strokeWidth="1.6"
+          />
+          {active !== null && (
             <circle
-              key={d.key}
-              cx={i * step}
-              cy={height - 8 - (d.count / max) * (height - 20)}
-              r={i === active || i === days.length - 1 ? 3 : 1.6}
-              fill={i === days.length - 1 ? "#8b7cff" : "#6ea8fe"}
+              cx={xOf(active)}
+              cy={yOf(days[active].count)}
+              r="4.2"
+              fill="#ededed"
+              stroke="#0d0d0d"
+              strokeWidth="2"
             />
-          ))}
+          )}
           {days.map((d, i) => (
             <rect
               key={`hit-${d.key}`}
-              x={i * step - step / 2}
+              x={xOf(i) - step / 2}
               y={0}
               width={step}
               height={height}
@@ -123,7 +209,7 @@ function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
           <div
             className="widget-chart-tip"
             style={{
-              left: `${(active / Math.max(1, days.length - 1)) * 100}%`,
+              left: `${(xOf(active) / width) * 100}%`,
               transform: `translate(${
                 active === 0 ? "0" : active === days.length - 1 ? "-100%" : "-50%"
               }, -100%)`,
@@ -136,6 +222,7 @@ function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
       </div>
       <div className="widget-chart-axis">
         <span>{days[0].label}</span>
+        <span>{days[Math.floor((days.length - 1) / 2)].label}</span>
         <span>{days[days.length - 1].label}</span>
       </div>
     </div>
@@ -361,6 +448,8 @@ export function Widget() {
     ).length ?? 0;
   const pending = snapshot?.stats.pendingProposals ?? 0;
   const openTodos = snapshot?.todos.filter((t) => t.status !== "done").slice(0, 7) ?? [];
+  const openTodoCount =
+    snapshot?.todos.filter((t) => t.status !== "done").length ?? 0;
   const doingTodos = snapshot?.todos.filter((t) => t.status === "doing") ?? [];
   const quickNotes =
     snapshot?.entries
@@ -470,6 +559,10 @@ export function Widget() {
               <span>今日记录</span>
             </div>
             <div>
+              <strong>{openTodoCount}</strong>
+              <span>未完成待办</span>
+            </div>
+            <div>
               <strong className={pending > 0 ? "warn" : ""}>{pending}</strong>
               <span>待审批</span>
             </div>
@@ -546,41 +639,35 @@ export function Widget() {
 
         {mini && <ProgressChart entries={snapshot?.entries ?? []} />}
 
-        <div className="widget-section">
-          <div className="widget-section-head">
-            <strong>速记</strong>
-            <span>最近 {quickNotes.length} 条</span>
+        {(doingTodos.length > 0 || recentSession) && (
+          <div className="widget-running">
+            <span className="dot ok" />
+            <div>
+              {doingTodos.length > 0 ? (
+                <>
+                  <strong>正在执行：{doingTodos[0].content}</strong>
+                  <span>{doingTodos[0].project}</span>
+                </>
+              ) : (
+                <>
+                  <strong>最近活动：{recentSession?.title}</strong>
+                  <span>
+                    {recentSession?.agent}
+                    {recentSession?.project ? ` · ${recentSession.project}` : ""} ·{" "}
+                    {recentSession ? timeAgo(recentSession.updatedAt) : ""}
+                  </span>
+                </>
+              )}
+            </div>
           </div>
-          <div className="widget-notes">
-            {quickNotes.length === 0 ? (
-              <div className="widget-empty">还没有速记，用上方输入框记一条。</div>
-            ) : (
-              quickNotes.map((note) => (
-                <div className="widget-note" key={note.id}>
-                  <div className="widget-note-body">
-                    <p title={note.summary}>{note.summary}</p>
-                    <span>
-                      {note.project} · {timeAgo(note.timestamp)}
-                    </span>
-                  </div>
-                  <div className="widget-note-actions">
-                    <button title="编辑速记" onClick={() => editNote(note)}>
-                      <Pencil size={11} />
-                    </button>
-                    <button className="danger" title="删除速记" onClick={() => removeNote(note)}>
-                      <Trash2 size={11} />
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+        )}
 
         <div className="widget-section">
           <div className="widget-section-head">
-            <strong>待办</strong>
-            <span>{openTodos.length} 条未完成</span>
+            <strong>
+              <ListTodo size={11} /> 待办
+            </strong>
+            <span>{openTodoCount} 条未完成</span>
             <button className="widget-mini" onClick={() => load()} title="刷新">
               <RefreshCw size={11} />
             </button>
@@ -622,33 +709,47 @@ export function Widget() {
           </div>
         </div>
 
-        {(doingTodos.length > 0 || recentSession) && (
-          <div className="widget-running">
-            <span className="dot ok" />
-            <div>
-              {doingTodos.length > 0 ? (
-                <>
-                  <strong>正在执行：{doingTodos[0].content}</strong>
-                  <span>{doingTodos[0].project}</span>
-                </>
-              ) : (
-                <>
-                  <strong>最近活动：{recentSession?.title}</strong>
-                  <span>
-                    {recentSession?.agent}
-                    {recentSession?.project ? ` · ${recentSession.project}` : ""} ·{" "}
-                    {recentSession ? timeAgo(recentSession.updatedAt) : ""}
-                  </span>
-                </>
-              )}
-            </div>
+        <div className="widget-section">
+          <div className="widget-section-head">
+            <strong>
+              <NotebookPen size={11} /> 速记
+            </strong>
+            <span>最近 {quickNotes.length} 条</span>
           </div>
-        )}
+          <div className="widget-notes">
+            {quickNotes.length === 0 ? (
+              <div className="widget-empty">还没有速记，用上方输入框记一条。</div>
+            ) : (
+              quickNotes.map((note) => (
+                <div className="widget-note" key={note.id}>
+                  <div className="widget-note-body">
+                    <p title={note.summary}>{note.summary}</p>
+                    <span>
+                      {note.project} · {timeAgo(note.timestamp)}
+                    </span>
+                  </div>
+                  <div className="widget-note-actions">
+                    <button title="编辑速记" onClick={() => editNote(note)}>
+                      <Pencil size={11} />
+                    </button>
+                    <button className="danger" title="删除速记" onClick={() => removeNote(note)}>
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {!mini && <ProgressChart entries={snapshot?.entries ?? []} />}
 
         {!mini && (
           <div className="widget-section widget-fold">
             <button className="widget-section-head as-button" onClick={() => setShowTasks((v) => !v)}>
-              <strong>Agent 任务</strong>
+              <strong>
+                <Bot size={11} /> Agent 任务
+              </strong>
               <span>{sessions.length} 个会话</span>
               {showTasks ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             </button>
@@ -707,8 +808,6 @@ export function Widget() {
             )}
           </div>
         )}
-
-        {!mini && <ProgressChart entries={snapshot?.entries ?? []} />}
 
         {!mini && (
           <div className="widget-actions">

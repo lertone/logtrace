@@ -1,15 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Clock3, Coins, FolderOpen } from "lucide-react";
 import type { Snapshot, UsagePoint } from "../lib/types";
-import { fmtTokens, timeAgo } from "../lib/format";
-
-function fmtDuration(minutes: number): string {
-  if (!minutes || minutes <= 0) return "—";
-  if (minutes < 60) return `${minutes} 分钟`;
-  const hours = minutes / 60;
-  if (hours < 24) return `${hours.toFixed(1)} 小时`;
-  return `${(hours / 24).toFixed(1)} 天`;
-}
+import { fmtDuration, fmtTokens, timeAgo } from "../lib/format";
 
 function UsageBars({ points }: { points: UsagePoint[] }) {
   const ref = useRef<HTMLDivElement>(null);

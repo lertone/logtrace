@@ -10,6 +10,7 @@ import {
   FolderPlus,
   FolderSearch,
   GitBranch,
+  Github,
   MessageSquare,
   Minus,
   Pencil,
@@ -17,6 +18,7 @@ import {
   ShieldCheck,
   ShieldOff,
   ShieldX,
+  Timer,
   Trash2,
 } from "lucide-react";
 import type {
@@ -32,7 +34,7 @@ import { Modal } from "../components/Modal";
 import { ContractModal } from "../components/ContractModal";
 import { AgentIcon } from "../components/AgentIcon";
 import { ProjectDetail } from "../components/ProjectDetail";
-import { fmtTokens, shortPath, timeAgo } from "../lib/format";
+import { fmtDuration, fmtTokens, shortPath, timeAgo } from "../lib/format";
 
 const UNIVERSAL = "__universal__";
 
@@ -475,6 +477,7 @@ export function Projects({
   const [scanningId, setScanningId] = useState("");
   const [installingId, setInstallingId] = useState("");
   const [pushingId, setPushingId] = useState("");
+  const [syncingGithub, setSyncingGithub] = useState(false);
   const [removingKey, setRemovingKey] = useState("");
   const [upgrading, setUpgrading] = useState(false);
   const [trash, setTrash] = useState<{ project: ProjectView; until: number } | null>(null);
@@ -656,6 +659,20 @@ export function Projects({
     }
   };
 
+  // Ledger sync to the private GitHub sync repo configured in Settings.
+  const syncGithub = async () => {
+    setSyncingGithub(true);
+    try {
+      const url = await api.githubSync();
+      notify("ok", `账本已同步：${url}`);
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setSyncingGithub(false);
+    }
+  };
+
   const removeContract = async (p: ProjectView, agentId: string, agentName: string, file: string) => {
     const ok = await dialog.confirm({
       title: "移除记账契约",
@@ -742,7 +759,7 @@ export function Projects({
   }
 
   return (
-    <div>
+    <div className="projects-page">
       {trash && (
         <div className="trash-toast">
           <div>
@@ -806,6 +823,9 @@ export function Projects({
           const usage = (snapshot.usage ?? []).find(
             (u) => u.projectId === p.id || u.project === p.name,
           );
+          const timing = (snapshot.timing ?? []).find(
+            (t) => t.projectId === p.id || t.project === p.name,
+          );
           return (
             <div className="project-detail" key={p.id}>
               <div
@@ -864,12 +884,28 @@ export function Projects({
                       </span>
                     ) : p.tokens > 0 ? (
                       <span
-                        className="chip muted"
+                        className="chip accent mono"
                         title={`来自 ${p.tokenSessions} 个本地 Agent 会话（未经过网关，仅供参考）`}
                       >
                         {fmtTokens(p.tokens)} tok
                       </span>
-                    ) : null}
+                    ) : (
+                      <span className="chip muted mono" title="尚未统计到 Token 消耗">
+                        0 tok
+                      </span>
+                    )}
+                    <span
+                      className="chip mono"
+                      title={
+                        timing && timing.doneTodos > 0
+                          ? `已完成 ${timing.doneTodos} 条待办 · 平均周期 ${fmtDuration(
+                              timing.avgMinutes,
+                            )}`
+                          : "暂无已完成的待办周期数据"
+                      }
+                    >
+                      <Timer size={10} /> 用时 {fmtDuration(timing?.avgMinutes ?? 0)}
+                    </span>
                   </div>
 
                   <div className="project-head-tags">
@@ -992,7 +1028,7 @@ export function Projects({
                     onClick={() => exportConversations(p)}
                     title="把该项目的本地 Agent 会话与账本整合成 Markdown"
                   >
-                    <MessageSquare size={12} /> 对话
+                    <MessageSquare size={12} /> 记录
                   </button>
                   <button
                     className="btn sm"
@@ -1047,6 +1083,14 @@ export function Projects({
                       )}
                     </>
                   )}
+                  <button
+                    className="btn sm sync"
+                    onClick={syncGithub}
+                    disabled={syncingGithub}
+                    title="把本地账本推送到设置里的 GitHub 同步仓库"
+                  >
+                    <Github size={12} /> {syncingGithub ? "同步中" : "GitHub 同步"}
+                  </button>
                   <button className="btn ghost sm" onClick={() => remove(p)} title="移除登记">
                     <Trash2 size={12} /> 删除
                   </button>

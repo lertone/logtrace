@@ -17,17 +17,16 @@ import {
   YAxis,
 } from "recharts";
 import {
+  ChevronDown,
   Copy,
-  Github,
   History,
   LineChart as LineIcon,
   MoveHorizontal,
-  RefreshCw,
   RotateCcw,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { GitCommit, GithubRepoData, LedgerEntry, Snapshot } from "../lib/types";
+import type { GitCommit, LedgerEntry, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
 import {
   copyText,
@@ -36,8 +35,8 @@ import {
   fmtTime,
   fmtTokens,
   kindMeta,
-  timeAgo,
 } from "../lib/format";
+import { GithubPanel } from "../components/GithubPanel";
 
 const DAY_MS = 86_400_000;
 
@@ -164,26 +163,20 @@ export function Progress({
 }) {
   const [commits, setCommits] = useState<GitCommit[]>([]);
   const [loadingCommits, setLoadingCommits] = useState(false);
-  const [ghData, setGhData] = useState<GithubRepoData | null>(null);
-  const [ghLoading, setGhLoading] = useState(false);
+  const [expandedCommits, setExpandedCommits] = useState<Set<string>>(new Set());
   const commitSeq = useRef(0);
+
+  const toggleCommit = (hash: string) => {
+    setExpandedCommits((current) => {
+      const next = new Set(current);
+      if (next.has(hash)) next.delete(hash);
+      else next.add(hash);
+      return next;
+    });
+  };
 
   const project =
     snapshot.projects.find((p) => p.id === selectedProjectId) ?? snapshot.projects[0];
-
-  const loadGithub = async () => {
-    if (!project) return;
-    setGhLoading(true);
-    try {
-      const data = await api.githubRepo(project.id);
-      setGhData(data);
-      notify("ok", `GitHub 同步完成：${data.owner}/${data.repo}`);
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setGhLoading(false);
-    }
-  };
 
   const projectEntries = useMemo(() => {
     if (!project) return [];
@@ -573,6 +566,22 @@ export function Progress({
     return at;
   }, [visibleData]);
 
+  // Scale the y-axis to the peak of the *visible* window instead of the
+  // project-wide peak. Zooming/panning then reshapes the line, so quiet
+  // stretches no longer look flat against one distant spike.
+  const visibleStats = useMemo(() => {
+    let peak = 0;
+    let sum = 0;
+    let count = 0;
+    for (const point of visibleData) {
+      if (point.impact == null) continue;
+      peak = Math.max(peak, point.impact);
+      sum += point.impact;
+      count += 1;
+    }
+    return { peak, avg: count > 0 ? sum / count : 0 };
+  }, [visibleData]);
+
   const renderDot = (props: any) => {
     const { cx, cy, payload } = props;
     if (payload?.impact == null || cx == null || cy == null) return <g />;
@@ -629,7 +638,6 @@ export function Progress({
   useEffect(() => {
     const seq = ++commitSeq.current;
     setCommits([]);
-    setGhData(null);
     if (project?.isGit) {
       api
         .commits(project.id, 200)
@@ -661,7 +669,7 @@ export function Progress({
   }
 
   return (
-    <div>
+    <div className={embedded ? undefined : "progress-page"}>
       {!embedded && (
         <div className="toolbar">
           <div className="chips-row">
@@ -676,6 +684,7 @@ export function Progress({
             ))}
           </div>
           <div className="toolbar-right">
+            <GithubPanel project={project} notify={notify} />
             <span className="chip mono">{project.currentVersion || "unversioned"}</span>
             <span className="chip violet" title={`${project.tokenSessions} 个本地会话`}>
               {fmtTokens(project.tokens)} tok
@@ -769,9 +778,9 @@ export function Progress({
                   </linearGradient>
                 </defs>
                 <CartesianGrid stroke="#262626" strokeDasharray="2 6" vertical={false} />
-                {avg > 0 && (
+                {visibleStats.avg > 0 && (
                   <ReferenceLine
-                    y={avg}
+                    y={visibleStats.avg}
                     stroke="#3a3a3a"
                     strokeDasharray="4 6"
                     strokeWidth={1}
@@ -792,7 +801,7 @@ export function Progress({
                 />
                 <YAxis
                   allowDecimals={false}
-                  domain={[0, niceMax(peak)]}
+                  domain={[0, niceMax(visibleStats.peak)]}
                   tick={{ fill: "#777777", fontSize: 10 }}
                   axisLine={false}
                   tickLine={false}
@@ -915,138 +924,115 @@ export function Progress({
               const mapped = versionEntries.find(
                 (e) => e.versionTag === c.short || e.versionTag === c.hash,
               );
+              const open = expandedCommits.has(c.hash);
               return (
-                <div className="version-row" key={c.hash}>
-                  <span className="version-tag" title={c.hash}>
-                    {c.short}
-                  </span>
-                  <div className="version-main">
-                    <strong>{mapped?.summary || c.subject}</strong>
-                    <span>
-                      {c.author} · {c.date}
-                      {mapped?.changeScale
-                        ? ` · +${mapped.changeScale.lines} 行 / ${mapped.changeScale.files} 文件`
-                        : ""}
+                <div className="version-item" key={c.hash}>
+                  <div
+                    className={`version-row${open ? " open" : ""}`}
+                    onClick={() => toggleCommit(c.hash)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        toggleCommit(c.hash);
+                      }
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    title={open ? "收起详情" : "展开详情"}
+                  >
+                    <span className="version-tag" title={c.hash}>
+                      {c.short}
                     </span>
+                    <div className="version-main">
+                      <strong>{mapped?.summary || c.subject}</strong>
+                      <span>
+                        {c.author} · {c.date}
+                        {mapped?.changeScale
+                          ? ` · +${mapped.changeScale.lines} 行 / ${mapped.changeScale.files} 文件`
+                          : ""}
+                      </span>
+                    </div>
+                    <div className="version-actions">
+                      <ChevronDown
+                        size={14}
+                        className={`version-chevron${open ? " open" : ""}`}
+                      />
+                      <button
+                        className="btn ghost sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          copyRestore(c.short);
+                        }}
+                      >
+                        <Copy size={12} /> 恢复命令
+                      </button>
+                    </div>
                   </div>
-                  <button className="btn ghost sm" onClick={() => copyRestore(c.short)}>
-                    <Copy size={12} /> 恢复命令
-                  </button>
+                  {open && (
+                    <div className="version-detail">
+                      <div className="version-detail-row">
+                        <span>完整哈希</span>
+                        <code>{c.hash}</code>
+                      </div>
+                      <div className="version-detail-row">
+                        <span>提交说明</span>
+                        <p>{c.subject}</p>
+                      </div>
+                      <div className="version-detail-row">
+                        <span>提交时间</span>
+                        <p>
+                          {c.author} · {c.date}
+                        </p>
+                      </div>
+                      {mapped ? (
+                        <>
+                          <div className="version-detail-row">
+                            <span>账本摘要</span>
+                            <p>{mapped.summary}</p>
+                          </div>
+                          <div className="version-detail-row">
+                            <span>Agent</span>
+                            <p>{mapped.agent}</p>
+                          </div>
+                          <div className="version-detail-row">
+                            <span>变更规模</span>
+                            <p>
+                              {mapped.changeScale
+                                ? `+${mapped.changeScale.lines} 行 / ${mapped.changeScale.files} 文件`
+                                : "—"}
+                            </p>
+                          </div>
+                          {(mapped.filesTouched?.length ?? 0) > 0 && (
+                            <div className="version-detail-row">
+                              <span>涉及文件</span>
+                              <div className="version-detail-files">
+                                {mapped.filesTouched.map((file, index) => (
+                                  <code key={`${file}-${index}`}>{file}</code>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {mapped.nextStep && (
+                            <div className="version-detail-row">
+                              <span>下一步</span>
+                              <p>{mapped.nextStep}</p>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="version-detail-row">
+                          <span>账本</span>
+                          <p className="muted">没有匹配的账本记录</p>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         )}
       </div>
-
-      {project.remote.includes("github.com") && (
-        <>
-          <div className="section-head">
-            <h2>
-              <Github size={15} /> GitHub 聚合
-            </h2>
-            <div className="row">
-              <span className="hint">只读：远程 commits / PR / Issue，与本地账本交叉验证</span>
-              <button className="btn sm" onClick={loadGithub} disabled={ghLoading}>
-                <RefreshCw size={12} className={ghLoading ? "spin" : ""} />{" "}
-                {ghLoading ? "同步中…" : "同步 GitHub"}
-              </button>
-            </div>
-          </div>
-
-          {ghData ? (
-            <>
-              <div className="github-stats">
-                <div>
-                  <strong>{ghData.stars}</strong>
-                  <span>Stars</span>
-                </div>
-                <div>
-                  <strong>{ghData.openIssues}</strong>
-                  <span>Open Issues</span>
-                </div>
-                <div>
-                  <strong>{ghData.commits.length}</strong>
-                  <span>Commits</span>
-                </div>
-                <div>
-                  <strong>{ghData.pulls.length}</strong>
-                  <span>Pull Requests</span>
-                </div>
-                <div className="github-repo">
-                  <strong>
-                    {ghData.owner}/{ghData.repo}
-                  </strong>
-                  <span>
-                    {ghData.defaultBranch} · 更新于 {timeAgo(ghData.fetchedAt)}
-                  </span>
-                </div>
-              </div>
-              <div className="settings-grid" style={{ marginTop: 12 }}>
-                <div className="panel">
-                  <div className="panel-head">
-                    <div className="panel-title">远程提交</div>
-                    <span className="chip muted">{ghData.commits.length}</span>
-                  </div>
-                  <div className="github-list">
-                    {ghData.commits.slice(0, 8).map((c) => (
-                      <div className="github-row" key={c.sha}>
-                        <span className="version-tag">{c.short}</span>
-                        <div>
-                          <strong>{c.message}</strong>
-                          <span>
-                            {c.author} · {fmtDateTime(c.date)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                    {ghData.commits.length === 0 && (
-                      <div className="muted small" style={{ padding: 12 }}>
-                        暂无远程提交
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <div className="panel">
-                  <div className="panel-head">
-                    <div className="panel-title">Issues / Pull Requests</div>
-                    <span className="chip muted">
-                      {ghData.issues.length + ghData.pulls.length}
-                    </span>
-                  </div>
-                  <div className="github-list">
-                    {[...ghData.pulls, ...ghData.issues].slice(0, 10).map((i) => (
-                      <div className="github-row" key={`${i.isPr}-${i.number}`}>
-                        <span className={`chip ${i.isPr ? "violet" : "info"}`}>
-                          {i.isPr ? "PR" : "Issue"} #{i.number}
-                        </span>
-                        <div>
-                          <strong>{i.title}</strong>
-                          <span>
-                            @{i.user} · {i.state} · {timeAgo(i.updatedAt)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                    {ghData.issues.length + ghData.pulls.length === 0 && (
-                      <div className="muted small" style={{ padding: 12 }}>
-                        暂无 Issue / PR
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="panel">
-              <div className="panel-body muted small" style={{ lineHeight: 1.7 }}>
-                在「设置 → GitHub」配置 Token 后，可读取该 remote 对应的远程 commits、PR 与
-                Issue。GitHub 只作为只读感知层，写操作与 push 仍由工作台执行。
-              </div>
-            </div>
-          )}
-        </>
-      )}
     </div>
   );
 }

@@ -381,9 +381,9 @@ p {
 }
 
 .sidebar-footer {
-  margin-top: 10px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -393,7 +393,7 @@ p {
   margin-top: auto;
   width: 100%;
   text-align: left;
-  padding: 10px 11px;
+  padding: 7px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -426,12 +426,12 @@ p {
 }
 
 .assistant-dock p {
-  margin: 6px 0 0;
-  font-size: 10.5px;
-  line-height: 1.55;
+  margin: 3px 0 0;
+  font-size: 10px;
+  line-height: 1.45;
   color: var(--text-3);
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -473,9 +473,199 @@ p {
   line-height: 1.5;
 }
 
+.sidebar-ledger-path {
+  display: block;
+  width: 100%;
+  margin-top: 2px;
+  padding: 0 9px 4px;
+  border-radius: 5px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 10px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-ledger-path:hover {
+  color: var(--text-2);
+}
+
+.widget-dock {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.widget-dock-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.widget-dock-head strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.widget-dock-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
 .sidebar-actions {
+  position: relative;
   display: flex;
   gap: 8px;
+}
+
+.cleanup-fx {
+  position: absolute;
+  right: 12px;
+  bottom: 8px;
+  width: 28px;
+  height: 56px;
+  pointer-events: none;
+}
+
+.cleanup-launch {
+  position: absolute;
+  left: 6px;
+  bottom: 8px;
+  width: 16px;
+  height: 16px;
+  animation: cleanup-lift 1.25s cubic-bezier(0.22, 0.68, 0.36, 1) infinite;
+}
+
+.cleanup-launch > svg {
+  display: block;
+  color: var(--text);
+  transform: rotate(-45deg);
+  filter: drop-shadow(0 0 6px rgba(237, 237, 237, 0.35));
+}
+
+.cleanup-flame {
+  position: absolute;
+  left: 5px;
+  top: 14px;
+  width: 6px;
+  height: 10px;
+  border-radius: 50% 50% 45% 45% / 65% 65% 35% 35%;
+  background: linear-gradient(
+    180deg,
+    #ffffff,
+    rgba(255, 174, 92, 0.95) 45%,
+    rgba(255, 90, 40, 0)
+  );
+  transform-origin: top center;
+  animation: cleanup-flame 0.28s ease-in-out infinite alternate;
+}
+
+.cleanup-smoke {
+  position: absolute;
+  left: 10px;
+  bottom: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+  opacity: 0;
+  animation: cleanup-smoke 1.25s ease-out infinite;
+}
+
+.cleanup-smoke.p1 {
+  --sx: -7px;
+}
+
+.cleanup-smoke.p2 {
+  --sx: 1px;
+  animation-delay: 0.16s;
+}
+
+.cleanup-smoke.p3 {
+  --sx: 7px;
+  animation-delay: 0.32s;
+}
+
+@keyframes cleanup-lift {
+  0% {
+    transform: translateY(14px) scale(0.75);
+    opacity: 0;
+  }
+  14% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-36px) scale(1.08);
+    opacity: 0;
+  }
+}
+
+@keyframes cleanup-flame {
+  from {
+    transform: scaleY(0.7) scaleX(0.9);
+    opacity: 0.8;
+  }
+  to {
+    transform: scaleY(1.3) scaleX(1.1);
+    opacity: 1;
+  }
+}
+
+@keyframes cleanup-smoke {
+  0% {
+    transform: translate(0, 0) scale(0.4);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.5;
+  }
+  100% {
+    transform: translate(var(--sx, 0), 16px) scale(1.7);
+    opacity: 0;
+  }
+}
+
+.cleanup-bubble {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 10px;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: cleanup-bubble 3.6s ease forwards;
+}
+
+@keyframes cleanup-bubble {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  12% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
 .mini-btn {
@@ -651,6 +841,123 @@ p {
   padding: 26px 32px 56px;
 }
 
+/* Sticky offsets resolve against the scroll container's content box, so a
+   top padding would leave a strip of scrolled content visible above the
+   pinned trend card. Move that spacing inside the page instead. */
+.content.content-progress,
+.content:has(.detail-page-bar) {
+  padding-top: 0;
+}
+
+.progress-page {
+  padding-top: 26px;
+}
+
+.detail-page-bar {
+  padding-top: 26px;
+}
+
+/* Fixed page shell: the page itself never scrolls; each panel inside does. */
+.content.content-page {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 18px;
+}
+
+.content-page > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.skills-page,
+.agents-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.skills-page > .toolbar,
+.agents-page > .toolbar {
+  flex-shrink: 0;
+}
+
+.skills-page .skill-layout {
+  flex: 1;
+  min-height: 0;
+  margin-top: 0;
+  height: auto;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.skills-page .skill-list,
+.skills-page .skill-editor {
+  min-height: 0;
+  max-height: none;
+}
+
+.skills-page .skill-list {
+  overflow: hidden;
+}
+
+.skills-page .skill-form {
+  overflow-y: auto;
+}
+
+.agents-page .sessions-layout {
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.agents-page .agents-rail {
+  max-height: none;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.agents-page .sessions-main {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.agents-page .agents-main-head,
+.agents-page .agent-detail {
+  flex-shrink: 0;
+}
+
+.agents-page .session-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.agents-page .agents-notes {
+  flex-shrink: 0;
+  margin-top: 12px;
+}
+
+/* Opening the notes grows the page downward; the panels above keep their
+   frozen height and the page itself becomes scrollable. */
+.content.content-page.content-page-scroll {
+  overflow-y: auto;
+}
+
+.agents-page.notes-open {
+  flex: 0 0 auto;
+  height: auto;
+}
+
+/* flex: 1 would override the frozen inline height (flex-basis: 0), making
+   both panels grow to their content and swallowing the whole page. */
+.agents-page.notes-open .sessions-layout {
+  flex: none;
+}
+
 /* ---------- buttons ---------- */
 
 .btn {
@@ -764,6 +1071,11 @@ p {
   background: var(--surface-2);
   color: var(--text-2);
   white-space: nowrap;
+}
+
+.chip.icon-only {
+  gap: 0;
+  padding: 2.5px 6px;
 }
 
 .chip.accent {
@@ -982,6 +1294,7 @@ p {
 }
 
 .stat-seg {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -989,6 +1302,44 @@ p {
   padding: 12px 14px;
   text-align: left;
   min-width: 0;
+  overflow: hidden;
+}
+
+.stat-seg-icon {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  pointer-events: none;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.stat-seg:hover .stat-seg-icon {
+  color: var(--text-2);
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+}
+
+.stat-seg::before {
+  content: "";
+  position: absolute;
+  top: -34px;
+  right: -24px;
+  width: 118px;
+  height: 94px;
+  background: radial-gradient(
+    circle at top right,
+    rgba(255, 255, 255, 0.07),
+    transparent 68%
+  );
+  pointer-events: none;
 }
 
 .stat-seg + .stat-seg {
@@ -1602,6 +1953,14 @@ a:focus-visible {
   flex-wrap: wrap;
 }
 
+/* Keep the discover/add buttons in view while the project list scrolls. */
+.projects-page .toolbar {
+  position: sticky;
+  top: -26px;
+  z-index: 6;
+  background: var(--bg);
+}
+
 .toolbar-left,
 .toolbar-left {
   display: flex;
@@ -1669,6 +2028,11 @@ a:focus-visible {
 
 .trend-card {
   padding: 14px 16px 10px;
+  /* Keep the trend chart in view while the version list scrolls beneath it. */
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: var(--surface);
 }
 
 .trend-head {
@@ -1965,10 +2329,92 @@ a:focus-visible {
   align-items: center;
   padding: 12px 16px;
   border-bottom: 1px solid rgba(35, 42, 54, 0.65);
+  cursor: pointer;
+  transition: background 0.12s ease;
 }
 
-.version-row:last-child {
+.version-row:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.version-row:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: -1px;
+}
+
+.version-item:last-child .version-row {
   border-bottom: none;
+}
+
+.version-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.version-chevron {
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition: transform 0.15s ease;
+}
+
+.version-chevron.open {
+  transform: rotate(180deg);
+}
+
+.version-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 16px 16px 114px;
+  border-bottom: 1px solid rgba(35, 42, 54, 0.65);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.version-item:last-child .version-detail:last-child {
+  border-bottom: none;
+}
+
+.version-detail-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  font-size: 12px;
+}
+
+.version-detail-row > span:first-child {
+  padding-top: 1px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.version-detail-row p {
+  margin: 0;
+  color: var(--text-2);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.version-detail-row code {
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.version-detail-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.version-detail-files code {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 10.5px;
 }
 
 .version-tag {
@@ -2571,8 +3017,10 @@ a:focus-visible {
 
 .project-head-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+  row-gap: 6px;
   min-width: 0;
 }
 
@@ -2685,6 +3133,12 @@ a:focus-visible {
   width: 15px;
   height: 15px;
   flex-shrink: 0;
+}
+
+.detail-actions .btn.sm.sync {
+  width: 66px;
+  font-size: 9.5px;
+  letter-spacing: -0.01em;
 }
 
 .project-head-side {
@@ -3320,8 +3774,8 @@ body.widget-body::before {
   gap: 9px;
   padding: 11px 12px;
   border-radius: 15px;
-  background: linear-gradient(180deg, rgba(20, 25, 35, 0.82), rgba(12, 15, 21, 0.88));
-  border: 1px solid rgba(94, 112, 140, 0.38);
+  background: rgba(13, 13, 13, 0.92);
+  border: 1px solid rgba(58, 58, 58, 0.85);
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(18px) saturate(1.15);
   overflow: hidden;
@@ -3349,7 +3803,8 @@ body.widget-body::before {
   width: 22px;
   height: 22px;
   border-radius: 7px;
-  background: linear-gradient(140deg, #6ea8fe, #8b7cff 58%, #3ddc97);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
   display: grid;
   place-items: center;
 }
@@ -3380,13 +3835,13 @@ body.widget-body::before {
 
 .widget-stats {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
 }
 
 .widget-stats div {
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 9px;
   padding: 6px 8px;
   display: flex;
@@ -3395,7 +3850,7 @@ body.widget-body::before {
 }
 
 .widget-stats strong {
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
@@ -4945,16 +5400,16 @@ body.widget-body::before {
   -webkit-line-clamp: 2;
 }
 
-.widget-mini-mode .widget-chart svg {
+.widget-mini-mode .widget-chart-plot > svg {
   height: 74px;
 }
 
 .widget-composer {
   flex-shrink: 0;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border);
   border-radius: 11px;
   padding: 8px;
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--surface);
 }
 
 .widget-composer-top {
@@ -4980,7 +5435,7 @@ body.widget-body::before {
 .widget-kind-tabs button.active {
   color: var(--text);
   background: var(--accent-soft);
-  border-color: rgba(110, 168, 254, 0.28);
+  border-color: var(--border-strong);
 }
 
 .widget-project-select {
@@ -5041,8 +5496,10 @@ body.widget-body::before {
 
 .widget-section {
   flex-shrink: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-  padding-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 8px 10px;
 }
 
 .widget-section-head {
@@ -5054,8 +5511,15 @@ body.widget-body::before {
 }
 
 .widget-section-head strong {
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
   color: var(--text);
+}
+
+.widget-section-head strong svg {
+  color: var(--text-3);
 }
 
 .widget-section-head span {
@@ -5378,8 +5842,10 @@ body.widget-body::before {
 
 .widget-chart {
   flex-shrink: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-  padding-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 8px 10px 6px;
 }
 
 .widget-chart-plot {
@@ -5393,8 +5859,8 @@ body.widget-body::before {
   pointer-events: none;
   padding: 4px 7px;
   border-radius: 7px;
-  background: rgba(20, 23, 32, 0.96);
-  border: 1px solid rgba(139, 124, 255, 0.4);
+  background: rgba(18, 18, 18, 0.97);
+  border: 1px solid var(--border-strong);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
   display: flex;
   flex-direction: column;
@@ -5416,25 +5882,35 @@ body.widget-body::before {
 
 .widget-chart-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .widget-chart-head strong {
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
   color: var(--text);
+}
+
+.widget-chart-head strong svg {
+  color: var(--text-3);
 }
 
 .widget-chart-head span {
   font-size: 10px;
   color: var(--text-3);
+  white-space: nowrap;
 }
 
-.widget-chart svg {
+/* Only the plot SVG fills the block — header icons must keep their size. */
+.widget-chart-plot > svg {
   width: 100%;
-  height: 62px;
+  height: 86px;
   display: block;
-  margin-top: 4px;
+  margin-top: 6px;
 }
 
 .widget-chart-axis {
@@ -7397,6 +7873,34 @@ body.widget-body::before {
 .assistant-permission {
   padding-top: 12px;
   border-top: 1px solid var(--border);
+}
+
+.assistant-action-split {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.assistant-action-list {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.assistant-perm-mini {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 10px;
+  white-space: nowrap;
 }
 
 .assistant-context-body .assistant-task-item {

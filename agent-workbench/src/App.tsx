@@ -16,7 +16,6 @@ import { Usage } from "./pages/Usage";
 import { Personas } from "./pages/Personas";
 import { Settings } from "./pages/Settings";
 import { Assistant } from "./pages/Assistant";
-import { CleanupModal } from "./components/CleanupModal";
 import { useDialog } from "./components/Dialog";
 import { api, errText } from "./lib/api";
 import type { ProjectView, Snapshot } from "./lib/types";
@@ -32,7 +31,7 @@ const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
   skills: { title: "技能库", subtitle: "技能文件与调用方式" },
   assistant: { title: "AI 助手", subtitle: "对话、管理项目与执行任务" },
   projects: { title: "项目", subtitle: "契约、注入与安全守卫" },
-  settings: { title: "设置", subtitle: "卡片式设置中心，按组进入具体配置" },
+  settings: { title: "设置", subtitle: "左侧选择设置项，右侧直接编辑" },
 };
 
 export default function App() {
@@ -43,8 +42,7 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [quickOpen, setQuickOpen] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
-  const [cleanupOpen, setCleanupOpen] = useState(false);
-  const [selectedProject, setSelectedProject] = useState("");
+    const [selectedProject, setSelectedProject] = useState("");
   const [trash, setTrash] = useState<{ project: ProjectView; until: number } | null>(null);
   const [trashLeft, setTrashLeft] = useState(4);
   const [personaStats, setPersonaStats] = useState<{
@@ -266,12 +264,7 @@ export default function App() {
           </button>
         </div>
       )}
-      <Sidebar
-        page={page}
-        snapshot={snapshot}
-        onNavigate={setPage}
-        onCleanup={() => setCleanupOpen(true)}
-      />
+      <Sidebar page={page} snapshot={snapshot} onNavigate={setPage} />
       <div className="main">
         <TopBar
           title={meta.title}
@@ -281,7 +274,15 @@ export default function App() {
           onQuickCapture={() => setQuickOpen(true)}
           captureDisabled={snapshot.projects.length === 0}
         />
-        <div className={`content${page === "assistant" ? " content-fixed" : ""}`}>
+        <div
+          className={`content${page === "assistant" ? " content-fixed" : ""}${
+            page === "progress" ? " content-progress" : ""
+          }${
+            page === "skills" || page === "agents" || page === "settings"
+              ? " content-page"
+              : ""
+          }`}
+        >
           {error && (
             <div className="error-banner">
               <span>刷新失败：{error}</span>
@@ -387,7 +388,6 @@ export default function App() {
           notify={notify}
         />
       )}
-      {cleanupOpen && <CleanupModal onClose={() => setCleanupOpen(false)} notify={notify} />}
       <Toasts items={toasts} onClose={(id) => setToasts((list) => list.filter((t) => t.id !== id))} />
     </div>
   );

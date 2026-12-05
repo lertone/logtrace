@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Fish, Plus, RefreshCw, Save, Sparkles, Trash2 } from "lucide-react";
 import { api, errText } from "../lib/api";
 import type { SkillView, Snapshot } from "../lib/types";
@@ -16,101 +16,6 @@ const SKILL_TEMPLATE = `# 技能名
 ## 完成标准
 - 
 `;
-
-function FloatSkill({
-  skill,
-  index,
-  total,
-  selected,
-  onSelect,
-}: {
-  skill: SkillView;
-  index: number;
-  total: number;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  const ref = useRef<HTMLButtonElement>(null);
-  const iconRef = useRef<HTMLSpanElement>(null);
-  const state = useRef({
-    x: 0,
-    y: 0,
-    tx: 0,
-    ty: 0,
-    lastX: 0,
-    phase: Math.random() * Math.PI * 2,
-    switchAt: 0,
-  });
-
-  useEffect(() => {
-    let raf = 0;
-    let last = performance.now();
-    const tick = (now: number) => {
-      const el = ref.current;
-      const parent = el?.parentElement;
-      if (el && parent) {
-        const maxX = Math.max(60, parent.clientWidth - 120);
-        const rows = Math.max(1, Math.min(4, Math.ceil(total / 4)));
-        const perRow = Math.ceil(total / rows);
-        const band = index % rows;
-        const col = Math.floor(index / rows);
-        const contentTop = 16;
-        const contentBottom = parent.clientHeight - 10;
-        const rowH = (contentBottom - contentTop) / rows;
-        const laneTop = contentTop + band * rowH;
-        const laneBottom = Math.max(laneTop + 8, laneTop + rowH - 48);
-        const laneHeight = Math.max(8, laneBottom - laneTop);
-        const s = state.current;
-        if (s.x === 0 && s.y === 0) {
-          s.x = Math.min(maxX, (col + 0.4) * (maxX / Math.max(1, perRow)) + Math.random() * 30);
-          s.y = laneTop + Math.random() * laneHeight;
-          s.tx = Math.min(maxX, (col + 0.7) * (maxX / Math.max(1, perRow)));
-          s.ty = laneTop + Math.random() * laneHeight;
-          s.lastX = s.x;
-          s.switchAt = now + 6000 + Math.random() * 5000;
-        }
-        const dt = Math.min(64, now - last) / 16.67;
-        const dx = s.tx - s.x;
-        const dy = s.ty - s.y;
-        const dist = Math.hypot(dx, dy) || 1;
-        if (dist < 16 || now > s.switchAt) {
-          s.tx = 8 + Math.random() * maxX;
-          s.ty = laneTop + Math.random() * laneHeight;
-          s.switchAt = now + 6000 + Math.random() * 6000;
-        }
-        const speed = 0.35 * dt;
-        s.x += (dx / dist) * speed;
-        s.y += (dy / dist) * speed * 0.45 + Math.sin(now / 700 + s.phase) * 0.35 * dt;
-        s.x = Math.max(4, Math.min(maxX, s.x));
-        s.y = Math.max(laneTop - 4, Math.min(laneBottom, s.y));
-        if (iconRef.current) {
-          const dir = s.x < s.lastX ? -1 : 1;
-          iconRef.current.style.transform = `scaleX(${dir})`;
-          s.lastX = s.x;
-        }
-        el.style.transform = `translate3d(${s.x}px, ${s.y}px, 0)`;
-      }
-      last = now;
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [index, total]);
-
-  return (
-    <button
-      ref={ref}
-      className={`agent-float skill-float${selected ? " selected" : ""}`}
-      onClick={onSelect}
-      title={`${skill.name} · 点击编辑并分配给 Agent`}
-    >
-      <span ref={iconRef} className="float-icon skill-fish">
-        <Fish size={26} />
-      </span>
-      <span>{skill.name}</span>
-    </button>
-  );
-}
 
 export function SkillsLibrary({
   snapshot,
@@ -234,7 +139,7 @@ export function SkillsLibrary({
       draft.agents.join("|") !== savedSkill.agents.join("|"));
 
   return (
-    <div>
+    <div className="skills-page">
       <div className="toolbar">
         <div className="toolbar-left">
           <span className="hint">技能是 SKILL.md 指令包；分配给 Agent 后会出现在项目契约索引里</span>
@@ -244,28 +149,6 @@ export function SkillsLibrary({
             <RefreshCw size={12} /> 刷新
           </button>
         </div>
-      </div>
-
-      <div className="persona-float-zone skill-pond">
-        {skills.length === 0 ? (
-          <div className="float-empty">
-            还没有技能。点「技能库」标题右侧的 + 新建一条，它会变成池子里的一条鱼。
-          </div>
-        ) : (
-          skills.map((skill, index) => (
-            <FloatSkill
-              key={skill.id}
-              skill={skill}
-              index={index}
-              total={skills.length}
-              selected={selectedId === skill.id}
-              onSelect={() => {
-                setSelectedId(skill.id);
-                setDraft({ ...skill });
-              }}
-            />
-          ))
-        )}
       </div>
 
       <div className="skill-layout">
@@ -395,7 +278,7 @@ export function SkillsLibrary({
                 )}
               </>
             ) : (
-              <div className="muted small">选择一条鱼，或新建技能。</div>
+              <div className="muted small">选择左侧技能，或新建一条。</div>
             )}
           </div>
         </div>

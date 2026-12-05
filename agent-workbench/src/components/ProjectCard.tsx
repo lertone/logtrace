@@ -50,25 +50,26 @@ export function ProjectCard({
     fn();
   };
 
-  // 重要信息在前，版本号这类编号排在最后。
-  const chipDefs: { key: string; node: ReactNode }[] = [
-    {
-      key: "guard",
-      node: (
-        <span className={`chip ${guardOk ? "ok" : "danger"}`}>
-          {guardOk ? <ShieldCheck size={10} /> : <ShieldOff size={10} />}
-          {guardOk ? "守卫已安装" : "守卫未安装"}
-        </span>
-      ),
-    },
-  ];
+  // 重要信息在前：未提交 → 守卫 → 版本号。
+  const chipDefs: { key: string; node: ReactNode }[] = [];
+  if (project.isGit && project.dirty) {
+    chipDefs.push({
+      key: "dirty",
+      node: <span className="chip warn">未提交</span>,
+    });
+  }
+  chipDefs.push({
+    key: "guard",
+    node: (
+      <span
+        className={`chip icon-only ${guardOk ? "ok" : "danger"}`}
+        title={guardOk ? "守卫已安装" : "守卫未安装"}
+      >
+        {guardOk ? <ShieldCheck size={11} /> : <ShieldOff size={11} />}
+      </span>
+    ),
+  });
   if (project.isGit) {
-    if (project.dirty) {
-      chipDefs.push({
-        key: "dirty",
-        node: <span className="chip warn">未提交</span>,
-      });
-    }
     chipDefs.push({
       key: "version",
       node: <span className="chip muted mono">{project.currentVersion || "—"}</span>,

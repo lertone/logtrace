@@ -7,6 +7,7 @@ import {
   FolderCog,
   LayoutDashboard,
   ListTodo,
+  MonitorUp,
   Rocket,
   Settings2,
   ShieldCheck,
@@ -61,21 +62,70 @@ export function Sidebar({
   page,
   snapshot,
   onNavigate,
-  onCleanup,
 }: {
   page: Page;
   snapshot: Snapshot;
   onNavigate: (p: Page) => void;
-  onCleanup: () => void;
 }) {
   const pending = snapshot.stats.pendingProposals;
   const openTodos = snapshot.todos.filter((t) => t.status !== "done").length;
   const memoryActive = page === "personas" || page === "skills";
   const [memoryOpen, setMemoryOpen] = useState(true);
+  const [version, setVersion] = useState("");
+  const [widgetBusy, setWidgetBusy] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
+  const [cleanupFreed, setCleanupFreed] = useState<number | null>(null);
 
   useEffect(() => {
     if (memoryActive) setMemoryOpen(true);
   }, [memoryActive]);
+
+  useEffect(() => {
+    api
+      .appInfo()
+      .then((info) => setVersion(info.version))
+      .catch(() => {});
+  }, []);
+
+  const setWidgetVisible = async (visible: boolean) => {
+    setWidgetBusy(true);
+    try {
+      await api.setWidgetVisible(visible);
+    } catch {
+      // The widget window is optional; keep the sidebar usable on failure.
+    } finally {
+      setWidgetBusy(false);
+    }
+  };
+
+  const dataDir = snapshot.ledgerPath.replace(/[\\/][^\\/]+$/, "");
+
+  const fmtSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  };
+
+  // Cleanup runs without a dialog: a short rocket animation covers the work,
+  // then a small bubble reports how much space was freed.
+  const runCleanup = async () => {
+    if (cleaning) return;
+    setCleaning(true);
+    setCleanupFreed(null);
+    const started = performance.now();
+    try {
+      const result = await api.cleanupDevArtifacts();
+      const remaining = 1100 - (performance.now() - started);
+      if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
+      setCleanupFreed(result.freed);
+    } catch {
+      setCleanupFreed(-1);
+    } finally {
+      setCleaning(false);
+      window.setTimeout(() => setCleanupFreed(null), 3600);
+    }
+  };
 
   const badgeFor = (id: Page) => {
     if (id === "approvals") return pending;
@@ -113,7 +163,7 @@ export function Sidebar({
         </div>
         <div className="brand-text">
           <strong>Log Trace</strong>
-          <span>Agent Ledger</span>
+          <span>{version ? `V${version}` : "V—"}</span>
         </div>
       </div>
 
@@ -160,35 +210,79 @@ export function Sidebar({
           <nav className="nav">{AGENT_ITEMS.map(renderItem)}</nav>
         </div>
 
-        <nav className="nav nav-group nav-divider">{renderItem(SETTINGS_ITEM)}</nav>
+        <nav className="nav nav-group nav-divider">
+          {renderItem(SETTINGS_ITEM)}
+          <button
+            type="button"
+            className="sidebar-ledger-path"
+            title={snapshot.ledgerPath}
+            onClick={() => api.openPath(dataDir)}
+          >
+            {shortPath(snapshot.ledgerPath, 30)}
+          </button>
+        </nav>
       </div>
 
       <div className="sidebar-dock">
         <AssistantDock onOpen={() => onNavigate("assistant")} />
 
-        <div className="sidebar-footer">
-          <div>
-            <div className="nav-label" style={{ padding: "0 0 6px" }}>
-              本地账本
-            </div>
-            <div className="ledger-path" title={snapshot.ledgerPath}>
-              {shortPath(snapshot.ledgerPath, 34)}
-            </div>
+        <div className="widget-dock">
+          <div className="widget-dock-head">
+            <MonitorUp size={12} />
+            <strong>桌面组件</strong>
+            <span className="assistant-dock-state">常驻置顶</span>
           </div>
-          <div className="sidebar-actions">
+          <div className="widget-dock-actions">
             <button
               className="mini-btn"
-              onClick={() => api.openPath(snapshot.ledgerPath.replace(/[\\/][^\\/]+$/, ""))}
+              onClick={() => setWidgetVisible(true)}
+              disabled={widgetBusy}
             >
+              显示
+            </button>
+            <button
+              className="mini-btn"
+              onClick={() => setWidgetVisible(false)}
+              disabled={widgetBusy}
+            >
+              隐藏
+            </button>
+          </div>
+        </div>
+
+        <div className="sidebar-footer">
+          <div className="sidebar-actions">
+            <button className="mini-btn" onClick={() => api.openPath(dataDir)}>
               <Terminal size={12} /> 数据目录
             </button>
             <button
               className="mini-btn rocket"
-              onClick={onCleanup}
+              onClick={runCleanup}
+              disabled={cleaning}
               title="源码构建缓存与旧备份；安装版只清旧备份"
             >
-              <Rocket size={12} /> 清理
+              <Rocket size={12} /> {cleaning ? "清理中" : "清理"}
             </button>
+            {cleaning && (
+              <span className="cleanup-fx" aria-hidden="true">
+                <span className="cleanup-launch">
+                  <Rocket size={15} />
+                  <i className="cleanup-flame" />
+                </span>
+                <i className="cleanup-smoke p1" />
+                <i className="cleanup-smoke p2" />
+                <i className="cleanup-smoke p3" />
+              </span>
+            )}
+            {cleanupFreed !== null && (
+              <span className="cleanup-bubble">
+                {cleanupFreed > 0
+                  ? `释放 ${fmtSize(cleanupFreed)}`
+                  : cleanupFreed === 0
+                    ? "已清理，无缓存"
+                    : "清理失败"}
+              </span>
+            )}
           </div>
         </div>
       </div>

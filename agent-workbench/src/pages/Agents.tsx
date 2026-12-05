@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   ChevronDown,
@@ -53,8 +53,30 @@ export function Agents({
   const [query, setQuery] = useState("");
   const [showUndetected, setShowUndetected] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [frozenHeight, setFrozenHeight] = useState<number | null>(null);
   const [installingHooks, setInstallingHooks] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const sessionsRef = useRef<HTMLDivElement>(null);
+
+  // Expanding the notes lets the page scroll instead of squeezing the two
+  // panels above, so freeze their current height while the notes are open.
+  const toggleNotes = () => {
+    if (notesOpen) {
+      setNotesOpen(false);
+      setFrozenHeight(null);
+      return;
+    }
+    const height = sessionsRef.current?.getBoundingClientRect().height;
+    setFrozenHeight(height && height > 1 ? height : null);
+    setNotesOpen(true);
+  };
+
+  useEffect(() => {
+    const content = pageRef.current?.closest<HTMLElement>(".content");
+    content?.classList.toggle("content-page-scroll", notesOpen);
+    return () => content?.classList.remove("content-page-scroll");
+  }, [notesOpen]);
 
   const claude = snapshot.agents.find((a) => a.id === "claude-code");
 
@@ -271,7 +293,7 @@ export function Agents({
   };
 
   return (
-    <div>
+    <div className={`agents-page${notesOpen ? " notes-open" : ""}`} ref={pageRef}>
       <div className="toolbar">
         <div className="toolbar-left">
           <span className="chip accent">{sessions.length} 个会话</span>
@@ -315,7 +337,11 @@ export function Agents({
         </div>
       </div>
 
-      <div className="sessions-layout agents-merged">
+      <div
+        className="sessions-layout agents-merged"
+        ref={sessionsRef}
+        style={frozenHeight ? { height: frozenHeight } : undefined}
+      >
         <aside className="panel sessions-agents agents-rail">
           <div className="panel-head">
             <div className="panel-title">
@@ -422,16 +448,7 @@ export function Agents({
                   )}
                 </div>
               </div>
-              <div className="agent-detail-actions">
-                <button
-                  className="btn ghost sm"
-                  onClick={() => setAgent("all")}
-                  title="返回全部会话"
-                >
-                  <MessageSquare size={12} /> 全部会话
-                </button>
               </div>
-            </div>
           ) : (
             <div className="agents-main-head">
               <div className="panel-title">
@@ -535,10 +552,10 @@ export function Agents({
         </div>
       </div>
 
-      <div className="agents-notes">
+      <div className={`agents-notes${notesOpen ? " open" : ""}`}>
         <button
           className="agents-notes-toggle"
-          onClick={() => setNotesOpen((open) => !open)}
+          onClick={toggleNotes}
           aria-expanded={notesOpen}
         >
           <Info size={13} />

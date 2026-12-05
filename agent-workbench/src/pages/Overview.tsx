@@ -1,8 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
+  FolderCog,
   FolderPlus,
   ListTodo,
   ShieldCheck,
+  TrendingUp,
   Users,
   Waypoints,
 } from "lucide-react";
@@ -549,6 +552,9 @@ export function Overview({
         <section className="overview-main">
           <div className="stat-strip">
             <div className="stat-seg">
+              <span className="stat-seg-icon">
+                <Waypoints size={14} />
+              </span>
               <span className="stat-label">项目账本</span>
               <span className="stat-num">
                 {snapshot.stats.totalProjects}
@@ -559,16 +565,25 @@ export function Overview({
               </span>
             </div>
             <div className="stat-seg">
+              <span className="stat-seg-icon">
+                <BookOpen size={14} />
+              </span>
               <span className="stat-label">累计记录</span>
               <span className="stat-num">{snapshot.stats.totalEntries}</span>
               <span className="stat-seg-foot">{updatedFoot}</span>
             </div>
             <div className="stat-seg">
+              <span className="stat-seg-icon">
+                <TrendingUp size={14} />
+              </span>
               <span className="stat-label">近 7 天新增</span>
               <span className="stat-num">{snapshot.stats.entriesLast7d}</span>
               <span className="stat-seg-foot">Agent 自动记账 + 手动速记</span>
             </div>
             <button className="stat-seg stat-seg-btn" onClick={() => onNavigate("approvals")}>
+              <span className="stat-seg-icon">
+                <ShieldCheck size={14} />
+              </span>
               <span className="stat-label">待审批</span>
               <span className="stat-num">{pending}</span>
               <span className="stat-seg-foot">{snapshot.stats.securityEvents} 起安全事件</span>
@@ -579,6 +594,9 @@ export function Overview({
             <h2>
               项目账本 <span className="count">{snapshot.projects.length}</span>
             </h2>
+            <button className="btn sm" onClick={onAddProject}>
+              <FolderPlus size={12} /> 添加项目
+            </button>
           </div>
 
           {snapshot.projects.length === 0 ? (
@@ -674,8 +692,8 @@ export function Overview({
             <button className="quick-card" onClick={() => onNavigate("personas")}>
               <Users size={15} /> 记忆与技能
             </button>
-            <button className="quick-card" onClick={onAddProject}>
-              <FolderPlus size={15} /> 添加项目
+            <button className="quick-card" onClick={() => onNavigate("projects")}>
+              <FolderCog size={15} /> 项目
             </button>
           </div>
 
