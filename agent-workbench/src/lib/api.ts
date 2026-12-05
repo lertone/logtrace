@@ -138,6 +138,8 @@ export const api = {
   cleanupBackups: (keep: number) => invoke<CleanupResult>("cleanup_backups", { keep }),
   updateConfig: (config: Config) => invoke<Config>("update_config", { config }),
   appInfo: () => invoke<AppInfo>("get_app_info"),
+  setWindowTheme: (theme: "dark" | "light") =>
+    invoke<void>("set_window_theme", { theme }),
   listPersonas: () => invoke<PersonaFile[]>("list_personas"),
   readPersona: (name: string) => invoke<string>("read_persona", { name }),
   savePersona: (name: string, content: string) =>

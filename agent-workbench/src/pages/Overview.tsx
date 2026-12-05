@@ -549,7 +549,7 @@ export function Overview({
     : "等待第一条记录";
 
   return (
-    <div>
+    <div className="overview-page">
       <div className="overview-board">
         <section className="overview-main">
           <div className="stat-strip">
@@ -655,6 +655,12 @@ export function Overview({
                 <ProjectCard
                   key={p.id}
                   project={p}
+                  usage={(snapshot.usage ?? []).find(
+                    (item) => item.projectId === p.id || item.project === p.name,
+                  )}
+                  timing={(snapshot.timing ?? []).find(
+                    (item) => item.projectId === p.id || item.project === p.name,
+                  )}
                   dragging={dragId === p.id}
                   todoCount={
                     snapshot.todos.filter(

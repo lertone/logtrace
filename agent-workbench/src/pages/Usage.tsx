@@ -127,7 +127,7 @@ export function Usage({
   };
 
   return (
-    <div>
+    <div className="usage-page">
       <div className="stat-strip usage-stats">
         <div className="stat-seg">
           <span
@@ -186,6 +186,7 @@ export function Usage({
         </div>
       </div>
 
+      <div className="usage-scroll">
       <div className="section-head">
         <h2>按项目</h2>
         <span className="muted small">Token 与耗时都按项目归属，换 Agent 不清零</span>
@@ -226,9 +227,24 @@ export function Usage({
                     : ""
                 }`
               : "暂无待办数据";
+            const maxAgentTokens = Math.max(
+              1,
+              ...(usageItem?.agents.map((agent) => agent.tokens) ?? [0]),
+            );
+            const tokenDisplay =
+              usageItem && usageItem.totalTokens > 0
+                ? fmtTokens(usageItem.totalTokens)
+                : project.tokens > 0
+                  ? `本地 ${fmtTokens(project.tokens)}`
+                  : "—";
+            const lastActivity = usageItem?.lastAt || timingItem?.lastSessionAt || "";
+            const hasSeries = (usageItem?.series?.length ?? 0) > 0;
 
             return (
-              <div className="usage-card" key={project.id}>
+              <div
+                className={`usage-card${hasSeries ? "" : " no-chart"}`}
+                key={project.id}
+              >
                 <div className="usage-card-main">
                   <div className="usage-card-top">
                     <strong>{project.alias || project.name}</strong>
@@ -260,6 +276,51 @@ export function Usage({
                     <FolderOpen size={11} />
                     <span>{project.path}</span>
                   </button>
+                  <div className="usage-card-stats">
+                    <div className="usage-stat">
+                      <span className="k">Token</span>
+                      <span className="v">{tokenDisplay}</span>
+                    </div>
+                    <div className="usage-stat">
+                      <span className="k">项目处理</span>
+                      <span className="v">
+                        {timingItem ? fmtDuration(timingItem.sessionMinutes) : "—"}
+                      </span>
+                    </div>
+                    <div className="usage-stat">
+                      <span className="k">待办</span>
+                      <span className="v">
+                        {timingItem
+                          ? `${timingItem.doneTodos} 完成 · ${timingItem.openTodos} 待开始`
+                          : "—"}
+                      </span>
+                    </div>
+                    <div className="usage-stat">
+                      <span className="k">最近活动</span>
+                      <span className="v">
+                        {lastActivity ? timeAgo(lastActivity) : "—"}
+                      </span>
+                    </div>
+                  </div>
+                  {usageItem && usageItem.agents.length > 0 && (
+                    <div className="usage-agents">
+                      {usageItem.agents.slice(0, 5).map((agent) => (
+                        <div className="usage-agent-row" key={agent.agent}>
+                          <span>{agent.agent}</span>
+                          <span className="usage-agent-bar">
+                            <i
+                              style={{
+                                width: `${Math.round(
+                                  (agent.tokens / maxAgentTokens) * 100,
+                                )}%`,
+                              }}
+                            />
+                          </span>
+                          <span>{fmtTokens(agent.tokens)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="usage-line">
                     <span className="usage-line-text" title={agentLine}>
                       {agentLine}
@@ -272,9 +333,12 @@ export function Usage({
                     </span>
                   </div>
                 </div>
-                <div className="usage-card-chart">
-                  <UsageBars points={usageItem?.series ?? []} />
-                </div>
+                {hasSeries && (
+                  <div className="usage-card-chart">
+                    <span className="usage-chart-label">近 30 天</span>
+                    <UsageBars points={usageItem?.series ?? []} />
+                  </div>
+                )}
               </div>
             );
           })}
@@ -326,6 +390,7 @@ export function Usage({
             调用明细在 llm-calls.jsonl。
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

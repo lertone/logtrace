@@ -23,13 +23,19 @@ import {
   RefreshCw,
   ShieldCheck,
   Trash2,
-  X,
 } from "lucide-react";
 import { api, errText } from "./lib/api";
 import type { AgentSession, LedgerEntry, Snapshot, TodoView } from "./lib/types";
 import { timeAgo } from "./lib/format";
 import { AgentIcon } from "./components/AgentIcon";
 import { useDialog } from "./components/Dialog";
+import {
+  applyTheme,
+  readTheme,
+  TAURI_THEME_EVENT,
+  THEME_EVENT,
+  type Theme,
+} from "./lib/theme";
 
 type ComposerKind = "quick_note" | "todo" | "brief";
 
@@ -67,6 +73,47 @@ function smoothPath(points: [number, number][]): string {
 
 function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
   const [active, setActive] = useState<number | null>(null);
+  const [theme, setTheme] = useState<Theme>(readTheme);
+
+  useEffect(() => {
+    const sync = () => {
+      const next = readTheme();
+      applyTheme(next);
+      setTheme(next);
+    };
+    window.addEventListener("storage", sync);
+    window.addEventListener(THEME_EVENT, sync);
+    const unlisten = listen<Theme>(TAURI_THEME_EVENT, (event) => {
+      applyTheme(event.payload);
+      setTheme(event.payload);
+    });
+    return () => {
+      window.removeEventListener("storage", sync);
+      window.removeEventListener(THEME_EVENT, sync);
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  const light = theme === "light";
+  const chart = light
+    ? {
+        line: "#20242b",
+        dotFill: "#f3f5f8",
+        grid: "rgba(32,36,43,0.08)",
+        base: "rgba(32,36,43,0.14)",
+        cursor: "rgba(32,36,43,0.35)",
+        gradientTop: "rgba(32,36,43,0.16)",
+        gradientBottom: "rgba(32,36,43,0)",
+      }
+    : {
+        line: "#ededed",
+        dotFill: "#0d0d0d",
+        grid: "rgba(255,255,255,0.06)",
+        base: "rgba(255,255,255,0.12)",
+        cursor: "rgba(237,237,237,0.35)",
+        gradientTop: "rgba(237,237,237,0.26)",
+        gradientBottom: "rgba(237,237,237,0)",
+      };
   const days = useMemo(() => {
     const arr: { label: string; key: string; count: number }[] = [];
     for (let i = 13; i >= 0; i--) {
@@ -124,8 +171,8 @@ function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
         >
           <defs>
             <linearGradient id="wchart" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="rgba(237,237,237,0.26)" />
-              <stop offset="100%" stopColor="rgba(237,237,237,0)" />
+              <stop offset="0%" stopColor={chart.gradientTop} />
+              <stop offset="100%" stopColor={chart.gradientBottom} />
             </linearGradient>
           </defs>
           {[0.33, 0.66].map((f) => (
@@ -135,7 +182,7 @@ function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
               x2={width - padX}
               y1={base - f * (base - top)}
               y2={base - f * (base - top)}
-              stroke="rgba(255,255,255,0.06)"
+              stroke={chart.grid}
               strokeDasharray="2 5"
             />
           ))}
@@ -144,13 +191,13 @@ function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
             x2={width - padX}
             y1={base}
             y2={base}
-            stroke="rgba(255,255,255,0.12)"
+            stroke={chart.base}
           />
           <path d={area} fill="url(#wchart)" />
           <path
             d={line}
             fill="none"
-            stroke="#ededed"
+            stroke={chart.line}
             strokeWidth="2"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -161,7 +208,7 @@ function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
               y1={top}
               x2={xOf(active)}
               y2={base}
-              stroke="rgba(237,237,237,0.35)"
+              stroke={chart.cursor}
               strokeDasharray="3 4"
               strokeWidth="1"
             />
@@ -170,14 +217,14 @@ function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
             cx={xOf(peakIndex)}
             cy={yOf(days[peakIndex].count)}
             r="3.2"
-            fill="#ededed"
+            fill={chart.line}
           />
           <circle
             cx={xOf(days.length - 1)}
             cy={yOf(today)}
             r={active === days.length - 1 ? 4.4 : 3.2}
-            fill="#0d0d0d"
-            stroke="#ededed"
+            fill={chart.dotFill}
+            stroke={chart.line}
             strokeWidth="1.6"
           />
           {active !== null && (
@@ -185,8 +232,8 @@ function ProgressChart({ entries }: { entries: LedgerEntry[] }) {
               cx={xOf(active)}
               cy={yOf(days[active].count)}
               r="4.2"
-              fill="#ededed"
-              stroke="#0d0d0d"
+              fill={chart.line}
+              stroke={chart.dotFill}
               strokeWidth="2"
             />
           )}
@@ -529,6 +576,20 @@ export function Widget() {
           </div>
           <div className="widget-head-actions">
             <button
+              className="widget-head-btn"
+              title="隐藏组件"
+              onClick={() => api.setWidgetVisible(false)}
+            >
+              隐藏
+            </button>
+            <button
+              className="widget-head-btn"
+              title="打开工作台"
+              onClick={() => api.showMain()}
+            >
+              打开工作台 <ArrowUpRight size={11} />
+            </button>
+            <button
               className="widget-close"
               title={mini ? "展开完整组件" : "切换迷你模式"}
               onClick={toggleMini}
@@ -542,13 +603,9 @@ export function Widget() {
             >
               <Pin size={13} />
             </button>
-            <button
-              className="widget-close"
-              title="隐藏组件"
-              onClick={() => api.setWidgetVisible(false)}
-            >
-              <X size={13} />
-            </button>
+            <span className="widget-shield" title="Git 双钩子守护">
+              <ShieldCheck size={12} />
+            </span>
           </div>
         </header>
 
@@ -809,20 +866,7 @@ export function Widget() {
           </div>
         )}
 
-        {!mini && (
-          <div className="widget-actions">
-            <button className="widget-btn primary" onClick={() => api.showMain()}>
-              打开工作台 <ArrowUpRight size={12} />
-            </button>
-            <button className="widget-btn" onClick={() => api.setWidgetVisible(false)}>
-              隐藏
-            </button>
-            <span className="widget-shield" title="Git 双钩子守护">
-              <ShieldCheck size={12} />
-            </span>
-          </div>
-        )}
-      </div>
+        </div>
     </div>
   );
 }

@@ -171,6 +171,7 @@ pub fn run() {
             commands::cleanup_backups,
             commands::update_config,
             commands::get_app_info,
+            commands::set_window_theme,
             commands::list_personas,
             commands::read_persona,
             commands::save_persona,

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Fish, Plus, RefreshCw, Save, Sparkles, Trash2 } from "lucide-react";
+import { Check, Fish, Plus, RefreshCw, Save, Sparkles, Trash2 } from "lucide-react";
 import { api, errText } from "../lib/api";
 import type { SkillView, Snapshot } from "../lib/types";
 import { AgentIcon } from "../components/AgentIcon";
@@ -174,6 +174,13 @@ export function SkillsLibrary({
                   setSelectedId(skill.id);
                   setDraft({ ...skill });
                 }}
+                title={
+                  skill.agents.length > 0
+                    ? `使用中的 Agent：${skill.agents
+                        .map((id) => snapshot.agents.find((a) => a.id === id)?.name ?? id)
+                        .join("、")}`
+                    : "尚未分配给任何 Agent"
+                }
               >
                 <Fish size={14} />
                 <div>
@@ -181,7 +188,35 @@ export function SkillsLibrary({
                   <span>
                     {skill.agents.length} 个 Agent · {skill.description || "无描述"}
                   </span>
+                  <span className="skill-usage-agents">
+                    {skill.agents.length === 0 ? (
+                      <span className="skill-usage-more">未分配给 Agent</span>
+                    ) : (
+                      <>
+                        {skill.agents.slice(0, 6).map((agentId) => {
+                          const agent = snapshot.agents.find((a) => a.id === agentId);
+                          return (
+                            <span key={agentId} title={agent?.name ?? agentId}>
+                              <AgentIcon
+                                id={agentId}
+                                name={agent?.name ?? agentId}
+                                size={15}
+                              />
+                            </span>
+                          );
+                        })}
+                        {skill.agents.length > 6 && (
+                          <span className="skill-usage-more">
+                            +{skill.agents.length - 6}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </span>
                 </div>
+                {selectedId === skill.id && (
+                  <Check size={14} className="skill-selected-mark" />
+                )}
               </button>
             ))}
           </div>
@@ -250,7 +285,8 @@ export function SkillsLibrary({
                           key={agent.id}
                           className={`skill-agent-chip${active ? " active" : ""}`}
                           onClick={() => toggleAgent(agent.id)}
-                          title={draft.id ? "切换分配" : "先保存技能"}
+                          aria-pressed={active}
+                          title={draft.id ? (active ? "取消分配" : "分配给该 Agent") : "先保存技能"}
                         >
                           <AgentIcon id={agent.id} name={agent.name} size={16} />
                           {agent.name}

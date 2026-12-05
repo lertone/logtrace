@@ -18,6 +18,7 @@ import { Settings } from "./pages/Settings";
 import { Assistant } from "./pages/Assistant";
 import { useDialog } from "./components/Dialog";
 import { api, errText } from "./lib/api";
+import { readTheme } from "./lib/theme";
 import type { ProjectView, Snapshot } from "./lib/types";
 
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
@@ -95,6 +96,11 @@ export default function App() {
     }
   }, []);
   refreshRef.current = refresh;
+
+  useEffect(() => {
+    // 让 Windows 原生标题栏与页面主题保持一致。
+    api.setWindowTheme(readTheme()).catch(() => {});
+  }, []);
 
   useEffect(() => {
     refresh();
@@ -289,9 +295,15 @@ export default function App() {
           className={`content${page === "assistant" ? " content-fixed" : ""}${
             page === "progress" ? " content-progress" : ""
           }${
-            page === "skills" || page === "agents" || page === "settings"
+            page === "skills" ||
+            page === "agents" ||
+            page === "settings" ||
+            page === "usage" ||
+            page === "overview"
               ? " content-page"
               : ""
+          }${page === "usage" ? " content-usage" : ""}${
+            page === "overview" ? " content-overview" : ""
           }`}
         >
           {error && (

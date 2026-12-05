@@ -419,7 +419,10 @@ function AgentSelect({
         onClick={() => setOpen((v) => !v)}
         title="只影响待办启动时优先使用哪个 Agent，不改变契约注入目标"
       >
-        <span>{current ? current.name : "选择执行 Agent"}</span>
+        <span className="agent-select-value">
+          {current && <AgentIcon id={current.id} name={current.name} size={14} />}
+          <span>{current ? current.name : "选择执行 Agent"}</span>
+        </span>
         <ChevronDown size={14} className={`agent-select-caret${open ? " open" : ""}`} />
       </button>
       {open && (
@@ -441,6 +444,7 @@ function AgentSelect({
                 setOpen(false);
               }}
             >
+              <AgentIcon id={agent.id} name={agent.name} size={14} />
               {agent.name}
             </button>
           ))}
@@ -471,6 +475,8 @@ export function Projects({
   const [briefTarget, setBriefTarget] = useState<ProjectView | null>(null);
   const [detailProjectId, setDetailProjectId] = useState<string | null>(null);
   const [scanMap, setScanMap] = useState<Record<string, ScanReport>>({});
+  const [scanErrors, setScanErrors] = useState<Record<string, string>>({});
+  const [pendingScanIds, setPendingScanIds] = useState<string[]>([]);
   const [scanningId, setScanningId] = useState("");
   const [installingId, setInstallingId] = useState("");
   const [pushingId, setPushingId] = useState("");
@@ -484,6 +490,48 @@ export function Projects({
   } | null>(null);
   const [trashLeft, setTrashLeft] = useState(4);
   const dialog = useDialog();
+  const autoScanRef = useRef<Set<string>>(new Set());
+  const scanKey = snapshot.projects
+    .map((p) => `${p.id}:${p.currentVersion}:${p.dirty ? 1 : 0}`)
+    .join(",");
+
+  // 安全状态常驻：进入项目页后自动扫描每个 Git 项目，失败时也保留红色结果行。
+  useEffect(() => {
+    let cancelled = false;
+    const targets = snapshot.projects.filter((p) => p.isGit && !p.containerBlocked);
+    (async () => {
+      for (const p of targets) {
+        const key = `${p.id}:${p.currentVersion}:${p.dirty ? 1 : 0}`;
+        if (autoScanRef.current.has(key)) continue;
+        autoScanRef.current.add(key);
+        if (cancelled) return;
+        setPendingScanIds((list) => (list.includes(p.id) ? list : [...list, p.id]));
+        try {
+          const r = await api.scan(p.id);
+          if (cancelled) return;
+          setScanMap((m) => ({ ...m, [p.id]: r }));
+          setScanErrors((m) => {
+            if (!(p.id in m)) return m;
+            const next = { ...m };
+            delete next[p.id];
+            return next;
+          });
+        } catch (e) {
+          if (!cancelled) {
+            setScanErrors((m) => ({ ...m, [p.id]: errText(e) }));
+          }
+        } finally {
+          if (!cancelled) {
+            setPendingScanIds((list) => list.filter((id) => id !== p.id));
+          }
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanKey]);
 
   useEffect(() => {
     if (!trash) return;
@@ -587,6 +635,12 @@ export function Projects({
     try {
       const r = await api.scan(p.id);
       setScanMap((m) => ({ ...m, [p.id]: r }));
+      setScanErrors((m) => {
+        if (!(p.id in m)) return m;
+        const next = { ...m };
+        delete next[p.id];
+        return next;
+      });
       notify(
         r.clean ? "ok" : "error",
         r.clean ? `${p.name} 扫描通过` : `${p.name} 命中 ${r.hits.length} 处敏感内容`,
@@ -849,6 +903,8 @@ export function Projects({
       ) : (
         snapshot.projects.map((p) => {
           const report = scanMap[p.id];
+          const scanError = scanErrors[p.id];
+          const scanPending = pendingScanIds.includes(p.id) || scanningId === p.id;
           const injectedCount = p.injected.length;
           const usage = (snapshot.usage ?? []).find(
             (u) => u.projectId === p.id || u.project === p.name,
@@ -1204,35 +1260,72 @@ export function Projects({
                 </span>
               </div>
 
-              {report && (
-                <div className={`scan-result ${report.clean ? "ok" : "bad"}`}>
-                  <div className="row" style={{ gap: 7 }}>
-                    {report.clean ? (
-                      <ShieldCheck size={14} color="var(--ok)" />
-                    ) : (
-                      <ShieldX size={14} color="var(--danger)" />
-                    )}
-                    <strong style={{ fontSize: 12 }}>
-                      {report.clean ? "安全扫描通过" : `命中 ${report.hits.length} 处敏感内容`}
-                    </strong>
+              <div
+                className={`scan-result ${
+                  !p.isGit
+                    ? "pending"
+                    : report
+                      ? report.clean
+                        ? "ok"
+                        : "bad"
+                      : scanError
+                        ? "bad"
+                        : "pending"
+                }`}
+              >
+                <div className="row" style={{ gap: 7 }}>
+                  {!p.isGit ? (
+                    <ShieldOff size={14} color="var(--text-3)" />
+                  ) : report && !report.clean ? (
+                    <ShieldX size={14} color="var(--danger)" />
+                  ) : scanError ? (
+                    <ShieldX size={14} color="var(--danger)" />
+                  ) : report?.clean ? (
+                    <ShieldCheck size={14} color="var(--ok)" />
+                  ) : (
+                    <ScanSearch size={14} color="var(--text-3)" />
+                  )}
+                  <strong style={{ fontSize: 12 }}>
+                    {!p.isGit
+                      ? "非 Git 仓库 · 无需安全扫描"
+                      : scanPending && !report
+                        ? "安全扫描中…"
+                        : report
+                          ? report.clean
+                            ? "安全扫描通过"
+                            : `命中 ${report.hits.length} 处敏感内容`
+                          : scanError
+                            ? "安全扫描失败"
+                            : "等待安全扫描"}
+                  </strong>
+                  {report && (
                     <span className="mono right" style={{ fontSize: 10, color: "var(--text-3)" }}>
                       {report.files} 文件 · {report.lines} 行
                     </span>
-                  </div>
-                  {report.hits.map((h, idx) => (
-                    <div className="hit-row" key={idx}>
-                      <div>
-                        <div className="hit-rule">{h.rule}</div>
-                        <div className="hit-file">
-                          {h.file}
-                          {h.line > 0 ? `:${h.line}` : ""}
-                        </div>
-                      </div>
-                      <div className="hit-preview">{h.preview}</div>
-                    </div>
-                  ))}
+                  )}
                 </div>
-              )}
+                {report?.hits.map((h, idx) => (
+                  <div className="hit-row" key={idx}>
+                    <div>
+                      <div className="hit-rule">{h.rule}</div>
+                      <div className="hit-file">
+                        {h.file}
+                        {h.line > 0 ? `:${h.line}` : ""}
+                      </div>
+                    </div>
+                    <div className="hit-preview">{h.preview}</div>
+                  </div>
+                ))}
+                {scanError && (
+                  <div className="hit-row">
+                    <div>
+                      <div className="hit-rule">扫描失败</div>
+                      <div className="hit-file">点击上方「扫描」重试</div>
+                    </div>
+                    <div className="hit-preview">{scanError}</div>
+                  </div>
+                )}
+              </div>
             </div>
           );
         })

@@ -3333,6 +3333,46 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
+/// Match the native Windows caption bar to the app's theme instead of letting
+/// DWM paint its default dark-gray title bar above the custom palette.
+#[tauri::command]
+pub fn set_window_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
+    require_main_window(&window)?;
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let light = theme == "light";
+        // COLORREF is 0x00BBGGRR.
+        let (caption, text, border, dark) = if light {
+            (0x00F7F5F4u32, 0x00231D1Au32, 0x00E8E2DFu32, 0i32)
+        } else {
+            (0x000D0D0Du32, 0x00EDEDEDu32, 0x002B2B2Bu32, 1i32)
+        };
+        unsafe {
+            let _ = DwmSetWindowAttribute(hwnd, 35, &caption as *const u32 as *const _, 4);
+            let _ = DwmSetWindowAttribute(hwnd, 36, &text as *const u32 as *const _, 4);
+            let _ = DwmSetWindowAttribute(hwnd, 34, &border as *const u32 as *const _, 4);
+            let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const _, 4);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = theme;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: isize,
+        attribute: u32,
+        value: *const core::ffi::c_void,
+        size: u32,
+    ) -> i32;
+}
+
 #[tauri::command]
 pub fn get_app_info() -> AppInfo {
     use std::sync::{Mutex, OnceLock};

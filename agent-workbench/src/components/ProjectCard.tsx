@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
+  Coins,
   FileCode2,
   FolderOpen,
   GripVertical,
@@ -7,10 +8,11 @@ import {
   ListTodo,
   ShieldCheck,
   ShieldOff,
+  Timer,
   Trash2,
 } from "lucide-react";
-import type { ProjectView } from "../lib/types";
-import { shortPath } from "../lib/format";
+import type { ProjectTiming, ProjectUsage, ProjectView } from "../lib/types";
+import { fmtDuration, fmtTokens, shortPath } from "../lib/format";
 import { AgentIcon } from "./AgentIcon";
 
 function abbrOf(project: ProjectView): string {
@@ -29,6 +31,8 @@ function abbrOf(project: ProjectView): string {
 export function ProjectCard({
   project,
   todoCount,
+  usage,
+  timing,
   dragging = false,
   onOpen,
   onOpenFolder,
@@ -39,6 +43,8 @@ export function ProjectCard({
 }: {
   project: ProjectView;
   todoCount: number;
+  usage?: ProjectUsage;
+  timing?: ProjectTiming;
   dragging?: boolean;
   onOpen: () => void;
   onOpenFolder: () => void;
@@ -49,6 +55,14 @@ export function ProjectCard({
 }) {
   const guardOk = project.guardInstalled;
   const contractCount = project.injected.filter((i) => i.injected).length;
+  const tokenCount = usage && usage.totalTokens > 0 ? usage.totalTokens : project.tokens;
+  const tokenSource =
+    usage && usage.totalTokens > 0
+      ? "网关实测"
+      : project.tokens > 0
+        ? "本地会话，仅供参考"
+        : "尚未统计到 Token 消耗";
+  const avgMinutes = timing?.avgMinutes ?? 0;
   const stop = (fn: () => void) => (event: React.MouseEvent) => {
     event.stopPropagation();
     fn();
@@ -84,6 +98,32 @@ export function ProjectCard({
       node: <span className="chip muted">非 Git 仓库</span>,
     });
   }
+  chipDefs.push({
+    key: "tokens",
+    node: (
+      <span
+        className={`chip mono ${tokenCount > 0 ? "violet" : "muted"}`}
+        title={`${fmtTokens(tokenCount)} Token · ${tokenSource}`}
+      >
+        <Coins size={10} /> {tokenCount > 0 ? fmtTokens(tokenCount) : "0"} tok
+      </span>
+    ),
+  });
+  chipDefs.push({
+    key: "time",
+    node: (
+      <span
+        className={`chip mono${avgMinutes > 0 ? "" : " muted"}`}
+        title={
+          avgMinutes > 0
+            ? `已完成 ${timing?.doneTodos ?? 0} 条待办 · 平均周期 ${fmtDuration(avgMinutes)}`
+            : "暂无已完成的待办周期数据"
+        }
+      >
+        <Timer size={10} /> 用时 {avgMinutes > 0 ? fmtDuration(avgMinutes) : "—"}
+      </span>
+    ),
+  });
 
   const boxRef = useRef<HTMLDivElement>(null);
   const [rowSizes, setRowSizes] = useState<number[]>([chipDefs.length]);
@@ -92,6 +132,8 @@ export function ProjectCard({
     project.isGit,
     project.dirty,
     project.currentVersion,
+    tokenCount,
+    avgMinutes,
     chipDefs.map((c) => c.key).join(","),
   ].join("|");
 
@@ -125,10 +167,10 @@ export function ProjectCard({
     return () => observer.disconnect();
   }, [chipKey]);
 
-  const rows: ReactNode[][] = [];
+  const rows: { key: string; node: ReactNode }[][] = [];
   let cursor = 0;
   for (const size of rowSizes) {
-    rows.push(chipDefs.slice(cursor, cursor + size).map((c) => c.node));
+    rows.push(chipDefs.slice(cursor, cursor + size));
     cursor += size;
   }
 
@@ -169,7 +211,9 @@ export function ProjectCard({
       <div className="project-tags" ref={boxRef}>
         {rows.map((row, index) => (
           <div className="project-tags-row" key={index}>
-            {row}
+            {row.map((chip) => (
+              <Fragment key={chip.key}>{chip.node}</Fragment>
+            ))}
           </div>
         ))}
       </div>

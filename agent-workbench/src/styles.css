@@ -11,6 +11,7 @@
   --text-2: #b4b4b4;
   --text-3: #7d7d7d;
   --accent: #e6e6e6;
+  --accent-contrast: #111111;
   --accent-soft: rgba(230, 230, 230, 0.08);
   --accent-2: #e6e6e6;
   --ok: #4ade80;
@@ -29,6 +30,9 @@
   --font: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui,
     sans-serif;
   --mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
+  --scroll-thumb: rgba(237, 237, 237, 0.18);
+  --scroll-thumb-hover: rgba(237, 237, 237, 0.3);
+  color-scheme: dark;
 }
 
 * {
@@ -57,19 +61,21 @@ body {
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2e2e34;
-  border-radius: 8px;
-  border: 2px solid var(--bg);
+  background: transparent;
+  border-radius: 999px;
 }
-::-webkit-scrollbar-thumb:hover {
-  background: #3c3c43;
+.is-scrolling::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb, rgba(237, 237, 237, 0.18));
+}
+.is-scrolling::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover, rgba(237, 237, 237, 0.3));
 }
 
 button,
@@ -153,7 +159,11 @@ p {
   gap: 10px;
   margin-bottom: 0;
   padding-top: 10px;
-  background: linear-gradient(180deg, rgba(10, 12, 16, 0), rgba(10, 12, 16, 0.96) 22px);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-sidebar) 0%, transparent),
+    var(--bg-sidebar) 22px
+  );
 }
 
 .sidebar-dock .assistant-dock {
@@ -258,7 +268,7 @@ p {
 .nav-item.active::before {
   content: "";
   position: absolute;
-  left: -12px;
+  left: 0;
   top: 8px;
   bottom: 8px;
   width: 2px;
@@ -312,7 +322,7 @@ p {
 .nav-caret {
   margin-left: auto;
   opacity: 0.6;
-  transition: transform 0.16s ease;
+  transition: transform 0.3s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 .nav-caret.open {
@@ -321,22 +331,41 @@ p {
 
 .nav-sub {
   position: relative;
+  display: grid;
+  grid-template-rows: 0fr;
+  margin: 0;
+  padding-left: 16px;
+  opacity: 0;
+  overflow: hidden;
+  transition:
+    grid-template-rows 0.3s cubic-bezier(0.22, 0.61, 0.36, 1),
+    opacity 0.22s ease,
+    margin 0.3s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.nav-sub.open {
+  grid-template-rows: 1fr;
+  margin: 2px 0 4px;
+  opacity: 1;
+}
+
+.nav-sub-inner {
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin: 2px 0 4px;
-  padding-left: 16px;
 }
 
 .nav-sub::before {
   content: "";
   position: absolute;
-  left: 6px;
+  left: 16px;
   top: 4px;
   bottom: 4px;
   width: 1px;
   border-radius: 1px;
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--border-strong);
 }
 
 .nav-sub-item {
@@ -370,12 +399,12 @@ p {
 .nav-sub-item.active::before {
   content: "";
   position: absolute;
-  left: -10px;
+  left: 0;
   top: 20%;
   bottom: 20%;
   width: 2px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--accent);
   transform-origin: center;
   animation: nav-line-grow 0.3s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
@@ -805,23 +834,32 @@ p {
   justify-content: space-between;
   gap: 20px;
   border-bottom: 1px solid var(--border);
-  background: rgba(13, 13, 13, 0.72);
-  backdrop-filter: blur(8px);
+  background: var(--bg);
+}
+
+.topbar-titles {
+  min-width: 0;
 }
 
 .topbar-titles h1 {
   font-size: 18px;
   font-weight: 600;
   letter-spacing: 0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topbar-subtitle {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  overflow: hidden;
   font-size: 12px;
   color: var(--text-3);
   margin-top: 2px;
+  white-space: nowrap;
 }
 
 .topbar-subtitle .chip {
@@ -832,6 +870,7 @@ p {
 .topbar-actions {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 9px;
 }
 
@@ -996,7 +1035,7 @@ p {
 .btn.primary {
   background: var(--accent);
   border-color: transparent;
-  color: #111111;
+  color: var(--accent-contrast);
   box-shadow: none;
 }
 
@@ -2145,7 +2184,6 @@ a:focus-visible {
   border: 1px solid var(--border-strong);
   border-radius: 5px;
   background: rgba(237, 237, 237, 0.055);
-  box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.3);
   pointer-events: none;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
@@ -2438,7 +2476,10 @@ a:focus-visible {
 .version-main strong {
   font-size: 12.5px;
   font-weight: 500;
-  display: block;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   line-height: 1.5;
 }
 
@@ -2831,6 +2872,11 @@ a:focus-visible {
 .scan-result.bad {
   border-color: rgba(255, 107, 107, 0.3);
   background: rgba(255, 107, 107, 0.05);
+}
+
+.scan-result.pending {
+  border-style: dashed;
+  color: var(--text-3);
 }
 
 .hit-row {
@@ -3249,6 +3295,20 @@ a:focus-visible {
   color: var(--text);
 }
 
+.agent-select-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.agent-select-value > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .agent-select-caret {
   flex-shrink: 0;
   opacity: 0.6;
@@ -3298,6 +3358,7 @@ a:focus-visible {
 .agent-option {
   display: flex;
   align-items: center;
+  gap: 7px;
   width: 100%;
   height: 30px;
   padding: 0 8px;
@@ -3827,6 +3888,27 @@ body.widget-body::before {
   display: grid;
   place-items: center;
   color: var(--text-3);
+}
+
+.widget-head-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 10px;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.widget-head-btn:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 
 .widget-close:hover {
@@ -6385,9 +6467,9 @@ body.widget-body::before {
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius);
   background:
-    radial-gradient(600px 220px at 30% 0%, rgba(139, 124, 255, 0.08), transparent 65%),
-    radial-gradient(500px 240px at 90% 100%, rgba(110, 168, 254, 0.07), transparent 60%),
-    rgba(14, 17, 23, 0.65);
+    radial-gradient(600px 220px at 30% 0%, rgba(139, 124, 255, 0.1), transparent 65%),
+    radial-gradient(500px 240px at 90% 100%, rgba(110, 168, 254, 0.08), transparent 60%),
+    var(--bg);
   overflow: hidden;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }

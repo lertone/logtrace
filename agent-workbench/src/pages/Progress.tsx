@@ -165,6 +165,36 @@ export function Progress({
   const [loadingCommits, setLoadingCommits] = useState(false);
   const [expandedCommits, setExpandedCommits] = useState<Set<string>>(new Set());
   const commitSeq = useRef(0);
+  const isLight = document.documentElement.dataset.theme === "light";
+  const chartColors = isLight
+    ? {
+        line: "#20242b",
+        dotFill: "#f3f5f8",
+        dotStroke: "#20242b",
+        grid: "#e3e6ec",
+        refLine: "#c6ccd6",
+        axis: "#7b8290",
+        cursor: "#aeb5c0",
+        gradient: "#20242b",
+        gradientTop: 0.16,
+        gradientMid: 0.05,
+        brush: "#9aa1ad",
+        brushGradient: "#6b7280",
+      }
+    : {
+        line: "#ededed",
+        dotFill: "#0d0d0d",
+        dotStroke: "#dedede",
+        grid: "#262626",
+        refLine: "#3a3a3a",
+        axis: "#777777",
+        cursor: "#4a4a4a",
+        gradient: "#ececec",
+        gradientTop: 0.34,
+        gradientMid: 0.09,
+        brush: "#6f6f6f",
+        brushGradient: "#9a9a9a",
+      };
 
   const toggleCommit = (hash: string) => {
     setExpandedCommits((current) => {
@@ -592,8 +622,8 @@ export function Progress({
         cx={cx}
         cy={cy}
         r={isPeak ? 3.6 : 2}
-        fill={isPeak ? "#ededed" : "#0d0d0d"}
-        stroke="#dedede"
+        fill={isPeak ? chartColors.line : chartColors.dotFill}
+        stroke={chartColors.dotStroke}
         strokeWidth={isPeak ? 1.4 : 1}
       />
     );
@@ -772,16 +802,28 @@ export function Progress({
               >
                 <defs>
                   <linearGradient id="impact-fill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#ececec" stopOpacity={0.34} />
-                    <stop offset="55%" stopColor="#ececec" stopOpacity={0.09} />
-                    <stop offset="100%" stopColor="#ececec" stopOpacity={0} />
+                    <stop
+                      offset="0%"
+                      stopColor={chartColors.gradient}
+                      stopOpacity={chartColors.gradientTop}
+                    />
+                    <stop
+                      offset="55%"
+                      stopColor={chartColors.gradient}
+                      stopOpacity={chartColors.gradientMid}
+                    />
+                    <stop offset="100%" stopColor={chartColors.gradient} stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid stroke="#262626" strokeDasharray="2 6" vertical={false} />
+                <CartesianGrid
+                  stroke={chartColors.grid}
+                  strokeDasharray="2 6"
+                  vertical={false}
+                />
                 {visibleStats.avg > 0 && (
                   <ReferenceLine
                     y={visibleStats.avg}
-                    stroke="#3a3a3a"
+                    stroke={chartColors.refLine}
                     strokeDasharray="4 6"
                     strokeWidth={1}
                   />
@@ -792,8 +834,8 @@ export function Progress({
                   scale="time"
                   domain={xDomain}
                   tickFormatter={(value: number) => axisTick(value, span)}
-                  tick={{ fill: "#777777", fontSize: 10 }}
-                  axisLine={{ stroke: "#262626" }}
+                  tick={{ fill: chartColors.axis, fontSize: 10 }}
+                  axisLine={{ stroke: chartColors.grid }}
                   tickLine={false}
                   tickCount={6}
                   minTickGap={56}
@@ -802,7 +844,7 @@ export function Progress({
                 <YAxis
                   allowDecimals={false}
                   domain={[0, niceMax(visibleStats.peak)]}
-                  tick={{ fill: "#777777", fontSize: 10 }}
+                  tick={{ fill: chartColors.axis, fontSize: 10 }}
                   axisLine={false}
                   tickLine={false}
                   width={36}
@@ -810,20 +852,24 @@ export function Progress({
                 />
                 <Tooltip
                   content={<TrendTip mode={mode} />}
-                  cursor={{ stroke: "#4a4a4a", strokeWidth: 1, strokeDasharray: "3 4" }}
+                  cursor={{
+                    stroke: chartColors.cursor,
+                    strokeWidth: 1,
+                    strokeDasharray: "3 4",
+                  }}
                 />
                 <Area
                   type="monotone"
                   dataKey="impact"
                   connectNulls
-                  stroke="#ededed"
+                  stroke={chartColors.line}
                   strokeWidth={2}
                   fill="url(#impact-fill)"
                   dot={renderDot}
                   activeDot={{
                     r: 4.2,
-                    fill: "#ededed",
-                    stroke: "#0d0d0d",
+                    fill: chartColors.line,
+                    stroke: chartColors.dotFill,
                     strokeWidth: 2,
                   }}
                   isAnimationActive={false}
@@ -850,8 +896,16 @@ export function Progress({
             <svg viewBox="0 0 1000 34" preserveAspectRatio="none" aria-hidden>
                 <defs>
                   <linearGradient id="brush-fill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#9a9a9a" stopOpacity={0.2} />
-                    <stop offset="100%" stopColor="#9a9a9a" stopOpacity={0} />
+                    <stop
+                      offset="0%"
+                      stopColor={chartColors.brushGradient}
+                      stopOpacity={0.2}
+                    />
+                    <stop
+                      offset="100%"
+                      stopColor={chartColors.brushGradient}
+                      stopOpacity={0}
+                    />
                   </linearGradient>
                 </defs>
                 <polygon
@@ -861,7 +915,7 @@ export function Progress({
                 <polyline
                   points={brushPoints}
                   fill="none"
-                  stroke="#6f6f6f"
+                  stroke={chartColors.brush}
                   strokeWidth={1}
                   vectorEffect="non-scaling-stroke"
                 />

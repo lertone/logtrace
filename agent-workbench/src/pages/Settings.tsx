@@ -11,6 +11,7 @@ import {
   Info,
   Lock,
   MonitorUp,
+  Moon,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -18,6 +19,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Sun,
   Trash2,
   Unlock,
 } from "lucide-react";
@@ -36,6 +38,7 @@ import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { ContractModal } from "../components/ContractModal";
 import { shortPath, copyText } from "../lib/format";
+import { readTheme, saveTheme, type Theme } from "../lib/theme";
 import { useAssistant } from "../lib/assistant-store";
 
 function fmtSize(bytes: number): string {
@@ -220,6 +223,7 @@ export function Settings({
   notify: (kind: "ok" | "error" | "info", message: string) => void;
 }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
+  const [theme, setTheme] = useState<Theme>(readTheme);
   const [draft, setDraft] = useState<Config>(snapshot.config);
   const [saving, setSaving] = useState(false);
   const [gh, setGh] = useState<GithubConfigView | null>(null);
@@ -367,6 +371,16 @@ export function Settings({
     const token = companion?.token ?? "";
     const ok = await copyText(`${url}/?token=${encodeURIComponent(token)}`);
     notify(ok ? "ok" : "error", ok ? "已复制带配对令牌的地址" : "复制失败");
+  };
+
+  const chooseTheme = async (next: Theme) => {
+    setTheme(next);
+    saveTheme(next);
+    try {
+      await api.setWindowTheme(next);
+    } catch {
+      // 标题栏颜色同步失败不影响页面主题。
+    }
   };
 
   const saveConfig = async () => {
@@ -834,7 +848,7 @@ export function Settings({
     {
       id: "general",
       title: "通用与外观",
-      summary: "启动行为",
+      summary: "主题、启动行为",
       icon: <MonitorUp size={18} />,
       badges: [
         {
@@ -1969,6 +1983,52 @@ export function Settings({
 
           {activeEntry.id === "general" && (
             <div className="settings-stack">
+              <section className="panel">
+                <div className="panel-head">
+                  <div className="panel-title">
+                    <MonitorUp size={14} /> 外观主题
+                  </div>
+                  <span className="chip muted">立即生效</span>
+                </div>
+                <div className="panel-body">
+                  <div className="theme-options">
+                    <button
+                      type="button"
+                      className={`theme-option${theme === "dark" ? " active" : ""}`}
+                      onClick={() => chooseTheme("dark")}
+                      aria-pressed={theme === "dark"}
+                    >
+                      <span className="theme-swatch dark" aria-hidden />
+                      <span className="theme-option-text">
+                        <strong>
+                          <Moon size={12} style={{ marginRight: 5, verticalAlign: -1 }} />
+                          深色
+                        </strong>
+                        <span>默认的深灰工作台</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`theme-option${theme === "light" ? " active" : ""}`}
+                      onClick={() => chooseTheme("light")}
+                      aria-pressed={theme === "light"}
+                    >
+                      <span className="theme-swatch light" aria-hidden />
+                      <span className="theme-option-text">
+                        <strong>
+                          <Sun size={12} style={{ marginRight: 5, verticalAlign: -1 }} />
+                          白色
+                        </strong>
+                        <span>浅色背景，适合白天</span>
+                      </span>
+                    </button>
+                  </div>
+                  <p className="muted small" style={{ marginTop: 10, lineHeight: 1.7 }}>
+                    主题会同时应用到页面和 Windows 标题栏，并记住你的选择。
+                  </p>
+                </div>
+              </section>
+
               <section className="panel">
                 <div className="panel-head">
                   <div className="panel-title">

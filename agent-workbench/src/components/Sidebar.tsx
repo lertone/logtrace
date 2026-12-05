@@ -107,8 +107,6 @@ export function Sidebar({
     return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
   };
 
-  // Cleanup runs without a dialog: a short rocket animation covers the work,
-  // then a small bubble reports how much space was freed.
   const runCleanup = async () => {
     if (cleaning) return;
     setCleaning(true);
@@ -185,8 +183,12 @@ export function Sidebar({
               <ChevronDown size={14} className={`nav-caret${memoryOpen ? " open" : ""}`} />
             </button>
 
-            {memoryOpen && (
-              <div className="nav-sub">
+            <div
+              className={`nav-sub${memoryOpen ? " open" : ""}`}
+              aria-hidden={!memoryOpen}
+              inert={!memoryOpen}
+            >
+              <div className="nav-sub-inner">
                 {MEMORY_ITEMS.map((item) => {
                   const Icon = item.icon;
                   return (
@@ -201,7 +203,7 @@ export function Sidebar({
                   );
                 })}
               </div>
-            )}
+            </div>
           </nav>
         </div>
 
@@ -256,7 +258,7 @@ export function Sidebar({
               <Terminal size={12} /> 数据目录
             </button>
             <button
-              className="mini-btn rocket"
+              className="mini-btn"
               onClick={runCleanup}
               disabled={cleaning}
               title="源码构建缓存与旧备份；安装版只清旧备份"
@@ -269,9 +271,13 @@ export function Sidebar({
                   <Rocket size={15} />
                   <i className="cleanup-flame" />
                 </span>
+                <i className="cleanup-ring" />
                 <i className="cleanup-smoke p1" />
                 <i className="cleanup-smoke p2" />
                 <i className="cleanup-smoke p3" />
+                <i className="cleanup-spark s1" />
+                <i className="cleanup-spark s2" />
+                <i className="cleanup-spark s3" />
               </span>
             )}
             {cleanupFreed !== null && (
