@@ -136,6 +136,7 @@ pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
         ledger_path: paths::ledger_file().to_string_lossy().into_owned(),
         usage,
         timing,
+        gateway_hijack: crate::gateway_hijack::status(),
     })
 }
 
@@ -147,7 +148,7 @@ fn build_timings(
     projects: &[Project],
     todos: &[crate::models::TodoView],
 ) -> Vec<crate::models::ProjectTiming> {
-    let work = crate::sessions::work_spans();
+    let work = crate::sessions::work_spans_fast();
     let mut out = Vec::new();
     for project in projects {
         let mut open = 0usize;
@@ -843,6 +844,63 @@ fn watch_project_result(
 #[tauri::command]
 pub fn gateway_status() -> crate::gateway::GatewayStatus {
     crate::gateway::status()
+}
+
+#[tauri::command]
+pub fn gateway_hijack_status() -> crate::gateway_hijack::HijackStatus {
+    crate::gateway_hijack::status()
+}
+
+#[tauri::command]
+pub fn gateway_hijack_enable(
+    window: tauri::WebviewWindow,
+    port: Option<u16>,
+) -> Result<crate::gateway_hijack::HijackStatus, String> {
+    require_main_window(&window)?;
+    let config = ledger::load_config();
+    let port = port.unwrap_or(config.gateway_port);
+    if !crate::gateway::status().running {
+        crate::gateway::start(port)?;
+    }
+    crate::gateway_hijack::enable(port)
+}
+
+#[tauri::command]
+pub fn gateway_hijack_disable(
+    window: tauri::WebviewWindow,
+) -> Result<crate::gateway_hijack::HijackStatus, String> {
+    require_main_window(&window)?;
+    crate::gateway_hijack::disable()
+}
+
+/// Ask Windows for an elevated one-shot firewall rule for the companion port.
+#[tauri::command]
+pub fn open_companion_firewall(window: tauri::WebviewWindow) -> Result<String, String> {
+    require_main_window(&window)?;
+    let port = ledger::load_config().companion_port;
+    let scripts = paths::ledger_home().join("scripts");
+    fs::create_dir_all(&scripts).map_err(|e| format!("创建脚本目录失败：{e}"))?;
+    let script_path = scripts.join("allow-companion-firewall.ps1");
+    let script = format!(
+        "$name = 'Log Trace Companion ({port})'\nRemove-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue\nNew-NetFirewallRule -DisplayName $name -Direction Inbound -LocalPort {port} -Protocol TCP -Action Allow -Profile Private\nWrite-Host 'Log Trace 防火墙规则已添加' -ForegroundColor Green\nStart-Sleep -Seconds 2\n"
+    );
+    fs::write(&script_path, script).map_err(|e| format!("写入防火墙脚本失败：{e}"))?;
+    let escaped = script_path.to_string_lossy().replace('\'', "''");
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-Command",
+        &format!(
+            "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped}'"
+        ),
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.spawn().map_err(|e| format!("请求管理员权限失败：{e}"))?;
+    Ok("已请求管理员权限；请在 UAC 弹窗中允许，规则只对专用网络开放伴侣端口".into())
 }
 
 #[tauri::command]

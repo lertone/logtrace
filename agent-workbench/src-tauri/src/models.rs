@@ -714,6 +714,9 @@ pub struct Snapshot {
     /// Per-project todo cycle time.
     #[serde(default)]
     pub timing: Vec<ProjectTiming>,
+    /// Reversible Agent-config redirect to the local gateway.
+    #[serde(default)]
+    pub gateway_hijack: crate::gateway_hijack::HijackStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

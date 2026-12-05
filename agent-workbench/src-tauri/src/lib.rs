@@ -5,6 +5,7 @@ mod companion;
 mod detection;
 mod discovery;
 mod gateway;
+mod gateway_hijack;
 mod git_guard;
 mod github;
 mod injector;
@@ -143,6 +144,10 @@ pub fn run() {
             commands::run_todo,
             commands::gateway_status,
             commands::gateway_restart,
+            commands::gateway_hijack_status,
+            commands::gateway_hijack_enable,
+            commands::gateway_hijack_disable,
+            commands::open_companion_firewall,
             commands::companion_status,
             commands::companion_restart,
             commands::assistant_dispatch_todo,
