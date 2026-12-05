@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -2006,6 +2007,27 @@ pub fn scan() -> Vec<AgentSession> {
     out
 }
 
+/// Non-blocking session list for snapshot builds. A cold cache returns an empty
+/// list while a background thread scans; stale data is returned immediately
+/// and refreshed asynchronously. This keeps the workbench responsive instead of
+/// freezing for 10-15 seconds on the first snapshot.
+pub fn scan_fast() -> Vec<AgentSession> {
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
+    let cached = cache().lock().ok().and_then(|guard| guard.as_ref().cloned());
+    if let Some((at, list)) = &cached {
+        if at.elapsed() < Duration::from_secs(30) {
+            return list.clone();
+        }
+    }
+    if !REFRESHING.swap(true, Ordering::Relaxed) {
+        std::thread::spawn(|| {
+            let _ = scan();
+            REFRESHING.store(false, Ordering::Relaxed);
+        });
+    }
+    cached.map(|(_, list)| list).unwrap_or_default()
+}
+
 /// One local session's wall-clock duration, used for project work-time totals.
 pub struct SessionWork {
     pub project: String,
@@ -2018,10 +2040,14 @@ pub struct SessionWork {
 /// the todo lifecycle. File creation time marks the session start; modification
 /// time marks the last write. Database-backed sessions are skipped because the
 /// DB file is shared by many sessions and would overstate the span.
-pub fn work_spans() -> Vec<SessionWork> {
+pub fn work_spans_fast() -> Vec<SessionWork> {
+    work_spans_from(scan_fast())
+}
+
+fn work_spans_from(sessions: Vec<AgentSession>) -> Vec<SessionWork> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    for session in scan() {
+    for session in sessions {
         let path = Path::new(&session.source);
         if !path.is_file() {
             continue;

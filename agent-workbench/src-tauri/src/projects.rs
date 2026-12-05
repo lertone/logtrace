@@ -241,7 +241,7 @@ fn path_in_project(cwd: &str, project_path: &str) -> bool {
 
 pub fn project_views(entries: &[LedgerEntry], proposals: &[ProposalView]) -> Vec<ProjectView> {
     let projects = load_projects();
-    let session_list = crate::sessions::scan();
+    let session_list = crate::sessions::scan_fast();
     // Warm git metadata for all projects in parallel, so one slow repository
     // does not serialize the whole snapshot.
     if projects.len() > 1 {
