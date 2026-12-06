@@ -595,13 +595,28 @@ pub async fn pull_ledger() -> Result<usize, String> {
             if line.is_empty() || seen.contains(line) {
                 continue;
             }
+            // Remote rows are history only: mark them untrusted so todos and
+            // commit proposals pulled from another device never enter the
+            // local execution/approval flow. Malformed rows are skipped.
+            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("source".into(), serde_json::json!("remote"));
+                obj.insert("trusted".into(), serde_json::json!(false));
+            }
+            let marked = serde_json::to_string(&value).unwrap_or_else(|_| line.to_string());
+            if seen.contains(&marked) {
+                continue;
+            }
             seen.insert(line.to_string());
+            seen.insert(marked.clone());
             let mut f = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(paths::ledger_file())
                 .map_err(|e| format!("写入本地账本失败：{e}"))?;
-            writeln!(f, "{line}").map_err(|e| format!("写入本地账本失败：{e}"))?;
+            writeln!(f, "{marked}").map_err(|e| format!("写入本地账本失败：{e}"))?;
             added += 1;
         }
     }

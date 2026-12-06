@@ -1,0 +1,193 @@
+//! SSH reverse tunnel for the optional public relay.
+//!
+//! The phone talks to a shared HTTPS relay; each desktop keeps an outbound SSH
+//! connection and exposes only its local companion port on a loopback port of
+//! the relay host. No inbound port is opened on the desktop.
+
+use crate::models::Config;
+use crate::paths;
+use serde::Serialize;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn child_slot() -> &'static Mutex<Option<Child>> {
+    static SLOT: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn detail_slot() -> &'static Mutex<String> {
+    static SLOT: OnceLock<Mutex<String>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(String::new()))
+}
+
+fn set_detail(text: impl Into<String>) {
+    if let Ok(mut guard) = detail_slot().lock() {
+        *guard = text.into();
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub host: String,
+    pub user: String,
+    pub remote_port: u16,
+    pub local_port: u16,
+    pub public_url: String,
+    pub detail: String,
+}
+
+pub fn status() -> RelayStatus {
+    let config = crate::ledger::load_config();
+    let running = {
+        let mut guard = child_slot().lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_mut() {
+            Some(child) => matches!(child.try_wait(), Ok(None)),
+            None => false,
+        }
+    };
+    RelayStatus {
+        enabled: config.relay_enabled,
+        running,
+        host: config.relay_host,
+        user: config.relay_user,
+        remote_port: config.relay_remote_port,
+        local_port: config.companion_port,
+        public_url: config.relay_public_url,
+        detail: detail_slot()
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default(),
+    }
+}
+
+pub fn start(config: &Config) -> Result<(), String> {
+    let host = config.relay_host.trim().to_string();
+    let user = config.relay_user.trim().to_string();
+    let key_path = paths::expand(config.relay_key.trim());
+    let key = key_path.to_string_lossy().into_owned();
+    let remote_port = config.relay_remote_port;
+    let local_port = config.companion_port;
+    if host.is_empty() {
+        return Err("请先填写中转服务器地址".into());
+    }
+    if user.is_empty() {
+        return Err("请先填写 SSH 用户名".into());
+    }
+    if key.is_empty() || !key_path.is_file() {
+        return Err("SSH 私钥不存在，请检查路径".into());
+    }
+    if remote_port == 0 || local_port == 0 {
+        return Err("端口不能为 0".into());
+    }
+    stop();
+    ENABLED.store(true, Ordering::SeqCst);
+    let generation = GENERATION.fetch_add(0, Ordering::SeqCst);
+    set_detail(format!("正在连接 {user}@{host}…"));
+    std::thread::spawn(move || {
+        let mut backoff = 2u64;
+        while ENABLED.load(Ordering::SeqCst) && GENERATION.load(Ordering::SeqCst) == generation {
+            let mut command = Command::new("ssh");
+            command.args([
+                "-N",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-o",
+                "ServerAliveInterval=30",
+                "-o",
+                "ServerAliveCountMax=3",
+                "-o",
+                "ConnectTimeout=15",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-i",
+                &key,
+                "-R",
+                &format!("127.0.0.1:{remote_port}:127.0.0.1:{local_port}"),
+                &format!("{user}@{host}"),
+            ]);
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000);
+            }
+            match command.spawn() {
+                Ok(child) => {
+                    backoff = 2;
+                    set_detail(format!(
+                        "已连接 {user}@{host}，远程 127.0.0.1:{remote_port} → 本机 {local_port}"
+                    ));
+                    if let Ok(mut guard) = child_slot().lock() {
+                        *guard = Some(child);
+                    }
+                    loop {
+                        if !ENABLED.load(Ordering::SeqCst)
+                            || GENERATION.load(Ordering::SeqCst) != generation
+                        {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_secs(2));
+                        let exited = {
+                            let mut guard =
+                                child_slot().lock().unwrap_or_else(|e| e.into_inner());
+                            match guard.as_mut() {
+                                Some(child) => {
+                                    !matches!(child.try_wait(), Ok(None))
+                                }
+                                None => true,
+                            }
+                        };
+                        if exited {
+                            break;
+                        }
+                    }
+                    if let Ok(mut guard) = child_slot().lock() {
+                        if let Some(mut child) = guard.take() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                        }
+                    }
+                }
+                Err(error) => {
+                    set_detail(format!("ssh 启动失败：{error}"));
+                }
+            }
+            if !ENABLED.load(Ordering::SeqCst) || GENERATION.load(Ordering::SeqCst) != generation {
+                break;
+            }
+            set_detail(format!("连接断开，{backoff} 秒后重试…"));
+            for _ in 0..backoff {
+                if !ENABLED.load(Ordering::SeqCst)
+                    || GENERATION.load(Ordering::SeqCst) != generation
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            backoff = (backoff * 2).min(30);
+        }
+    });
+    Ok(())
+}
+
+pub fn stop() {
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    ENABLED.store(false, Ordering::SeqCst);
+    if let Ok(mut guard) = child_slot().lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    set_detail("已断开");
+}

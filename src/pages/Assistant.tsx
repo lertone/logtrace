@@ -1,29 +1,46 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
+  ArrowUp,
   Bot,
   Brain,
+  CalendarClock,
   ChevronDown,
   Copy,
-  CornerDownLeft,
+  FolderOpen,
+  ListTodo,
+  Loader2,
+  Monitor,
+  NotebookPen,
+  PanelRight,
+  PanelRightClose,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Settings2,
   Shield,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { api, errText } from "../lib/api";
 import type {
+  AssistantConversation,
   AssistantMode,
   AssistantTask,
+  Attachment,
   Config,
   Snapshot,
 } from "../lib/types";
 import { useAssistant } from "../lib/assistant-store";
+import {
+  AttachmentChips,
+  AttachmentPickerButton,
+  AttachmentPreview,
+} from "../components/Attachments";
 import { copyText, timeAgo } from "../lib/format";
-import { PtyTerminal } from "../components/PtyTerminal";
 
 const QUICK_PRESETS = [
   { name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
@@ -50,15 +67,61 @@ const TASK_STAGE_LABEL: Record<string, string> = {
   timeout: "超时",
 };
 
-const MODES: { id: AssistantMode; label: string; desc: string }[] = [
-  { id: "read", label: "只读", desc: "只能查询项目和账本" },
-  { id: "manage", label: "管理", desc: "可改待办、人设、任务人设、技能" },
+const MODES: { id: AssistantMode; label: string; desc: string; icon: typeof Shield }[] = [
+  { id: "read", label: "只读", desc: "只能查询项目和账本", icon: Shield },
+  { id: "manage", label: "管理", desc: "可改待办、人设、任务人设、技能", icon: Bot },
   {
     id: "execute",
     label: "执行",
     desc: "可运行命令、读写文件、联网下载、安装技能并启动 Agent",
+    icon: Sparkles,
   },
 ];
+
+const SUGGESTIONS = [
+  {
+    icon: CalendarClock,
+    label: "总结最近 7 天进展",
+    prompt: "总结最近 7 天的账本记录和项目进展，并给我下一步建议",
+  },
+  {
+    icon: ListTodo,
+    label: "列出未完成待办",
+    prompt: "列出未完成待办，并按紧急程度和项目分组",
+  },
+  {
+    icon: ShieldCheck,
+    label: "检查待审批提交",
+    prompt: "检查当前待审批的提交建议，告诉我风险和需要先处理哪几条",
+  },
+  {
+    icon: NotebookPen,
+    label: "写一条速记",
+    prompt: "帮我把今天最重要的一件事写成一条速记",
+  },
+];
+
+function dayStart(value: number | Date): number {
+  const d = new Date(value);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+function groupConversations(list: AssistantConversation[]) {
+  const today = dayStart(new Date());
+  const yesterdayDate = new Date(today);
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+  const yesterday = dayStart(yesterdayDate);
+  const buckets: AssistantConversation[][] = [[], [], []];
+  for (const conversation of list) {
+    const day = dayStart(conversation.updatedAt);
+    const index = day === today ? 0 : day === yesterday ? 1 : 2;
+    buckets[index].push(conversation);
+  }
+  return ["今天", "昨天", "更早"]
+    .map((label, index) => ({ label, items: buckets[index] }))
+    .filter((group) => group.items.length > 0);
+}
 
 export function Assistant({
   snapshot,
@@ -98,8 +161,40 @@ export function Assistant({
   const [tasks, setTasks] = useState<AssistantTask[]>([]);
   const [dispatching, setDispatching] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [terminal, setTerminal] = useState<{ id: string; title: string } | null>(null);
+  const [contextOpen, setContextOpen] = useState(true);
+  const [contextTab, setContextTab] = useState<"context" | "setup">("context");
+  const [convSearchOpen, setConvSearchOpen] = useState(false);
+  const [convSearch, setConvSearch] = useState("");
+  const convSearchRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const prevSending = useRef(false);
+  const [composerAttachments, setComposerAttachments] = useState<Attachment[]>([]);
+  const [preview, setPreview] = useState<Attachment | null>(null);
+
+  const submitMessage = () => {
+    if (!ready || sending || (!input.trim() && composerAttachments.length === 0)) return;
+    const files = composerAttachments;
+    setComposerAttachments([]);
+    void send(undefined, files);
+  };
+
+  // Bottom-right status toasts for AI replies, matching todo completion.
+  useEffect(() => {
+    if (sending && !prevSending.current) {
+      notify("info", "AI 助理正在回复…");
+    }
+    if (!sending && prevSending.current) {
+      const last = messages[messages.length - 1];
+      if (last?.role === "assistant") {
+        notify(
+          last.error ? "error" : "ok",
+          last.error ? "AI 助理回复失败" : "AI 助理已回复",
+        );
+      }
+    }
+    prevSending.current = sending;
+  }, [sending, messages, notify]);
 
   useEffect(() => {
     setDraft(snapshot.config);
@@ -108,6 +203,10 @@ export function Assistant({
   useEffect(() => {
     refreshStatus();
   }, [refreshStatus]);
+
+  useEffect(() => {
+    if (convSearchOpen) convSearchRef.current?.focus();
+  }, [convSearchOpen]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({
@@ -171,6 +270,19 @@ export function Assistant({
     [messages],
   );
 
+  const conversationGroups = useMemo(() => {
+    const q = convSearch.trim().toLowerCase();
+    const filtered = q
+      ? conversations.filter(
+          (conversation) =>
+            conversation.title.toLowerCase().includes(q) ||
+            conversation.messages.some((m) => m.content.toLowerCase().includes(q)),
+        )
+      : conversations;
+    const sorted = [...filtered].sort((a, b) => b.updatedAt - a.updatedAt);
+    return groupConversations(sorted);
+  }, [conversations, convSearch]);
+
   const dispatchTodo = async (todoId: string) => {
     if (mode !== "execute") {
       notify("info", "先切到「执行」权限，AI 才能启动项目 Agent");
@@ -233,49 +345,116 @@ export function Assistant({
     notify(ok ? "ok" : "error", ok ? "已复制" : "复制失败");
   };
 
+  const openDataDir = async () => {
+    const dir = snapshot.ledgerPath.replace(/[\\/][^\\/]+$/, "");
+    if (!dir) {
+      notify("info", "还没有账本目录");
+      return;
+    }
+    try {
+      await api.openPath(dir);
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const useSuggestion = (prompt: string) => {
+    setInput(prompt);
+    window.setTimeout(() => inputRef.current?.focus(), 30);
+  };
+
   const lastAssistantIndex = messages
     .map((m) => m.role)
     .lastIndexOf("assistant");
   const modeInfo = MODES.find((m) => m.id === mode) ?? MODES[1];
 
   return (
-    <div className="assistant-shell">
-      <aside className="panel assistant-conv-panel">
-        <div className="assistant-conv-head">
-          <strong>对话</strong>
-          <button className="icon-btn" onClick={newConversation} title="新对话">
-            <Plus size={14} />
+    <div className={`assistant-shell${contextOpen ? "" : " context-collapsed"}`}>
+      <aside className="assistant-rail">
+        <div className="assistant-rail-head">
+          <div className="assistant-rail-brand">
+            <Bot size={15} />
+            <strong>对话</strong>
+          </div>
+          <button
+            className={`icon-btn${convSearchOpen ? " active" : ""}`}
+            onClick={() => {
+              setConvSearchOpen((open) => !open);
+              if (convSearchOpen) setConvSearch("");
+            }}
+            title="搜索对话"
+          >
+            <Search size={13} />
           </button>
         </div>
-        <div className="assistant-conv-list">
-          {conversations.map((conversation) => (
-            <div
-              key={conversation.id}
-              className={`assistant-conv${conversation.id === active?.id ? " active" : ""}`}
-              onClick={() => setActive(conversation.id)}
-            >
-              <div>
-                <strong>{conversation.title || "新对话"}</strong>
-                <span>
-                  {conversation.messages.length} 条 · {timeAgo(new Date(conversation.updatedAt).toISOString())}
-                </span>
-              </div>
-              <button
-                className="icon-btn"
-                title="删除对话"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  deleteConversation(conversation.id);
-                }}
-              >
-                <Trash2 size={11} />
+
+        {convSearchOpen && (
+          <div className="assistant-conv-search">
+            <Search size={11} />
+            <input
+              ref={convSearchRef}
+              value={convSearch}
+              onChange={(e) => setConvSearch(e.target.value)}
+              placeholder="搜索对话"
+            />
+            {convSearch && (
+              <button onClick={() => setConvSearch("")} title="清空搜索">
+                <X size={11} />
               </button>
+            )}
+          </div>
+        )}
+
+        <button className="assistant-new-chat" onClick={newConversation}>
+          <Plus size={13} /> 新聊天
+        </button>
+
+        <div className="assistant-conv-list">
+          {conversationGroups.map((group) => (
+            <div className="assistant-conv-group" key={group.label}>
+              <div className="assistant-conv-group-label">{group.label}</div>
+              {group.items.map((conversation) => (
+                <div
+                  key={conversation.id}
+                  className={`assistant-conv-item${
+                    conversation.id === active?.id ? " active" : ""
+                  }`}
+                  onClick={() => setActive(conversation.id)}
+                >
+                  <div className="assistant-conv-copy">
+                    <strong>{conversation.title || "新对话"}</strong>
+                    <span>
+                      {conversation.messages.length} 条 ·{" "}
+                      {timeAgo(new Date(conversation.updatedAt).toISOString())}
+                    </span>
+                  </div>
+                  <button
+                    className="icon-btn"
+                    title="删除对话"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteConversation(conversation.id);
+                    }}
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              ))}
             </div>
           ))}
+          {conversationGroups.length === 0 && (
+            <div className="assistant-rail-empty">
+              {convSearch.trim() ? "没有匹配的对话。" : "还没有对话。"}
+            </div>
+          )}
         </div>
-        <div className="assistant-conv-foot">
+
+        <div className="assistant-rail-foot">
           <span className={`dot ${ready ? "ok" : ""}`} />
-          <span>{ready ? status?.model || "已就绪" : "待配置模型"}</span>
+          <div className="assistant-account">
+            <strong>{status?.model || "未配置模型"}</strong>
+            <span>{ready ? "已连接 · Key 仅在内存" : "待配置模型"}</span>
+          </div>
           <button className="icon-btn" onClick={clear} title="清空当前对话">
             <RotateCcw size={11} />
           </button>
@@ -283,7 +462,7 @@ export function Assistant({
       </aside>
 
       <section
-        className={`panel assistant-chat${dragOver ? " todo-drop-active" : ""}`}
+        className={`assistant-chat${dragOver ? " todo-drop-active" : ""}`}
         onDragOver={(e) => {
           const types = e.dataTransfer.types;
           if (
@@ -311,356 +490,539 @@ export function Assistant({
           }
         }}
       >
-        <div className="assistant-chat-head">
-          <div>
-            <h3>{active?.title || "新对话"}</h3>
+        <div className="assistant-chat-bar">
+          <div className="assistant-chat-topic">
+            <strong>{active?.title || "新对话"}</strong>
             <span>
-              {modeInfo.label} · {status?.model || "未配置模型"} · {summary.projects} 个项目
+              {messages.length > 0
+                ? `${messages.length} 条消息 · ${modeInfo.label}权限`
+                : "开始一段新对话"}
             </span>
           </div>
-          <div className="row">
-            <div className="seg mode-seg" title={modeInfo.desc}>
-              {MODES.map((item) => (
-                <button
-                  key={item.id}
-                  className={mode === item.id ? "active" : ""}
-                  onClick={() => setMode(item.id)}
-                  title={item.desc}
-                >
-                  {item.id === "read" ? (
-                    <Shield size={11} />
-                  ) : item.id === "manage" ? (
-                    <Bot size={11} />
-                  ) : (
-                    <Sparkles size={11} />
-                  )}
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <button className="icon-btn" onClick={refreshStatus} title="刷新状态">
+          <div className="assistant-chat-tools">
+            <span className={`chip ${ready ? "ok" : "muted"}`}>
+              <span className={`dot ${ready ? "ok" : ""}`} />
+              {ready ? "已连接" : "待配置"}
+            </span>
+            <button className="icon-btn" onClick={refreshStatus} title="刷新模型状态">
               <RefreshCw size={12} />
             </button>
             <button className="icon-btn" onClick={onOpenSettings} title="设置">
               <Settings2 size={12} />
             </button>
+            <button
+              className={`icon-btn assistant-context-toggle${contextOpen ? " active" : ""}`}
+              onClick={() => setContextOpen((open) => !open)}
+              title={contextOpen ? "收起上下文" : "展开上下文"}
+            >
+              {contextOpen ? <PanelRightClose size={13} /> : <PanelRight size={13} />}
+            </button>
           </div>
         </div>
 
-        <div className="assistant-messages" ref={scrollRef}>
-          {messages.length === 0 && (
-            <div className="assistant-welcome">
-              <Sparkles size={26} />
-              <h3>直接说你要做什么</h3>
+        <div className="assistant-feed" ref={scrollRef}>
+          {messages.length === 0 ? (
+            <div className="assistant-hero">
+              <div className="assistant-hero-mark">
+                <Bot size={28} />
+              </div>
+              <h3>我们应该在 Log Trace 中做些什么？</h3>
               <p>
-                执行模式下 AI 可以运行命令、读写文件、联网、安装技能并启动项目 Agent；
-                只读/管理模式不会动你的电脑。
+                {mode === "execute"
+                  ? "执行模式下 AI 可以运行命令、读写文件、联网并启动项目 Agent。"
+                  : `当前是${modeInfo.label}模式：${modeInfo.desc}，不会动你的电脑。`}
+                拖一条待办进来，AI 会拆解后交给项目自己的 Agent。
               </p>
-              <div className="assistant-hints">
-                <button onClick={() => setInput("列出当前进行中的任务和未完成待办")}>
-                  当前任务盘点
-                </button>
-                <button onClick={() => setInput("总结最近的账本记录，并给我下一步建议")}>
-                  总结账本并给建议
-                </button>
-                <button onClick={() => setInput("帮我把最紧急的待办拆成具体执行步骤")}>
-                  拆解最紧急待办
-                </button>
+              <div className="assistant-suggestions">
+                {SUGGESTIONS.map((suggestion) => {
+                  const Icon = suggestion.icon;
+                  return (
+                    <button
+                      key={suggestion.label}
+                      className="assistant-suggestion"
+                      onClick={() => useSuggestion(suggestion.prompt)}
+                    >
+                      <Icon size={14} />
+                      <span>{suggestion.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
-          )}
-          {messages.map((message, index) => (
-            <div
-              key={`${message.role}-${index}`}
-              className={`assistant-bubble ${message.role}${message.error ? " error" : ""}`}
-            >
-              <div className="assistant-bubble-head">
-                <span className="assistant-bubble-role">
-                  {message.role === "user" ? "你" : "AI 助理"}
-                </span>
-                {message.elapsedMs ? (
-                  <span className="assistant-elapsed">
-                    {(message.elapsedMs / 1000).toFixed(1)}s
-                  </span>
-                ) : null}
-              </div>
-              <div className="assistant-bubble-content">{message.content}</div>
-              {((message.thinking?.length ?? 0) > 0 ||
-                (message.actions?.length ?? 0) > 0) && (
-                <details className="assistant-think">
-                  <summary>
-                    <Brain size={11} /> 思考过程 ·{" "}
-                    {(message.thinking?.length ?? 0) + (message.actions?.length ?? 0)} 步 · 点击展开
-                    <ChevronDown size={11} />
-                  </summary>
-                  <div className="assistant-think-steps">
-                    {message.thinking?.map((step, stepIndex) => (
-                      <div className="assistant-think-line" key={`think-${stepIndex}`}>
-                        {step}
-                      </div>
-                    ))}
-                    {message.actions?.map((action, actionIndex) => (
-                      <div
-                        className="assistant-think-step"
-                        key={`${action.tool}-${actionIndex}`}
-                      >
-                        <span className={`dot${action.ok ? "" : " fail"}`} />
-                        <strong>{action.tool}</strong>
-                        <span>{action.summary}</span>
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              )}
-              <div className="assistant-msg-actions">
-                <button
-                  className="mini-btn"
-                  onClick={() => copyMessage(message.content)}
+          ) : (
+            <div className="assistant-thread">
+              {messages.map((message, index) => (
+                <div
+                  key={`${message.role}-${index}`}
+                  className={`assistant-msg ${message.role}${
+                    message.error ? " error" : ""
+                  }`}
                 >
-                  <Copy size={11} /> 复制
-                </button>
-                {message.role === "assistant" && index === lastAssistantIndex && (
-                  <button
-                    className="mini-btn"
-                    onClick={regenerate}
-                    disabled={sending || !ready}
-                  >
-                    <RotateCcw size={11} /> 重新生成
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
-          {sending && (
-            <div className="assistant-bubble assistant">
-              <span className="assistant-bubble-role">AI 助理</span>
-              <div className="assistant-typing">
-                <i />
-                <i />
-                <i />
-                <span className="muted small" style={{ marginLeft: 8 }}>
-                  正在思考并调用工具…
-                </span>
-              </div>
+                  {message.role === "assistant" ? (
+                    <div className="assistant-msg-role">
+                      <Bot size={11} /> AI 助理
+                      {message.elapsedMs ? (
+                        <span className="assistant-elapsed">
+                          {(message.elapsedMs / 1000).toFixed(1)}s
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <div className="assistant-msg-content">{message.content}</div>
+                  <AttachmentChips
+                    items={message.attachments ?? []}
+                    onPreview={setPreview}
+                  />
+                  {((message.thinking?.length ?? 0) > 0 ||
+                    (message.actions?.length ?? 0) > 0) && (
+                    <details className="assistant-think">
+                      <summary>
+                        <Brain size={11} /> 思考过程 ·{" "}
+                        {(message.thinking?.length ?? 0) +
+                          (message.actions?.length ?? 0)}{" "}
+                        步 · 点击展开
+                        <ChevronDown size={11} />
+                      </summary>
+                      <div className="assistant-think-steps">
+                        {message.thinking?.map((step, stepIndex) => (
+                          <div
+                            className="assistant-think-line"
+                            key={`think-${stepIndex}`}
+                          >
+                            {step}
+                          </div>
+                        ))}
+                        {message.actions?.map((action, actionIndex) => (
+                          <div
+                            className="assistant-think-step"
+                            key={`${action.tool}-${actionIndex}`}
+                          >
+                            <span className={`dot${action.ok ? "" : " fail"}`} />
+                            <strong>{action.tool}</strong>
+                            <span>{action.summary}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                  <div className="assistant-msg-actions">
+                    <button
+                      className="mini-btn"
+                      onClick={() => copyMessage(message.content)}
+                    >
+                      <Copy size={11} /> 复制
+                    </button>
+                    {message.role === "assistant" &&
+                      index === lastAssistantIndex && (
+                        <button
+                          className="mini-btn"
+                          onClick={regenerate}
+                          disabled={sending || !ready}
+                        >
+                          <RotateCcw size={11} /> 重新生成
+                        </button>
+                      )}
+                  </div>
+                </div>
+              ))}
+              {sending && (
+                <div className="assistant-msg assistant">
+                  <div className="assistant-msg-role">
+                    <Bot size={11} /> AI 助理
+                  </div>
+                  <div className="assistant-typing">
+                    <i />
+                    <i />
+                    <i />
+                    <span className="muted small" style={{ marginLeft: 8 }}>
+                      正在思考并调用工具…
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        <div className="assistant-composer">
-          <textarea
-            className="textarea"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                send();
+        <div className="assistant-composer-area">
+          <div className="assistant-composer-card">
+            <div className="assistant-composer-chips">
+              <span className="assistant-context-chip">
+                <Monitor size={12} /> 本机工作台
+              </span>
+              <span className="assistant-context-chip">
+                <FolderOpen size={12} /> {summary.projects} 个项目
+              </span>
+              <span className="assistant-context-chip">
+                <ListTodo size={12} /> {summary.openTodos} 条待办
+              </span>
+              {activeTasks.length > 0 && (
+                <span className="assistant-context-chip live">
+                  <span className="dot ok" /> {activeTasks.length} 个任务运行中
+                </span>
+              )}
+            </div>
+            <textarea
+              ref={inputRef}
+              className="assistant-input"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  submitMessage();
+                }
+              }}
+              placeholder="随心输入，Enter 发送；也可以添加图片、视频或文件"
+              rows={2}
+              disabled={sending}
+            />
+            <div className="attachment-compose-row">
+              <AttachmentPickerButton
+                notify={notify}
+                disabled={sending}
+                onPicked={(items) =>
+                  setComposerAttachments((list) => [...list, ...items])
+                }
+              />
+              <span className="muted small">
+                图片会作为多模态输入；视频/文件发送本地路径与文本摘要
+              </span>
+            </div>
+            <AttachmentChips
+              items={composerAttachments}
+              onPreview={setPreview}
+              onRemove={(index) =>
+                setComposerAttachments((list) => list.filter((_, i) => i !== index))
               }
-            }}
-            placeholder="说你要做什么…（Enter 发送，Shift+Enter 换行）"
-            disabled={sending}
-          />
-          <button
-            className="btn primary"
-            onClick={() => send()}
-            disabled={!ready || sending || !input.trim()}
-          >
-            <CornerDownLeft size={13} /> {sending ? "处理中…" : "发送"}
-          </button>
+            />
+            <div className="assistant-composer-foot">
+              <div className="assistant-mode-seg" title={modeInfo.desc}>
+                {MODES.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      className={mode === item.id ? "active" : ""}
+                      onClick={() => setMode(item.id)}
+                      title={item.desc}
+                    >
+                      <Icon size={11} />
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="assistant-send-side">
+                <button
+                  className="assistant-model"
+                  onClick={() => {
+                    setContextOpen(true);
+                    setContextTab("setup");
+                  }}
+                  title={ready ? "模型已连接，点击查看设置" : "配置模型与 API Key"}
+                >
+                  {status?.model || "未配置模型"}
+                </button>
+                <button
+                  className="assistant-send"
+                  onClick={submitMessage}
+                  disabled={
+                    !ready ||
+                    sending ||
+                    (!input.trim() && composerAttachments.length === 0)
+                  }
+                  title={
+                    !ready
+                      ? "先配置模型与 API Key"
+                      : sending
+                        ? "正在处理"
+                        : "发送（Enter）"
+                  }
+                >
+                  {sending ? <Loader2 size={15} className="spin" /> : <ArrowUp size={16} />}
+                </button>
+              </div>
+            </div>
+          </div>
+          <div className="assistant-composer-note">
+            Enter 发送 · Shift+Enter 换行 · 拖入待办可交给项目 Agent
+          </div>
+          <AttachmentPreview item={preview} onClose={() => setPreview(null)} />
         </div>
       </section>
 
-      <aside className="assistant-context">
-        <div className="panel assistant-side-card">
-          <h4>
-            <Bot size={12} /> 待办
-            <span className="count">{openTodos.length} 条未完成</span>
-          </h4>
-          {openTodos.length === 0 ? (
-            <div className="assistant-side-empty">没有未完成待办。</div>
-          ) : (
-            openTodos.map((todo) => (
-              <div
-                className={`assistant-task-item todo-drag${todo.status === "doing" ? " doing" : ""}`}
-                key={todo.id}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData("application/x-logtrace-todo", todo.id);
-                  e.dataTransfer.setData("text/plain", todo.id);
-                  e.dataTransfer.effectAllowed = "copy";
-                }}
-                title="拖进左侧对话，或点「执行」让 AI 拆解并派发"
-              >
-                <div className="assistant-task-top">
-                  <span className={`assistant-task-stage ${todo.status}`}>
-                    {todo.status === "doing"
-                      ? "执行中"
-                      : todo.status === "failed"
-                        ? "失败"
-                        : "未开始"}
-                  </span>
-                  <span>{todo.project}</span>
-                  <span style={{ marginLeft: "auto" }}>{timeAgo(todo.updatedAt)}</span>
-                </div>
-                <div className="assistant-task-content">{todo.content}</div>
-                <div className="assistant-task-meta">
-                  {todo.executorAgent ? `执行：${todo.executorAgent}` : "执行：项目自动选择"}
-                  <button
-                    className="mini-btn"
-                    style={{ marginLeft: 8 }}
-                    disabled={dispatching || mode !== "execute"}
-                    onClick={() => dispatchTodo(todo.id)}
-                  >
-                    <Sparkles size={10} /> 执行
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-          {activeTasks.length > 0 && (
-            <div className="assistant-running">
-              {activeTasks.map((task) => (
-                <div className="assistant-task-meta" key={task.id}>
-                  {TASK_STAGE_LABEL[task.stage] ?? task.stage} · {task.project} · {task.agent || "选择中"}
-                  <button
-                    className="mini-btn"
-                    style={{ marginLeft: 8 }}
-                    onClick={() => setTerminal({ id: task.todoId, title: task.content.slice(0, 40) })}
-                  >
-                    <Sparkles size={10} /> 终端
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-          <p className="muted small" style={{ lineHeight: 1.7, margin: "8px 0 0" }}>
-            拖一条待办到对话区，AI 会拆解后交给项目自己的 Agent；切到「执行」权限才能派发。
-          </p>
-          <button
-            className="btn sm"
-            style={{ marginTop: 10, width: "100%" }}
-            onClick={dispatchNext}
-            disabled={dispatching || mode !== "execute" || openTodos.length === 0}
-            title={
-              mode === "execute"
-                ? "AI 拆解后交给项目原 Agent 执行"
-                : "切换到执行权限后才能派发"
-            }
-          >
-            <Sparkles size={12} /> {dispatching ? "派发中…" : "AI 拆解并派发下一条"}
-          </button>
-        </div>
-
-        <div className="panel assistant-side-card">
-          <h4>
-            <Brain size={12} /> 最近动作
-            <span className="count">{recentActions.length}</span>
-          </h4>
-          {recentActions.length === 0 ? (
-            <div className="assistant-side-empty">工具调用会显示在这里。</div>
-          ) : (
-            (showAllActions ? recentActions : recentActions.slice(0, 3)).map((action, index) => (
-              <div className="assistant-action-row" key={`${action.tool}-${index}`}>
-                <span className={`dot${action.ok ? "" : " fail"}`} />
-                <span>
-                  <strong>{action.tool}</strong>
-                  <br />
-                  {action.summary}
-                </span>
-              </div>
-            ))
-          )}
-          {recentActions.length > 3 && (
-            <button
-              className="btn ghost sm"
-              style={{ marginTop: 8, width: "100%" }}
-              onClick={() => setShowAllActions((value) => !value)}
-            >
-              {showAllActions ? "收起" : `查看全部 ${recentActions.length}`}
-            </button>
-          )}
-        </div>
-
-        <div className="panel assistant-side-card">
-          <h4>
-            <Shield size={12} /> 权限
-            <span className="count">{modeInfo.label}</span>
-          </h4>
-          <div className="assistant-side-empty">
-            当前：{modeInfo.desc}。
-            <br />
-            不能删项目、读密钥、push 或执行任意 shell；这些仍由你在工作台操作。
-          </div>
-          <div className="assistant-setup-inline">
-            <div className="assistant-side-empty">
-              {ready
-                ? `已连接：${draft.assistantModel || "当前模型"}（Key 仅保存在内存）`
-                : "尚未配置模型或 API Key"}
-            </div>
-            <select
-                className="select"
-                defaultValue=""
-                onChange={(e) => {
-                  const preset = QUICK_PRESETS[Number(e.target.value)];
-                  if (preset) {
-                    setDraft({
-                      ...draft,
-                      assistantBaseUrl: preset.base,
-                      assistantModel: preset.model,
-                    });
-                  }
-                }}
-              >
-                <option value="">选择供应商预设…</option>
-                {QUICK_PRESETS.map((preset, index) => (
-                  <option key={preset.name} value={index}>
-                    {preset.name} · {preset.model}
-                  </option>
-                ))}
-              </select>
-              <input
-                className="input"
-                placeholder="Base URL"
-                value={draft.assistantBaseUrl}
-                onChange={(e) =>
-                  setDraft({ ...draft, assistantBaseUrl: e.target.value })
-                }
-              />
-              <input
-                className="input"
-                placeholder="模型名"
-                value={draft.assistantModel}
-                onChange={(e) => setDraft({ ...draft, assistantModel: e.target.value })}
-              />
-              <input
-                className="input"
-                type="password"
-                placeholder="API Key（仅内存）"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") saveSetup();
-                }}
-              />
+      <aside className="assistant-context-panel" aria-hidden={!contextOpen} inert={!contextOpen}>
+        <div className="assistant-context-inner">
+          <div className="assistant-context-head">
+            <div className="assistant-context-tabs">
               <button
-                className="btn primary sm"
-                onClick={saveSetup}
-                disabled={setupBusy}
+                className={contextTab === "context" ? "active" : ""}
+                onClick={() => setContextTab("context")}
               >
-                {setupBusy ? "测试中…" : "保存并测试"}
+                上下文
               </button>
-              {testNote && <span className="hint">{testNote}</span>}
+              <button
+                className={contextTab === "setup" ? "active" : ""}
+                onClick={() => setContextTab("setup")}
+              >
+                模型
+              </button>
+            </div>
+          </div>
+
+          <div className="assistant-context-body">
+            {contextTab === "context" ? (
+              <>
+                <div className="assistant-open-grid">
+                  <button
+                    className="assistant-open-card"
+                    onClick={openDataDir}
+                    title="打开账本数据目录"
+                  >
+                    <FolderOpen size={16} />
+                    <span>文件</span>
+                    <em>账本数据目录</em>
+                  </button>
+                </div>
+
+                <section className="assistant-section">
+                  <div className="assistant-section-head">
+                    <ListTodo size={12} />
+                    <span>待办</span>
+                    <span className="count">{summary.openTodos} 条未完成</span>
+                  </div>
+                  {openTodos.length === 0 ? (
+                    <div className="assistant-section-empty">没有未完成待办。</div>
+                  ) : (
+                    openTodos.map((todo) => (
+                      <div
+                        className={`assistant-task-item todo-drag${
+                          todo.status === "doing" ? " doing" : ""
+                        }`}
+                        key={todo.id}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData("application/x-logtrace-todo", todo.id);
+                          e.dataTransfer.setData("text/plain", todo.id);
+                          e.dataTransfer.effectAllowed = "copy";
+                        }}
+                        title="拖进对话区，或点「执行」让 AI 拆解并派发"
+                      >
+                        <div className="assistant-task-top">
+                          <span className={`assistant-task-stage ${todo.status}`}>
+                            {todo.status === "doing"
+                              ? "执行中"
+                              : todo.status === "failed"
+                                ? "失败"
+                                : "未开始"}
+                          </span>
+                          <span>{todo.project}</span>
+                          <span style={{ marginLeft: "auto" }}>
+                            {timeAgo(todo.updatedAt)}
+                          </span>
+                        </div>
+                        <div className="assistant-task-content">{todo.content}</div>
+                        <div className="assistant-task-meta">
+                          <span>
+                            {todo.executorAgent
+                              ? `执行：${todo.executorAgent}`
+                              : "执行：项目自动选择"}
+                          </span>
+                          <button
+                            className="mini-btn"
+                            style={{ marginLeft: 8 }}
+                            disabled={dispatching || mode !== "execute"}
+                            onClick={() => dispatchTodo(todo.id)}
+                            title={
+                              mode === "execute"
+                                ? "AI 拆解后交给项目 Agent"
+                                : "切换到执行权限后才能派发"
+                            }
+                          >
+                            <Sparkles size={10} /> 执行
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                  <button
+                    className="btn sm"
+                    style={{ width: "100%", marginTop: 8 }}
+                    onClick={dispatchNext}
+                    disabled={dispatching || mode !== "execute" || openTodos.length === 0}
+                    title={
+                      mode === "execute"
+                        ? "AI 拆解后交给项目原 Agent 执行"
+                        : "切换到执行权限后才能派发"
+                    }
+                  >
+                    <Sparkles size={12} />{" "}
+                    {dispatching ? "派发中…" : "AI 拆解并派发下一条"}
+                  </button>
+                </section>
+
+                {activeTasks.length > 0 && (
+                  <section className="assistant-section">
+                    <div className="assistant-section-head">
+                      <Sparkles size={12} />
+                      <span>运行中</span>
+                      <span className="count">{activeTasks.length}</span>
+                    </div>
+                    {activeTasks.map((task) => (
+                      <div className="assistant-running-row" key={task.id}>
+                        <span className={`assistant-task-stage ${task.stage}`}>
+                          {TASK_STAGE_LABEL[task.stage] ?? task.stage}
+                        </span>
+                        <span className="assistant-running-name">
+                          {task.project} · {task.agent || "选择中"}
+                        </span>
+                      </div>
+                    ))}
+                  </section>
+                )}
+
+                <section className="assistant-section">
+                  <div className="assistant-section-head">
+                    <Brain size={12} />
+                    <span>最近动作</span>
+                    <span className="count">{recentActions.length}</span>
+                  </div>
+                  <div className="assistant-action-split">
+                    <div className="assistant-action-list">
+                      {recentActions.length === 0 ? (
+                        <div className="assistant-section-empty">工具调用会显示在这里。</div>
+                      ) : (
+                        (showAllActions ? recentActions : recentActions.slice(0, 3)).map(
+                          (action, index) => (
+                            <div
+                              className="assistant-action-row"
+                              key={`${action.tool}-${index}`}
+                            >
+                              <span className={`dot${action.ok ? "" : " fail"}`} />
+                              <span>
+                                <strong>{action.tool}</strong>
+                                <br />
+                                {action.summary}
+                              </span>
+                            </div>
+                          ),
+                        )
+                      )}
+                      {recentActions.length > 3 && (
+                        <button
+                          className="btn ghost sm"
+                          style={{ width: "100%", marginTop: 4 }}
+                          onClick={() => setShowAllActions((value) => !value)}
+                        >
+                          {showAllActions ? "收起" : `查看全部 ${recentActions.length}`}
+                        </button>
+                      )}
+                    </div>
+                    <span className="assistant-perm-mini" title={modeInfo.desc}>
+                      <Shield size={11} />
+                      权限 · {modeInfo.label}
+                    </span>
+                  </div>
+                </section>
+              </>
+            ) : (
+              <div className="assistant-setup">
+                <div className={`assistant-conn${ready ? " ok" : ""}`}>
+                  <span className={`dot ${ready ? "ok" : ""}`} />
+                  <div>
+                    <strong>{ready ? status?.model || "已连接" : "未配置模型"}</strong>
+                    <span>
+                      {ready
+                        ? "已连接 · API Key 仅保存在内存"
+                        : "填写 Base URL、模型名与 API Key 后即可对话"}
+                    </span>
+                  </div>
+                </div>
+
+                <label className="assistant-field">
+                  <span>供应商预设</span>
+                  <select
+                    className="select"
+                    defaultValue=""
+                    onChange={(e) => {
+                      const preset = QUICK_PRESETS[Number(e.target.value)];
+                      if (preset) {
+                        setDraft({
+                          ...draft,
+                          assistantBaseUrl: preset.base,
+                          assistantModel: preset.model,
+                        });
+                      }
+                    }}
+                  >
+                    <option value="">选择供应商预设…</option>
+                    {QUICK_PRESETS.map((preset, index) => (
+                      <option key={preset.name} value={index}>
+                        {preset.name} · {preset.model}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="assistant-field">
+                  <span>Base URL</span>
+                  <input
+                    className="input"
+                    placeholder="https://api.example.com/v1"
+                    value={draft.assistantBaseUrl}
+                    onChange={(e) =>
+                      setDraft({ ...draft, assistantBaseUrl: e.target.value })
+                    }
+                  />
+                </label>
+
+                <label className="assistant-field">
+                  <span>模型名</span>
+                  <input
+                    className="input"
+                    placeholder="deepseek-chat"
+                    value={draft.assistantModel}
+                    onChange={(e) =>
+                      setDraft({ ...draft, assistantModel: e.target.value })
+                    }
+                  />
+                </label>
+
+                <label className="assistant-field">
+                  <span>API Key</span>
+                  <input
+                    className="input"
+                    type="password"
+                    placeholder="仅保存在内存"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") saveSetup();
+                    }}
+                  />
+                </label>
+
+                <button
+                  className="btn primary sm"
+                  style={{ width: "100%" }}
+                  onClick={saveSetup}
+                  disabled={setupBusy}
+                >
+                  {setupBusy ? "测试中…" : "保存并测试"}
+                </button>
+                {testNote && <div className="assistant-test-note">{testNote}</div>}
+                <p className="assistant-setup-hint">
+                  Key 只保存在内存，不写入磁盘；也可以在设置页统一管理。
+                </p>
+                <button className="btn ghost sm" style={{ width: "100%" }} onClick={onOpenSettings}>
+                  <Settings2 size={12} /> 打开设置
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </aside>
-      {terminal && (
-        <PtyTerminal
-          todoId={terminal.id}
-          title={terminal.title}
-          onClose={() => setTerminal(null)}
-          notify={notify}
-        />
-      )}
     </div>
   );
 }

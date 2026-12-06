@@ -13,6 +13,7 @@ import type {
   AssistantConversation,
   AssistantMode,
   AssistantStatus,
+  Attachment,
 } from "./types";
 
 const CONVERSATIONS_KEY = "logtrace.assistant.conversations.v2";
@@ -33,7 +34,7 @@ export interface AssistantStore {
   newConversation: () => void;
   deleteConversation: (id: string) => void;
   setInput: (value: string) => void;
-  send: (text?: string) => Promise<void>;
+  send: (text?: string, attachments?: Attachment[]) => Promise<void>;
   regenerate: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   clear: () => void;
@@ -218,19 +219,22 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   );
 
   const send = useCallback(
-    async (text?: string) => {
+    async (text?: string, attachments?: Attachment[]) => {
       const content = (text ?? input).trim();
-      if (!content || sending || !ready || !active) return;
+      const files = attachments ?? [];
+      if ((!content && files.length === 0) || sending || !ready || !active) return;
       const id = active.id;
       const next: AssistantChatMessage[] = [
         ...active.messages,
-        { role: "user", content },
+        { role: "user", content: content || "（附件）", attachments: files },
       ];
       setInput("");
       patch(id, (c) => ({
         ...c,
         title:
-          c.messages.length === 0 ? content.slice(0, 24) || "新对话" : c.title,
+          c.messages.length === 0
+            ? (content || files[0]?.name || "附件").slice(0, 24) || "新对话"
+            : c.title,
         messages: next,
         updatedAt: Date.now(),
       }));

@@ -29,3 +29,13 @@ src-tauri/gen
 *.njsproj
 *.sln
 *.sw?
+
+# Mobile app
+mobile-app/node_modules
+mobile-app/android
+mobile-app/ios
+mobile-app/dist
+mobile-app/dist-ssr
+mobile-app/.expo
+mobile-app/.claude
+mobile-app/*.log

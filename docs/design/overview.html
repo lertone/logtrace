@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log Trace · 总览 · 设计稿</title>
+<style>
+  :root{
+    --bg:#0A0A0B;
+    --bg-sidebar:#0D0D0F;
+    --surface:#151518;
+    --surface-2:#1A1A1E;
+    --surface-3:#202025;
+    --border:#2E2E34;
+    --border-soft:#232327;
+    --border-strong:#3C3C43;
+    --text:#F4F4F6;
+    --text-2:#C6C9D0;
+    --text-3:#9A9EA7;
+    --accent:#7C8CFF;
+    --accent-soft:rgba(124,140,255,.14);
+    --ok:#4ADE80;
+    --warn:#F5B84C;
+    --danger:#F87171;
+    --font:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;
+    --mono:"Cascadia Code","JetBrains Mono",Consolas,"Courier New",monospace;
+  }
+  *{box-sizing:border-box}
+  h1,h2,h3,h4,p{margin:0}
+  html,body{margin:0;width:1360px;height:860px;overflow:hidden;background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.5;-webkit-font-smoothing:antialiased}
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+  ::selection{background:rgba(124,140,255,.3)}
+  .icon{width:16px;height:16px;display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+  .app{width:1360px;height:860px;display:flex;overflow:hidden}
+
+  /* ---------- sidebar ---------- */
+  .sidebar{width:208px;flex:none;display:flex;flex-direction:column;padding:16px 12px 14px;border-right:1px solid var(--border-soft);background:var(--bg-sidebar)}
+  .brand{display:flex;align-items:center;gap:10px;padding:2px 8px 16px;margin-bottom:12px;border-bottom:1px solid var(--border-soft)}
+  .brand-mark{width:30px;height:30px;border-radius:8px;background:var(--accent);display:grid;place-items:center;flex:none}
+  .brand-mark svg{width:17px;height:17px;display:block}
+  .brand-text strong{display:block;font-size:14px;font-weight:600;letter-spacing:.01em;line-height:1.3}
+  .brand-text span{display:block;font-size:11.5px;color:var(--text-3);margin-top:1px}
+  .nav{display:flex;flex-direction:column;gap:2px}
+  .nav-item{position:relative;display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:8px;color:var(--text-2);font-size:13px;text-align:left;width:100%;transition:background .12s,color .12s}
+  .nav-item:hover{background:rgba(255,255,255,.04);color:var(--text)}
+  .nav-item.active{background:var(--surface-3);color:var(--text);font-weight:500}
+  .nav-item.active::before{content:"";position:absolute;left:-12px;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--accent)}
+  .nav-item .icon{color:var(--text-3)}
+  .nav-item.active .icon{color:var(--accent)}
+  .nav-badge{margin-left:auto;min-width:20px;height:18px;padding:0 6px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border);color:var(--text-2);font-size:11.5px;display:grid;place-items:center}
+  .sidebar-spacer{flex:1}
+  .assistant-dock{margin:10px 0 8px;width:100%;text-align:left;padding:9px 10px;border:1px solid var(--border);border-radius:9px;background:var(--surface);transition:border-color .12s}
+  .assistant-dock:hover{border-color:var(--border-strong)}
+  .ad-head{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-2)}
+  .ad-head .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+  .ad-head strong{font-size:12px;font-weight:500;color:var(--text)}
+  .ad-head .icon{width:12px;height:12px;color:var(--text-3)}
+  .ad-state{margin-left:auto;font-size:11.5px;color:var(--text-3)}
+  .assistant-dock p{margin:5px 0 0;font-size:11.5px;line-height:1.5;color:var(--text-3);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .ledger-link{display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border-radius:8px;color:var(--text-3);text-align:left}
+  .ledger-link:hover{background:rgba(255,255,255,.04);color:var(--text-2)}
+  .ledger-link .icon{width:15px;height:15px;flex:none}
+  .ledger-link .lt{min-width:0;flex:1}
+  .ledger-link strong{display:block;font-size:11.5px;font-weight:500;color:var(--text-2);line-height:1.35}
+  .ledger-link small{display:block;font-size:11.5px;color:var(--text-3);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.4}
+  .sidebar-footer .nav-item{height:34px}
+  .version{padding:10px 10px 0;font-size:11.5px;color:#6E727B;font-family:var(--mono)}
+
+  /* ---------- main / topbar ---------- */
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .topbar{height:52px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 24px;border-bottom:1px solid var(--border-soft)}
+  .search{display:flex;align-items:center;gap:8px;width:360px;height:32px;padding:0 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text-3);font-size:12px;cursor:text}
+  .search .icon{width:14px;height:14px;color:var(--text-3)}
+  .search kbd{margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--text-3);background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:1px 5px;white-space:nowrap}
+  .topbar-actions{display:flex;align-items:center;gap:8px}
+  .icon-btn{width:32px;height:32px;display:grid;place-items:center;border-radius:8px;color:var(--text-2)}
+  .icon-btn:hover{background:var(--surface-2);color:var(--text)}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:12px;font-weight:500;white-space:nowrap;transition:background .12s,border-color .12s}
+  .btn:hover{background:var(--surface-2);border-color:var(--border-strong)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.primary:hover{filter:brightness(1.06)}
+  .btn.ghost{background:transparent;border-color:transparent;color:var(--text-2)}
+  .btn.ghost:hover{background:var(--surface-2);color:var(--text)}
+  .btn.sm{height:28px;padding:0 10px;font-size:11.5px}
+  .btn .icon{width:14px;height:14px}
+
+  /* ---------- content ---------- */
+  .content{flex:1;min-height:0;padding:20px 24px 18px;display:flex;flex-direction:column}
+  .page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--border-soft);flex:none}
+  .page-head h1{font-size:20px;font-weight:600;letter-spacing:-.01em;line-height:1.3}
+  .page-head p{margin-top:3px;font-size:12px;color:var(--text-3)}
+  .page-head .btn{color:var(--text-3)}
+  .page-head .btn:hover{color:var(--text)}
+
+  /* ---------- stat bar ---------- */
+  .stat-bar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));height:92px;flex:none;background:var(--surface);border:1px solid var(--border);border-radius:10px;margin-bottom:12px;overflow:hidden}
+  .content-divider{height:1px;flex:none;background:var(--border-soft);margin:0 0 16px}
+  .stat{padding:13px 20px;display:flex;flex-direction:column;justify-content:center;min-width:0}
+  .stat + .stat{border-left:1px solid var(--border-soft)}
+  .stat-label{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-3);line-height:1.3}
+  .stat-label .icon{width:13px;height:13px}
+  .stat-value{margin-top:3px;font-size:26px;line-height:1.15;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .stat-value small{font-size:11.5px;font-weight:400;color:var(--text-3);margin-left:5px;letter-spacing:0}
+  .stat-foot{margin-top:4px;display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-3);line-height:1.3}
+  .stat-foot .dot{width:5px;height:5px;border-radius:50%;background:var(--text-3);flex:none}
+  .stat-foot .dot.ok{background:var(--ok)}
+  .stat-foot .dot.warn{background:var(--warn)}
+
+  /* ---------- workspace ---------- */
+  .workspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px}
+  .projects{min-width:0;min-height:0;display:flex;flex-direction:column}
+  .right-col{min-width:0;min-height:0;display:flex;flex-direction:column}
+  .divider-row{display:grid;grid-template-columns:minmax(0,1fr) 320px;column-gap:20px;flex:none}
+  .section-head{height:44px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:0}
+  .section-head h2{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+  .count{font-size:11.5px;font-weight:400;color:var(--text-3);background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:1px 7px;line-height:1.5}
+  .section-left{display:flex;align-items:center;min-width:0}
+  .hint{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-3);margin-left:10px;font-weight:400}
+  .hint .icon{width:12px;height:12px;opacity:.7}
+
+  .quick-strip{height:44px;flex:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  .quick-entry{min-width:0;height:44px;padding:0 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);display:flex;align-items:center;gap:5px;color:var(--text-2);font-size:11.5px;font-weight:500;white-space:nowrap;overflow:hidden;transition:border-color .12s,background .12s}
+  .quick-entry:hover{border-color:var(--border-strong);background:#19191D;color:var(--text)}
+  .quick-entry .icon{width:14px;height:14px;color:var(--text-3);flex:none}
+  .quick-entry span:not(.quick-count){overflow:hidden;text-overflow:ellipsis}
+  .quick-count{margin-left:auto;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border);color:var(--text-3);font-size:11.5px;line-height:15px;text-align:center;flex:none}
+  .quick-count.warn{color:var(--warn);background:rgba(245,184,76,.1);border-color:rgba(245,184,76,.28)}
+
+  .project-grid{flex:1;min-width:0;min-height:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr));gap:12px}
+  .project-card{min-width:0;min-height:0;padding:13px 15px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface);display:flex;flex-direction:column;cursor:pointer;overflow:hidden;transition:border-color .12s,background .12s}
+  .project-card:hover{border-color:var(--border-strong);background:#19191D}
+  .project-card.dragging{opacity:.4;border-style:dashed}
+  .project-card.drag-over{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .pc-head{display:flex;align-items:center;gap:8px;min-width:0;flex:none}
+  .pc-avatar{width:28px;height:28px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);display:grid;place-items:center;font-size:11.5px;font-weight:600;color:var(--text-2);flex:none;letter-spacing:.02em}
+  .pc-name{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .pc-status{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none;box-shadow:0 0 0 3px rgba(74,222,128,.09)}
+  .pc-status.idle{background:var(--text-3);box-shadow:none}
+  .pc-status.warn{background:var(--warn);box-shadow:0 0 0 3px rgba(245,184,76,.1)}
+  .pc-grip{margin-left:auto;color:var(--text-3);opacity:.55;cursor:grab;display:grid;place-items:center;width:22px;height:24px;border-radius:5px;flex:none}
+  .pc-grip:hover{opacity:1;color:var(--text-2);background:var(--surface-3)}
+  .pc-grip .icon{width:16px;height:16px}
+  .pc-meta{display:flex;align-items:center;gap:6px;margin-top:7px;min-width:0;font-size:11.5px;color:var(--text-3);flex:none}
+  .pc-meta .icon{width:12px;height:12px;opacity:.8;flex:none}
+  .pc-meta .path{font-family:var(--mono);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+  .pc-branch{display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:5px;border:1px solid var(--border);color:var(--text-3);font-size:11.5px;flex:none;white-space:nowrap;max-width:108px;overflow:hidden;text-overflow:ellipsis}
+  .pc-branch .icon{width:10px;height:10px}
+  .pc-summary{margin-top:8px;font-size:12.5px;line-height:1.55;color:var(--text-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;flex:1;min-height:0}
+  .pc-tags{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:var(--text-3);flex:none;white-space:nowrap;overflow:hidden}
+  .pc-tags .sep{color:#3A3A40}
+  .pc-foot{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:11.5px;color:var(--text-3);flex:none}
+  .pc-foot .sep{color:#3A3A40}
+  .spark{margin-left:auto;width:64px;height:20px;flex:none}
+  .spark polyline{fill:none;stroke:var(--accent);stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
+
+  /* ---------- activity ---------- */
+  .activity-panel{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden}
+  .panel-head{height:46px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid var(--border-soft)}
+  .panel-head h2{font-size:14px;font-weight:600;display:flex;align-items:center;gap:7px}
+  .panel-head .icon{width:14px;height:14px;color:var(--text-3)}
+  .link{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;color:var(--text-3)}
+  .link:hover{color:var(--text)}
+  .link .icon{width:12px;height:12px}
+  .activity-body{flex:1;min-height:0;padding:9px 16px 10px;overflow:hidden}
+  .day-label{font-size:11.5px;color:var(--text-3);margin:6px 0 3px;line-height:1.4}
+  .act-item{display:grid;grid-template-columns:38px 12px minmax(0,1fr);gap:8px;padding:6px 0}
+  .act-time{font-family:var(--mono);font-size:11.5px;color:var(--text-3);padding-top:1px;line-height:1.5}
+  .act-rail{position:relative;display:flex;justify-content:center}
+  .act-rail::before{content:"";position:absolute;top:14px;bottom:-13px;width:1px;background:var(--border-soft)}
+  .act-item:last-child .act-rail::before{display:none}
+  .act-dot{width:7px;height:7px;border-radius:50%;background:var(--ok);margin-top:4px;position:relative;z-index:1}
+  .act-dot.warn{background:var(--warn)}
+  .act-dot.accent{background:var(--accent)}
+  .act-main{min-width:0}
+  .act-top{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-3);min-width:0;line-height:1.4}
+  .act-agent{color:var(--text-2);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .act-project{margin-left:auto;padding:0 5px;border:1px solid var(--border);border-radius:4px;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:88px;flex:none}
+  .act-summary{margin-top:2px;font-size:12.5px;line-height:1.45;color:var(--text-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
+  /* ---------- toast (drag demo) ---------- */
+  .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(8px);background:var(--surface-2);border:1px solid var(--border-strong);border-radius:8px;padding:7px 12px;font-size:12px;color:var(--text-2);opacity:0;pointer-events:none;transition:opacity .15s,transform .15s;z-index:20}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.2"/><rect x="14" y="3" width="7" height="5" rx="1.2"/><rect x="14" y="12" width="7" height="9" rx="1.2"/><rect x="3" y="16" width="7" height="5" rx="1.2"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></symbol>
+    <symbol id="i-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.15"/><circle cx="9" cy="12" r="1.15"/><circle cx="9" cy="18" r="1.15"/><circle cx="15" cy="6" r="1.15"/><circle cx="15" cy="12" r="1.15"/><circle cx="15" cy="18" r="1.15"/></g></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-git" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M10 6h11"/><path d="M10 12h11"/><path d="M10 18h11"/><path d="m3 6 1 1 2-2"/><path d="m3 12 1 1 2-2"/><path d="m3 18 1 1 2-2"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></symbol>
+  </defs>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M4 15.5V11" stroke="white" stroke-width="2" stroke-linecap="round"/><path d="M10 15.5V7" stroke="white" stroke-width="2" stroke-linecap="round"/><path d="M16 15.5V4" stroke="white" stroke-width="2" stroke-linecap="round"/></svg>
+      </div>
+      <div class="brand-text"><strong>Log Trace</strong><span>Agent Ledger</span></div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-item active"><svg class="icon"><use href="#i-grid"/></svg>总览</button>
+      <button class="nav-item"><svg class="icon"><use href="#i-folder"/></svg>项目<span class="nav-badge">3</span></button>
+      <button class="nav-item"><svg class="icon"><use href="#i-bot"/></svg>Agent</button>
+      <button class="nav-item"><svg class="icon"><use href="#i-sliders"/></svg>设置</button>
+    </nav>
+
+    <div class="sidebar-spacer"></div>
+
+    <button class="assistant-dock" title="打开 AI 助手（对话会持续保留）">
+      <div class="ad-head">
+        <span class="dot"></span>
+        <svg class="icon"><use href="#i-sparkles"/></svg>
+        <strong>AI 助手</strong>
+        <span class="ad-state">运行中</span>
+      </div>
+      <p>总览页的项目卡片已按新结构整理。</p>
+    </button>
+
+    <button class="ledger-link">
+      <svg class="icon"><use href="#i-folder"/></svg>
+      <span class="lt"><strong>本地账本</strong><small>~/.agent-ledger</small></span>
+      <svg class="icon" style="width:12px;height:12px"><use href="#i-chevron"/></svg>
+    </button>
+
+    <div class="sidebar-footer">
+      <div class="version">v0.4.3</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="search">
+        <svg class="icon"><use href="#i-search"/></svg>
+        <span>搜索项目、待办或命令…</span>
+        <kbd>Ctrl K</kbd>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-btn" title="刷新快照"><svg class="icon"><use href="#i-refresh"/></svg></button>
+        <button class="btn primary"><svg class="icon"><use href="#i-pen"/></svg>速记</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="page-head">
+        <div>
+          <h1>总览</h1>
+          <p>项目进展、最近活动与需要处理的事项</p>
+        </div>
+        <button class="btn ghost">管理项目<svg class="icon"><use href="#i-arrow"/></svg></button>
+      </div>
+
+      <section class="stat-bar">
+            <div class="stat">
+              <div class="stat-label"><svg class="icon"><use href="#i-folder"/></svg>项目账本</div>
+              <div class="stat-value">12<small>个</small></div>
+              <div class="stat-foot"><span class="dot ok"></span>3 个项目本周有更新</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label"><svg class="icon"><use href="#i-activity"/></svg>累计记录</div>
+              <div class="stat-value">1,284<small>条</small></div>
+              <div class="stat-foot"><span class="dot"></span>最近更新 2 小时前</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label"><svg class="icon"><use href="#i-calendar"/></svg>近 7 天</div>
+              <div class="stat-value">86<small>条</small></div>
+              <div class="stat-foot"><span class="dot ok"></span>+18% 较上周</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label"><svg class="icon"><use href="#i-shield"/></svg>待审批</div>
+              <div class="stat-value">3<small>条</small></div>
+              <div class="stat-foot"><span class="dot warn"></span>2 起安全事件</div>
+            </div>
+          </section>
+
+          <div class="divider-row"><div class="content-divider"></div></div>
+
+      <div class="workspace">
+        <section class="projects">
+          <div class="section-head">
+            <div class="section-left">
+              <h2>项目账本 <span class="count">12</span></h2>
+              <span class="hint"><svg class="icon"><use href="#i-grip"/></svg>长按卡片拖动排序</span>
+            </div>
+            <button class="btn sm"><svg class="icon"><use href="#i-plus"/></svg>添加项目</button>
+          </div>
+
+          <div class="project-grid" id="projectGrid">
+            <article class="project-card" draggable="true" title="点击进入项目详情">
+              <div class="pc-head">
+                <span class="pc-avatar">LT</span>
+                <span class="pc-name">Log Trace</span>
+                <span class="pc-status" title="最近有活动"></span>
+                <span class="pc-grip" title="长按拖动排序"><svg class="icon"><use href="#i-grip"/></svg></span>
+              </div>
+              <div class="pc-meta">
+                <svg class="icon"><use href="#i-folder"/></svg>
+                <span class="path">D:\AAAll\others projects\雷T\AI development tool management</span>
+                <span class="pc-branch"><svg class="icon"><use href="#i-git"/></svg>main</span>
+              </div>
+              <div class="pc-summary">重构界面信息架构，收敛一级入口与二级页签。</div>
+              <div class="pc-tags"><span>v0.4.3</span><span class="sep">·</span><span>6 个契约</span><span class="sep">·</span><span>2 条待办</span></div>
+              <div class="pc-foot">
+                <span>1,284 条</span><span class="sep">·</span><span>2 小时前</span>
+                <svg class="spark" viewBox="0 0 64 20"><polyline points="0,16 8,14 16,15 24,10 32,12 40,7 48,9 56,4 64,6"/></svg>
+              </div>
+            </article>
+
+            <article class="project-card" draggable="true" title="点击进入项目详情">
+              <div class="pc-head">
+                <span class="pc-avatar">TC</span>
+                <span class="pc-name">Trae CN</span>
+                <span class="pc-status"></span>
+                <span class="pc-grip" title="长按拖动排序"><svg class="icon"><use href="#i-grip"/></svg></span>
+              </div>
+              <div class="pc-meta">
+                <svg class="icon"><use href="#i-folder"/></svg>
+                <span class="path">D:\work\trae-cn</span>
+                <span class="pc-branch"><svg class="icon"><use href="#i-git"/></svg>feat/agent-scan</span>
+              </div>
+              <div class="pc-summary">接入契约注入与会话扫描，补齐待办状态回写。</div>
+              <div class="pc-tags"><span>v1.8.2</span><span class="sep">·</span><span>4 个契约</span><span class="sep">·</span><span>1 条待办</span></div>
+              <div class="pc-foot">
+                <span>326 条</span><span class="sep">·</span><span>昨天</span>
+                <svg class="spark" viewBox="0 0 64 20"><polyline points="0,17 8,16 16,13 24,14 32,11 40,12 48,8 56,9 64,5"/></svg>
+              </div>
+            </article>
+
+            <article class="project-card" draggable="true" title="点击进入项目详情">
+              <div class="pc-head">
+                <span class="pc-avatar">WB</span>
+                <span class="pc-name">WorkBuddy</span>
+                <span class="pc-status"></span>
+                <span class="pc-grip" title="长按拖动排序"><svg class="icon"><use href="#i-grip"/></svg></span>
+              </div>
+              <div class="pc-meta">
+                <svg class="icon"><use href="#i-folder"/></svg>
+                <span class="path">D:\work\workbuddy</span>
+                <span class="pc-branch"><svg class="icon"><use href="#i-git"/></svg>main</span>
+              </div>
+              <div class="pc-summary">修复待办完成态同步与 inbox 文件冲突。</div>
+              <div class="pc-tags"><span>v0.9.1</span><span class="sep">·</span><span>3 个契约</span><span class="sep">·</span><span>0 条待办</span></div>
+              <div class="pc-foot">
+                <span>214 条</span><span class="sep">·</span><span>昨天</span>
+                <svg class="spark" viewBox="0 0 64 20"><polyline points="0,15 8,12 16,14 24,9 32,10 40,12 48,8 56,6 64,7"/></svg>
+              </div>
+            </article>
+
+            <article class="project-card" draggable="true" title="点击进入项目详情">
+              <div class="pc-head">
+                <span class="pc-avatar">DS</span>
+                <span class="pc-name">DeepSeek Harness</span>
+                <span class="pc-status idle" title="最近无活动"></span>
+                <span class="pc-grip" title="长按拖动排序"><svg class="icon"><use href="#i-grip"/></svg></span>
+              </div>
+              <div class="pc-meta">
+                <svg class="icon"><use href="#i-folder"/></svg>
+                <span class="path">D:\work\deepseek-harness</span>
+                <span class="pc-branch"><svg class="icon"><use href="#i-git"/></svg>main</span>
+              </div>
+              <div class="pc-summary">整理本地会话解析规则与缓存策略。</div>
+              <div class="pc-tags"><span>v0.3.0</span><span class="sep">·</span><span>2 个契约</span><span class="sep">·</span><span>1 条待办</span></div>
+              <div class="pc-foot">
+                <span>98 条</span><span class="sep">·</span><span>3 天前</span>
+                <svg class="spark" viewBox="0 0 64 20"><polyline points="0,17 8,15 16,16 24,14 32,15 40,12 48,13 56,10 64,11"/></svg>
+              </div>
+            </article>
+
+            <article class="project-card" draggable="true" title="点击进入项目详情">
+              <div class="pc-head">
+                <span class="pc-avatar">AW</span>
+                <span class="pc-name">Agent Workbench</span>
+                <span class="pc-status warn" title="有未提交变更"></span>
+                <span class="pc-grip" title="长按拖动排序"><svg class="icon"><use href="#i-grip"/></svg></span>
+              </div>
+              <div class="pc-meta">
+                <svg class="icon"><use href="#i-folder"/></svg>
+                <span class="path">D:\work\agent-workbench</span>
+                <span class="pc-branch"><svg class="icon"><use href="#i-git"/></svg>dev</span>
+              </div>
+              <div class="pc-summary">清理构建缓存，调整桌面组件样式。</div>
+              <div class="pc-tags"><span>v0.6.4</span><span class="sep">·</span><span>4 个契约</span><span class="sep">·</span><span>3 条待办</span></div>
+              <div class="pc-foot">
+                <span>76 条</span><span class="sep">·</span><span>4 天前</span>
+                <svg class="spark" viewBox="0 0 64 20"><polyline points="0,16 8,15 16,13 24,14 32,11 40,12 48,10 56,11 64,8"/></svg>
+              </div>
+            </article>
+
+            <article class="project-card" draggable="true" title="点击进入项目详情">
+              <div class="pc-head">
+                <span class="pc-avatar">QD</span>
+                <span class="pc-name">Qoder</span>
+                <span class="pc-status idle" title="最近无活动"></span>
+                <span class="pc-grip" title="长按拖动排序"><svg class="icon"><use href="#i-grip"/></svg></span>
+              </div>
+              <div class="pc-meta">
+                <svg class="icon"><use href="#i-folder"/></svg>
+                <span class="path">D:\work\qoder</span>
+                <span class="pc-branch"><svg class="icon"><use href="#i-git"/></svg>main</span>
+              </div>
+              <div class="pc-summary">登记项目并安装 Git 双钩子。</div>
+              <div class="pc-tags"><span>v1.2.0</span><span class="sep">·</span><span>2 个契约</span><span class="sep">·</span><span>0 条待办</span></div>
+              <div class="pc-foot">
+                <span>42 条</span><span class="sep">·</span><span>上周</span>
+                <svg class="spark" viewBox="0 0 64 20"><polyline points="0,18 8,17 16,16 24,15 32,16 40,13 48,14 56,12 64,13"/></svg>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <div class="right-col">
+          <div class="quick-strip">
+            <button class="quick-entry" title="待办">
+              <svg class="icon"><use href="#i-list"/></svg>
+              <span>待办</span>
+              <span class="quick-count">3</span>
+            </button>
+            <button class="quick-entry" title="审批">
+              <svg class="icon"><use href="#i-shield"/></svg>
+              <span>审批</span>
+              <span class="quick-count warn">3</span>
+            </button>
+            <button class="quick-entry" title="记忆与技能">
+              <svg class="icon"><use href="#i-users"/></svg>
+              <span>记忆与技能</span>
+            </button>
+          </div>
+
+          <aside class="activity-panel">
+          <div class="panel-head">
+            <h2><svg class="icon"><use href="#i-activity"/></svg>最近活动</h2>
+            <button class="link">全部<svg class="icon"><use href="#i-arrow"/></svg></button>
+          </div>
+          <div class="activity-body">
+            <div class="day-label">今天</div>
+            <div class="act-item">
+              <span class="act-time">14:32</span>
+              <span class="act-rail"><span class="act-dot"></span></span>
+              <div class="act-main">
+                <div class="act-top"><span class="act-agent">Claude Code</span><span class="act-project">Log Trace</span></div>
+                <div class="act-summary">完成总览页信息架构调整，收敛一级导航。</div>
+              </div>
+            </div>
+            <div class="act-item">
+              <span class="act-time">13:08</span>
+              <span class="act-rail"><span class="act-dot"></span></span>
+              <div class="act-main">
+                <div class="act-top"><span class="act-agent">Trae CN</span><span class="act-project">Log Trace</span></div>
+                <div class="act-summary">修复待办拖拽排序的边界情况。</div>
+              </div>
+            </div>
+            <div class="act-item">
+              <span class="act-time">11:45</span>
+              <span class="act-rail"><span class="act-dot"></span></span>
+              <div class="act-main">
+                <div class="act-top"><span class="act-agent">WorkBuddy</span><span class="act-project">WorkBuddy</span></div>
+                <div class="act-summary">同步 3 条待办到 inbox 并回写状态。</div>
+              </div>
+            </div>
+            <div class="act-item">
+              <span class="act-time">09:20</span>
+              <span class="act-rail"><span class="act-dot warn"></span></span>
+              <div class="act-main">
+                <div class="act-top"><span class="act-agent">Codex</span><span class="act-project">Trae CN</span></div>
+                <div class="act-summary">生成 commit proposal · 42 行 / 3 文件。</div>
+              </div>
+            </div>
+
+            <div class="day-label">昨天</div>
+            <div class="act-item">
+              <span class="act-time">18:02</span>
+              <span class="act-rail"><span class="act-dot"></span></span>
+              <div class="act-main">
+                <div class="act-top"><span class="act-agent">Cursor</span><span class="act-project">DeepSeek</span></div>
+                <div class="act-summary">更新 Agent 会话解析缓存。</div>
+              </div>
+            </div>
+            <div class="act-item">
+              <span class="act-time">16:40</span>
+              <span class="act-rail"><span class="act-dot"></span></span>
+              <div class="act-main">
+                <div class="act-top"><span class="act-agent">Claude Code</span><span class="act-project">Workbench</span></div>
+                <div class="act-summary">补充项目指令与人设文件。</div>
+              </div>
+            </div>
+            <div class="act-item">
+              <span class="act-time">10:15</span>
+              <span class="act-rail"><span class="act-dot accent"></span></span>
+              <div class="act-main">
+                <div class="act-top"><span class="act-agent">Qoder</span><span class="act-project">Qoder</span></div>
+                <div class="act-summary">安装 pre-commit / pre-push 钩子。</div>
+              </div>
+            </div>
+          </div>
+        </aside>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toast">排序已保存</div>
+
+<script>
+  (function () {
+    const grid = document.getElementById('projectGrid');
+    const toast = document.getElementById('toast');
+    let dragged = null;
+    let toastTimer = null;
+
+    function showToast() {
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 1600);
+    }
+
+    grid.querySelectorAll('.project-card').forEach((card) => {
+      card.addEventListener('dragstart', (e) => {
+        dragged = card;
+        card.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', 'card'); } catch (_) {}
+      });
+      card.addEventListener('dragend', () => {
+        card.classList.remove('dragging');
+        dragged = null;
+        grid.querySelectorAll('.project-card').forEach((c) => c.classList.remove('drag-over'));
+      });
+      card.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        if (card !== dragged) card.classList.add('drag-over');
+      });
+      card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+      card.addEventListener('drop', (e) => {
+        e.preventDefault();
+        card.classList.remove('drag-over');
+        if (dragged && card !== dragged) {
+          const cards = [...grid.children];
+          const from = cards.indexOf(dragged);
+          const to = cards.indexOf(card);
+          if (from < to) card.after(dragged);
+          else card.before(dragged);
+          showToast();
+        }
+      });
+    });
+  })();
+</script>
+</body>
+</html>

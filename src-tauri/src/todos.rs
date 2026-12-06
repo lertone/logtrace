@@ -36,11 +36,12 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
     let mut todos: Vec<TodoView> = Vec::new();
 
     for entry in entries {
-        if entry.kind == "todo" {
+        if entry.kind == "todo" && entry.trusted() {
             todos.push(TodoView {
                 id: entry.id.clone(),
                 project: entry.project.clone(),
                 content: entry.summary.clone(),
+                attachments: entry.attachments.clone(),
                 status: "open".into(),
                 created_at: entry.timestamp.clone(),
                 updated_at: entry.timestamp.clone(),
@@ -52,7 +53,11 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
                 supervised: false,
                 executor_agent: String::new(),
             });
-        } else if entry.kind == "todo_update" && !entry.todo_id.is_empty() && valid(&entry.status) {
+        } else if entry.kind == "todo_update"
+            && entry.trusted()
+            && !entry.todo_id.is_empty()
+            && valid(&entry.status)
+        {
             if let Some(t) = todos.iter_mut().find(|t| t.id == entry.todo_id) {
                 t.status = entry.status.clone();
                 t.updated_at = entry.timestamp.clone();

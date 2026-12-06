@@ -23,6 +23,35 @@ pub fn invalidate_entries_cache() {
     }
 }
 
+/// Serialize ledger writes inside this process. External Agents append with
+/// O_APPEND and can still interleave with a rewrite, but the workbench's own
+/// delete/update/append operations no longer read-modify-write concurrently.
+fn write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn lock_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    write_lock()
+        .lock()
+        .map_err(|_| "账本写入锁不可用".to_string())
+}
+
+/// Replace the ledger atomically so a crash mid-write cannot truncate it.
+/// Falls back to a direct write when rename fails (for example when another
+/// process holds the file open without delete sharing).
+fn replace_ledger(content: &str) -> Result<(), String> {
+    let target = paths::ledger_file();
+    let tmp = target.with_extension("jsonl.tmp");
+    let replaced = fs::write(&tmp, content).and_then(|_| fs::rename(&tmp, &target));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&tmp);
+        fs::write(&target, content).map_err(|e| format!("写入账本失败：{e}"))?;
+    }
+    invalidate_entries_cache();
+    Ok(())
+}
+
 pub fn load_entries() -> Vec<LedgerEntry> {
     let file = paths::ledger_file();
     let meta = fs::metadata(&file).ok();
@@ -54,9 +83,7 @@ pub fn load_entries() -> Vec<LedgerEntry> {
                     entry.kind = "agent_record".into();
                 }
                 if entry.id.trim().is_empty() {
-                    let occurrence = occurrences.entry(line.to_string()).or_insert(0);
-                    entry.id = derive_id(line, *occurrence);
-                    *occurrence += 1;
+                    entry.id = derived_id_for(line, &mut occurrences);
                 }
                 out.push(entry);
             }
@@ -82,6 +109,16 @@ fn derive_id(raw: &str, occurrence: usize) -> String {
     format!("{:016x}", h.finish())
 }
 
+/// Derive an id for a line that has no explicit id. The occurrence counter
+/// must follow the same order as `load_entries`, otherwise delete/update would
+/// compute a different id for duplicate lines (the old bug).
+fn derived_id_for(raw: &str, occurrences: &mut HashMap<String, usize>) -> String {
+    let occurrence = occurrences.entry(raw.to_string()).or_insert(0);
+    let id = derive_id(raw, *occurrence);
+    *occurrence += 1;
+    id
+}
+
 /// Stable id written together with new entries. Derived ids remain supported
 /// for records written by Agents (they follow the contract and don't add an
 /// id), but Log Trace's own records must keep the same id even if an earlier
@@ -99,6 +136,7 @@ fn new_id() -> String {
 /// line has been written; callers that immediately act on the entry (for
 /// example "create todo then run it") need this id.
 pub fn append_entry(entry: &LedgerEntry) -> Result<String, String> {
+    let _guard = lock_writes()?;
     let id = if entry.id.trim().is_empty() {
         new_id()
     } else {
@@ -124,6 +162,15 @@ pub fn append_entry(entry: &LedgerEntry) -> Result<String, String> {
 }
 
 pub fn append_quick_note(project: &str, kind: &str, content: &str) -> Result<LedgerEntry, String> {
+    append_quick_note_with(project, kind, content, Vec::new())
+}
+
+pub fn append_quick_note_with(
+    project: &str,
+    kind: &str,
+    content: &str,
+    attachments: Vec<crate::models::Attachment>,
+) -> Result<LedgerEntry, String> {
     let mut entry = LedgerEntry {
         id: String::new(),
         kind: kind.to_string(),
@@ -131,6 +178,7 @@ pub fn append_quick_note(project: &str, kind: &str, content: &str) -> Result<Led
         project: project.to_string(),
         agent: "Log Trace".into(),
         summary: content.to_string(),
+        attachments,
         source: "workbench".into(),
         ..Default::default()
     };
@@ -163,10 +211,12 @@ pub fn append_commit_result(
 }
 
 pub fn delete_entry(id: &str) -> Result<LedgerEntry, String> {
+    let _guard = lock_writes()?;
     let content = fs::read_to_string(paths::ledger_file()).map_err(|e| e.to_string())?;
     let mut kept: Vec<String> = Vec::new();
     let mut found: Option<LedgerEntry> = None;
-    for (idx, raw) in content.lines().enumerate() {
+    let mut occurrences: HashMap<String, usize> = HashMap::new();
+    for raw in content.lines() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
@@ -179,7 +229,7 @@ pub fn delete_entry(id: &str) -> Result<LedgerEntry, String> {
             entry.kind = "agent_record".into();
         }
         if entry.id.trim().is_empty() {
-            entry.id = derive_id(line, idx);
+            entry.id = derived_id_for(line, &mut occurrences);
         }
         if entry.id == id && found.is_none() {
             found = Some(entry);
@@ -197,21 +247,22 @@ pub fn delete_entry(id: &str) -> Result<LedgerEntry, String> {
     if !out.is_empty() {
         out.push('\n');
     }
-    fs::write(paths::ledger_file(), out).map_err(|e| format!("写入账本失败：{e}"))?;
-    invalidate_entries_cache();
+    replace_ledger(&out)?;
     Ok(entry)
 }
 
 /// Delete several entries with a single ledger backup. Used by bulk todo
 /// cleanup so deleting 50 done items does not create 50 backup files.
 pub fn delete_entries(ids: &std::collections::HashSet<String>) -> Result<usize, String> {
+    let _guard = lock_writes()?;
     if ids.is_empty() {
         return Ok(0);
     }
     let content = fs::read_to_string(paths::ledger_file()).map_err(|e| e.to_string())?;
     let mut kept: Vec<String> = Vec::new();
     let mut removed = 0usize;
-    for (idx, raw) in content.lines().enumerate() {
+    let mut occurrences: HashMap<String, usize> = HashMap::new();
+    for raw in content.lines() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
@@ -224,7 +275,7 @@ pub fn delete_entries(ids: &std::collections::HashSet<String>) -> Result<usize, 
             entry.kind = "agent_record".into();
         }
         if entry.id.trim().is_empty() {
-            entry.id = derive_id(line, idx);
+            entry.id = derived_id_for(line, &mut occurrences);
         }
         if ids.contains(&entry.id) {
             removed += 1;
@@ -242,8 +293,7 @@ pub fn delete_entries(ids: &std::collections::HashSet<String>) -> Result<usize, 
     if !out.is_empty() {
         out.push('\n');
     }
-    fs::write(paths::ledger_file(), out).map_err(|e| format!("写入账本失败：{e}"))?;
-    invalidate_entries_cache();
+    replace_ledger(&out)?;
     Ok(removed)
 }
 
@@ -251,6 +301,7 @@ pub fn delete_entries(ids: &std::collections::HashSet<String>) -> Result<usize, 
 /// Used by the project trash bin, where the user explicitly asked to drop the
 /// project's history as well as its registration.
 pub fn purge_project(project_name: &str) -> Result<usize, String> {
+    let _guard = lock_writes()?;
     let content = fs::read_to_string(paths::ledger_file()).unwrap_or_default();
     let mut kept: Vec<String> = Vec::new();
     let mut removed = 0usize;
@@ -273,17 +324,18 @@ pub fn purge_project(project_name: &str) -> Result<usize, String> {
         if !out.is_empty() {
             out.push('\n');
         }
-        fs::write(paths::ledger_file(), out).map_err(|e| format!("写入账本失败：{e}"))?;
-        invalidate_entries_cache();
+        replace_ledger(&out)?;
     }
     Ok(removed)
 }
 
 pub fn update_entry_summary(id: &str, summary: &str) -> Result<(), String> {
+    let _guard = lock_writes()?;
     let content = fs::read_to_string(paths::ledger_file()).map_err(|e| e.to_string())?;
     let mut out: Vec<String> = Vec::new();
     let mut found = false;
-    for (idx, raw) in content.lines().enumerate() {
+    let mut occurrences: HashMap<String, usize> = HashMap::new();
+    for raw in content.lines() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
@@ -292,12 +344,14 @@ pub fn update_entry_summary(id: &str, summary: &str) -> Result<(), String> {
             out.push(raw.to_string());
             continue;
         };
-        let entry_id = value
+        let entry_id = match value
             .get("id")
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| derive_id(line, idx));
+        {
+            Some(id) => id.to_string(),
+            None => derived_id_for(line, &mut occurrences),
+        };
         if entry_id == id && !found {
             found = true;
             value["summary"] = serde_json::Value::String(summary.to_string());
@@ -316,12 +370,13 @@ pub fn update_entry_summary(id: &str, summary: &str) -> Result<(), String> {
     if !text.is_empty() {
         text.push('\n');
     }
-    fs::write(paths::ledger_file(), text).map_err(|e| format!("写入账本失败：{e}"))?;
-    invalidate_entries_cache();
+    replace_ledger(&text)?;
     Ok(())
 }
 
-pub fn append_security_event(project: &str, summary: &str, detail: &str) -> Result<(), String> {    let entry = LedgerEntry {        id: String::new(),
+pub fn append_security_event(project: &str, summary: &str, detail: &str) -> Result<(), String> {
+    let entry = LedgerEntry {
+        id: String::new(),
         kind: "security_event".into(),
         timestamp: paths::now_iso(),
         project: project.to_string(),
@@ -405,7 +460,10 @@ pub fn threshold_decision(lines: i64, files: i64, config: &Config) -> &'static s
 pub fn build_proposals(projects: &[Project], entries: &[LedgerEntry], config: &Config) -> Vec<ProposalView> {
     let states = load_proposal_states();
     let mut out = Vec::new();
-    for entry in entries.iter().filter(|e| e.kind == "commit_proposal") {
+    for entry in entries
+        .iter()
+        .filter(|e| e.kind == "commit_proposal" && e.trusted())
+    {
         let id = format!("prop-{}", entry.id);
         let project_path = if entry.project.trim().is_empty() {
             String::new()
@@ -463,4 +521,21 @@ pub fn build_proposals(projects: &[Project], entries: &[LedgerEntry], config: &C
     }
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_lines_keep_stable_occurrence_ids() {
+        let mut first = HashMap::new();
+        let a = derived_id_for("same", &mut first);
+        let b = derived_id_for("same", &mut first);
+        assert_ne!(a, b);
+        assert_ne!(a, derived_id_for("other", &mut first));
+        let mut second = HashMap::new();
+        assert_eq!(a, derived_id_for("same", &mut second));
+        assert_eq!(b, derived_id_for("same", &mut second));
+    }
 }

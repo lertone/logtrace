@@ -3,6 +3,14 @@ export interface ChangeScale {
   files: number;
 }
 
+export interface Attachment {
+  name: string;
+  path: string;
+  mime: string;
+  size: number;
+  kind: "image" | "video" | "file" | string;
+}
+
 export interface LedgerEntry {
   id: string;
   kind: string;
@@ -16,6 +24,7 @@ export interface LedgerEntry {
   changeScale: ChangeScale | null;
   message: string;
   content: string;
+  attachments?: Attachment[];
   source: string;
   [key: string]: unknown;
 }
@@ -52,6 +61,8 @@ export interface ProjectView {
   entryCount: number;
   lastSummary: string;
   lastActivity: string;
+  lastAgent?: string;
+  lastAgentId?: string;
   currentVersion: string;
   isGit: boolean;
   branch: string;
@@ -75,6 +86,12 @@ export interface AgentUsage {
   calls: number;
 }
 
+export interface UsagePoint {
+  date: string;
+  tokens: number;
+  calls: number;
+}
+
 export interface ProjectUsage {
   project: string;
   projectId: string;
@@ -86,6 +103,7 @@ export interface ProjectUsage {
   unobservedCalls: number;
   agents: AgentUsage[];
   lastAt: string;
+  series?: UsagePoint[];
 }
 
 export interface ProjectTiming {
@@ -97,6 +115,9 @@ export interface ProjectTiming {
   avgMinutes: number;
   lastDoneAt: string;
   lastMinutes: number;
+  sessionMinutes: number;
+  sessionCount: number;
+  lastSessionAt: string;
 }
 
 export interface DiscoveredProject {
@@ -166,7 +187,35 @@ export interface Config {
   gatewayPort: number;
   gatewayOpenaiUpstream: string;
   gatewayAnthropicUpstream: string;
+  companionEnabled: boolean;
+  companionPort: number;
+  companionLan: boolean;
+  relayEnabled: boolean;
+  relayHost: string;
+  relayUser: string;
+  relayKey: string;
+  relayRemotePort: number;
+  relayPublicUrl: string;
   widgetMini: boolean;
+}
+
+export interface CompanionStatus {
+  running: boolean;
+  port: number;
+  lan: boolean;
+  token: string;
+  urls: string[];
+}
+
+export interface RelayStatus {
+  enabled: boolean;
+  running: boolean;
+  host: string;
+  user: string;
+  remotePort: number;
+  localPort: number;
+  publicUrl: string;
+  detail: string;
 }
 
 export interface GatewayStatus {
@@ -182,9 +231,10 @@ export interface GatewayStatus {
   detail: string;
 }
 
-export interface PtyStatus {
-  running: boolean;
-  output: string;
+export interface GatewayHijackStatus {
+  enabled: boolean;
+  files: string[];
+  entries: number;
 }
 
 export interface AssistantStatus {
@@ -211,6 +261,7 @@ export interface ManagerReply {
 export interface AssistantChatMessage {
   role: "user" | "assistant";
   content: string;
+  attachments?: Attachment[];
   thinking?: string[];
   actions?: ManagerAction[];
   elapsedMs?: number;
@@ -264,6 +315,7 @@ export interface TodoView {
   id: string;
   project: string;
   content: string;
+  attachments?: Attachment[];
   status: "open" | "doing" | "done" | "failed";
   createdAt: string;
   updatedAt: string;
@@ -384,6 +436,7 @@ export interface Snapshot {
   ledgerPath: string;
   usage: ProjectUsage[];
   timing: ProjectTiming[];
+  gatewayHijack: GatewayHijackStatus;
 }
 
 export interface ScanHit {

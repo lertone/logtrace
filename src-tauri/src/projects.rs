@@ -241,7 +241,7 @@ fn path_in_project(cwd: &str, project_path: &str) -> bool {
 
 pub fn project_views(entries: &[LedgerEntry], proposals: &[ProposalView]) -> Vec<ProjectView> {
     let projects = load_projects();
-    let session_list = crate::sessions::scan();
+    let session_list = crate::sessions::scan_fast();
     // Warm git metadata for all projects in parallel, so one slow repository
     // does not serialize the whole snapshot.
     if projects.len() > 1 {
@@ -262,6 +262,29 @@ pub fn project_views(entries: &[LedgerEntry], proposals: &[ProposalView]) -> Vec
                 .iter()
                 .filter(|e| e.kind == "agent_record" || e.kind == "commit_result")
                 .max_by(|a, b| a.timestamp.cmp(&b.timestamp));
+            // Workbench-written commit results have agent "Log Trace"; the
+            // generic contract writes "通用契约". Show the last real Agent that
+            // took over the project instead.
+            let last_agent_entry = own
+                .iter()
+                .filter(|e| {
+                    (e.kind == "agent_record" || e.kind == "commit_result")
+                        && !e.agent.trim().is_empty()
+                        && e.agent != "Log Trace"
+                        && e.agent != "通用契约"
+                })
+                .max_by(|a, b| a.timestamp.cmp(&b.timestamp));
+            let last_agent = last_agent_entry
+                .map(|e| e.agent.clone())
+                .unwrap_or_default();
+            let last_agent_id = crate::detection::AGENTS
+                .iter()
+                .find(|a| {
+                    a.name.eq_ignore_ascii_case(&last_agent)
+                        || a.id.eq_ignore_ascii_case(&last_agent)
+                })
+                .map(|a| a.id.to_string())
+                .unwrap_or_default();
             let version = own
                 .iter()
                 .rev()
@@ -316,6 +339,8 @@ pub fn project_views(entries: &[LedgerEntry], proposals: &[ProposalView]) -> Vec
                 entry_count: own.len(),
                 last_summary: last.map(|e| e.summary.clone()).unwrap_or_default(),
                 last_activity: last.map(|e| e.timestamp.clone()).unwrap_or_default(),
+                last_agent,
+                last_agent_id,
                 current_version: version,
                 is_git: git_guard::is_git(&project.path),
                 branch: git_guard::branch(&project.path),

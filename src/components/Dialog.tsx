@@ -3,6 +3,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
 } from "react";
@@ -43,6 +44,16 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   const [request, setRequest] = useState<DialogRequest | null>(null);
   const [value, setValue] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const requestRef = useRef<DialogRequest | null>(null);
+  requestRef.current = request;
+  const valueRef = useRef("");
+  valueRef.current = value;
+
+  const close = useCallback((result: boolean | string | null) => {
+    requestRef.current?.resolve(result);
+    setRequest(null);
+  }, []);
 
   const confirm = useCallback(
     (options: ConfirmOptions | string) =>
@@ -67,15 +78,45 @@ export function DialogProvider({ children }: { children: ReactNode }) {
           options: opts,
           resolve: (v) => resolve(typeof v === "string" ? v : null),
         });
-        window.setTimeout(() => inputRef.current?.focus(), 30);
       }),
     [],
   );
 
-  const close = (result: boolean | string | null) => {
-    request?.resolve(result);
-    setRequest(null);
-  };
+  // Focus the actionable control so Enter/Escape work without a mouse.
+  useEffect(() => {
+    if (!request) return;
+    const timer = window.setTimeout(() => {
+      if (request.kind === "prompt") inputRef.current?.focus();
+      else confirmRef.current?.focus();
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [request]);
+
+  // Shared keyboard handling. `isComposing` / keyCode 229 guard against the
+  // Enter that confirms an IME candidate (Chinese input) closing the dialog.
+  useEffect(() => {
+    if (!request) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close(request.kind === "prompt" ? null : false);
+        return;
+      }
+      if (e.key !== "Enter") return;
+      if (request.kind === "prompt") {
+        const opts = request.options as PromptOptions;
+        if (!opts.allowEmpty && valueRef.current.trim().length === 0) return;
+        e.preventDefault();
+        close(valueRef.current);
+      } else {
+        e.preventDefault();
+        close(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [request, close]);
 
   return (
     <DialogContext.Provider value={{ confirm, prompt }}>
@@ -110,10 +151,6 @@ export function DialogProvider({ children }: { children: ReactNode }) {
                 value={value}
                 placeholder={(request.options as PromptOptions).placeholder ?? ""}
                 onChange={(e) => setValue(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") close(value);
-                  if (e.key === "Escape") close(null);
-                }}
               />
             )}
             <div className="dialog-actions">
@@ -124,6 +161,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
                 {request.options.cancelText ?? "取消"}
               </button>
               <button
+                ref={confirmRef}
                 className={`btn primary${request.options.danger ? " danger" : ""}`}
                 onClick={() => close(request.kind === "prompt" ? value : true)}
                 disabled={

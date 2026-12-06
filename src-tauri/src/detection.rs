@@ -1126,6 +1126,53 @@ pub fn detect_all() -> Vec<DetectedAgent> {
             ),
         });
     }
+    // User-declared profiles are first-class agents even when the static
+    // registry and local app discovery do not know them. This is the escape
+    // hatch for Agents that only exist on another machine.
+    for profile in crate::agent_profiles::user_profiles() {
+        if list.iter().any(|agent| agent.id == profile.id) {
+            continue;
+        }
+        let evidence: Vec<String> = profile
+            .detect_paths
+            .iter()
+            .filter_map(|raw| crate::agent_profiles::expand_path(raw))
+            .filter(|path| path.exists())
+            .map(|path| path.display().to_string())
+            .collect();
+        let configured = !profile.global_instructions.is_empty()
+            || !profile.project_rules.is_empty()
+            || !profile.skills_dirs.is_empty();
+        if evidence.is_empty() && !configured {
+            continue;
+        }
+        list.push(DetectedAgent {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+            vendor: "自定义档案".into(),
+            region: "local".into(),
+            category: "custom".into(),
+            installed: true,
+            evidence: if evidence.is_empty() {
+                vec![crate::agent_profiles::profiles_file().display().to_string()]
+            } else {
+                evidence
+            },
+            command: None,
+            instruction_file: profile
+                .project_rules
+                .first()
+                .cloned()
+                .or_else(|| profile.global_instructions.first().cloned())
+                .unwrap_or_else(|| "AGENTS.md".into()),
+            supports_hooks: false,
+            description: if profile.notes.trim().is_empty() {
+                "用户自定义 Agent 档案（agent-profiles.json）".into()
+            } else {
+                profile.notes.clone()
+            },
+        });
+    }
     if let Ok(mut cache) = dynamic_names().lock() {
         *cache = names;
     }

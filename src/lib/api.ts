@@ -9,14 +9,18 @@ import type {
   AssistantChatMessage,
   AssistantMode,
   AssistantTask,
+  Attachment,
   SkillView,
   TaskPersona,
   CleanupResult,
+  CompanionStatus,
   Config,
+  RelayStatus,
   DetectedAgent,
   DevCleanupResult,
   DiscoveredProject,
   GatewayStatus,
+  GatewayHijackStatus,
   GitCommit,
   GithubConfigView,
   GithubRepoData,
@@ -28,7 +32,6 @@ import type {
   PersonaFile,
   PersonaPoolView,
   Project,
-  PtyStatus,
   ScanReport,
   Snapshot,
 } from "./types";
@@ -64,8 +67,14 @@ export const api = {
     invoke<string>("export_project_conversations", { projectId }),
   injectContract: (projectId: string, agentIds: string[], force: boolean) =>
     invoke<InjectionRecord[]>("inject_contract", { projectId, agentIds, force }),
-  appendNote: (projectId: string, kind: "todo" | "quick_note", content: string) =>
-    invoke<LedgerEntry>("append_note", { projectId, kind, content }),
+  appendNote: (
+    projectId: string,
+    kind: "todo" | "quick_note",
+    content: string,
+    attachments?: Attachment[],
+  ) => invoke<LedgerEntry>("append_note", { projectId, kind, content, attachments }),
+  importAttachments: (paths: string[]) =>
+    invoke<Attachment[]>("import_attachments", { paths }),
   updateTodo: (
     id: string,
     status: "open" | "doing" | "done" | "failed",
@@ -82,17 +91,21 @@ export const api = {
   deleteTodo: (id: string) => invoke<void>("delete_todo", { id }),
   cleanupTodos: (status: "done" | "failed") =>
     invoke<number>("cleanup_todos", { status }),
-  previewTodoAgent: (todoId: string) =>
-    invoke<string>("preview_todo_agent", { todoId }),
   runTodo: (todoId: string, agentId?: string) =>
     invoke<string>("run_todo", { todoId, agentId }),
-  stopTodo: (todoId: string) => invoke<string>("stop_todo", { todoId }),
-  ptyOutput: (todoId: string) => invoke<PtyStatus>("pty_output", { todoId }),
-  ptyWrite: (todoId: string, input: string) =>
-    invoke<void>("pty_write", { todoId, input }),
-  ptyStop: (todoId: string) => invoke<void>("pty_stop", { todoId }),
   gatewayStatus: () => invoke<GatewayStatus>("gateway_status"),
   gatewayRestart: () => invoke<GatewayStatus>("gateway_restart"),
+  gatewayHijackStatus: () => invoke<GatewayHijackStatus>("gateway_hijack_status"),
+  gatewayHijackEnable: (port?: number) =>
+    invoke<GatewayHijackStatus>("gateway_hijack_enable", { port }),
+  gatewayHijackDisable: () => invoke<GatewayHijackStatus>("gateway_hijack_disable"),
+  openCompanionFirewall: () => invoke<string>("open_companion_firewall"),
+  companionStatus: () => invoke<CompanionStatus>("companion_status"),
+  companionRestart: () => invoke<CompanionStatus>("companion_restart"),
+  relayStatus: () => invoke<RelayStatus>("relay_status"),
+  relayRestart: () => invoke<RelayStatus>("relay_restart"),
+  autostartStatus: () => invoke<boolean>("autostart_status"),
+  autostartSet: (enabled: boolean) => invoke<boolean>("autostart_set", { enabled }),
   assistantDispatchTodo: (todoId: string) =>
     invoke<string>("assistant_dispatch_todo", { todoId }),
   scanSessions: () => invoke<AgentSession[]>("scan_agent_sessions"),
@@ -130,6 +143,8 @@ export const api = {
   cleanupBackups: (keep: number) => invoke<CleanupResult>("cleanup_backups", { keep }),
   updateConfig: (config: Config) => invoke<Config>("update_config", { config }),
   appInfo: () => invoke<AppInfo>("get_app_info"),
+  setWindowTheme: (theme: "dark" | "light") =>
+    invoke<void>("set_window_theme", { theme }),
   listPersonas: () => invoke<PersonaFile[]>("list_personas"),
   readPersona: (name: string) => invoke<string>("read_persona", { name }),
   savePersona: (name: string, content: string) =>

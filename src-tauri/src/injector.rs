@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const MARKER_CURRENT: &str = "<!-- agent-ledger:contract v4 -->";
+pub const MARKER_CURRENT: &str = "<!-- agent-ledger:contract v5 -->";
 pub const MARKER_PREFIX: &str = "<!-- agent-ledger:contract";
 pub const MARKER_END: &str = "<!-- /agent-ledger:contract -->";
 const LEGACY_TAIL: &str = "没有实质性产出时不要写记录，不要编造未发生的操作。";
@@ -60,6 +60,17 @@ pub fn target(agent_id: &str) -> Option<Target> {
             mdc: false,
         });
     }
+    // User-declared profiles may not be in the static registry. They still get
+    // the accounting contract through the universal AGENTS.md fallback; the
+    // profile decides where persona and native skills go.
+    if let Some(profile) = crate::agent_profiles::get(agent_id) {
+        return Some(Target {
+            id: profile.id,
+            name: profile.name,
+            instruction: "AGENTS.md".into(),
+            mdc: false,
+        });
+    }
     None
 }
 
@@ -100,50 +111,70 @@ fn persona_excerpt(path: &str) -> Option<String> {
     Some(text)
 }
 
+/// Memory files start as a template with empty bullets. Copying that template
+/// into every prompt costs tokens and tells the Agent nothing, so only real
+/// entries are returned. Files without the stock template are kept as-is.
+fn meaningful_memory(path: &str) -> Option<String> {
+    let content = fs::read_to_string(path).ok()?;
+    let bullets: Vec<&str> = content
+        .lines()
+        .map(|line| line.trim())
+        .filter(|line| line.starts_with("- ") || line.starts_with("* "))
+        .filter(|line| !line[2..].trim().is_empty())
+        .collect();
+    if !bullets.is_empty() {
+        return Some(bullets.join("\n"));
+    }
+    let stock = content.contains("本文件只记录") || content.contains("共享人设优先级更高");
+    if stock {
+        return None;
+    }
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 fn persona_section(agent_id: &str) -> String {
     if agent_id == "__universal__" {
-        return "**通用契约不携带具体人设**：AGENTS.md 常被多个 Agent 共用，而不同 Agent 可能属于不同人设池。这里不写任何人设，避免多个“优先级最高”的人设互相冲突。请给具体 Agent 注入各自的契约，或在 Log Trace 启动任务时由运行时注入人设。\n".into();
+        return "**通用契约不携带具体人设**：AGENTS.md 常被多个 Agent 共用，这里不写人设，避免多个「优先级最高」互相冲突。\n".into();
     }
     let links = personas::links_for(agent_id);
     if links.is_empty() {
-        return "- 暂无分配的人设池。如果你确定用户拖入过 Agent，请提醒用户在 Log Trace 里重新分配或点「同步人设到最近项目」，不要自行编造人设。\n".into();
+        return "- 暂无分配的人设池。不要自行编造人设。\n".into();
     }
     let mut out = String::new();
-    out.push_str("**启动检查（不可跳过）**：先读完下面的共享人设全文，再读你的专属记忆；不要只读 inbox，也不要凭记忆认为池为空。若下面没有全文，立即重新打开本文件并告知用户「人设未注入」，不要跳过。\n\n");
-    out.push_str("**路径规则**：人设、记忆和附件都已给出绝对路径。只读取下面明确列出的文件，禁止在用户目录或全盘搜索 `persona`、`人设`、`SKILL.md` 之类的文件；附件只在任务确实需要时读取。\n\n");
     for link in links {
-        out.push_str(&format!("### 公共池「{}」", link.pool_name));
-        if !link.agents.is_empty() {
-            out.push_str(&format!("（成员：{}）", link.agents.join("、")));
-        }
-        out.push_str("\n\n");
-        if link.shared_files.is_empty() && link.own_files.is_empty() {
-            out.push_str("- 暂无文件\n");
-            continue;
-        }
+        out.push_str(&format!("### 公共池「{}」\n\n", link.pool_name));
         if !link.shared_files.is_empty() {
-            out.push_str("**共享人设（所有成员必须全部读取，优先级最高）**\n\n");
+            out.push_str("**共享人设（优先级最高）**\n\n");
             for file in &link.shared_files {
                 out.push_str(&format!("- `{file}`\n"));
                 if let Some(text) = persona_excerpt(file) {
-                    out.push_str(&format!("<persona-file path=\"{file}\">\n{text}\n</persona-file>\n\n"));
-                } else {
-                    out.push_str("  - 文件为空或无法读取，请直接打开该路径确认。\n");
+                    out.push_str(&format!(
+                        "<persona-file path=\"{file}\">\n{text}\n</persona-file>\n\n"
+                    ));
                 }
             }
         }
-        if !link.own_files.is_empty() {
-            out.push_str("**你的专属记忆（只读自己这一份，不要读取其他 agent-*.md）**\n\n");
-            for file in &link.own_files {
-                out.push_str(&format!("- `{file}`\n"));
-                if let Some(text) = persona_excerpt(file) {
-                    out.push_str(&format!("<persona-file path=\"{file}\">\n{text}\n</persona-file>\n\n"));
-                }
+        let memories: Vec<String> = link
+            .own_files
+            .iter()
+            .filter_map(|file| {
+                meaningful_memory(file).map(|text| format!("- `{file}`\n{text}\n"))
+            })
+            .collect();
+        if !memories.is_empty() {
+            out.push_str("**专属记忆（只读自己这一份）**\n\n");
+            for text in memories {
+                out.push_str(&text);
+                out.push('\n');
             }
         }
         if !link.attachment_files.is_empty() {
-            out.push_str("**人设附件（按需读取，禁止全盘搜索）**\n\n");
-            out.push_str("这些文件属于当前人设池。只有任务确实需要图片/文档内容时才读取对应路径；不要递归扫描整个目录。\n\n");
+            out.push_str("**人设附件（仅任务需要时读取，不要全盘搜索）**\n\n");
             for file in &link.attachment_files {
                 out.push_str(&format!("- `{file}`\n"));
             }
@@ -165,7 +196,7 @@ fn skills_section(agent_id: &str) -> String {
         };
     }
     let mut out = String::from(
-        "**技能索引（下列技能分配给你；触发条件匹配时按对应 SKILL.md 执行。其他技能确有必要可以读取，但不要默认加载全部，也不要把别的 Agent 的专属技能当成自己的）**\n\n",
+        "**技能索引（只列分配给你的技能；触发匹配时再打开对应文件，不要全量加载）**\n\n",
     );
     for skill in list {
         out.push_str(&format!(
@@ -188,56 +219,216 @@ fn skills_section(agent_id: &str) -> String {
     out
 }
 
-/// Persona text injected into the task prompt at launch time. This is the
-/// fallback for agents that do not reload project instruction files, and for
-/// GUI/desktop agents that never read AGENTS.md at all.
+/// Compact persona for GUI agents that cannot read files. Shared persona text
+/// is kept, but empty memory templates and boilerplate are dropped, and the
+/// whole block is capped so a long persona cannot dominate the task prompt.
 pub fn runtime_persona(agent_id: &str) -> String {
     let links = personas::links_for(agent_id);
-    if links.is_empty() {
+    let mut parts: Vec<String> = Vec::new();
+    for link in links {
+        for file in &link.shared_files {
+            if let Some(text) = persona_excerpt(file) {
+                parts.push(text);
+            }
+        }
+        for file in &link.own_files {
+            if let Some(text) = meaningful_memory(file) {
+                parts.push(format!("长期记忆：{text}"));
+            }
+        }
+    }
+    if parts.is_empty() {
         return String::new();
     }
-    let mut out = String::from(
-        "\n本次运行的人设（来自 Log Trace 人设池，优先于项目通用偏好，但不得违反共享身份）：\n",
-    );
-    for link in links {
-        out.push_str(&format!("\n## 人设池「{}」\n", link.pool_name));
-        for file in link.shared_files.iter().chain(link.own_files.iter()) {
-            if let Some(text) = persona_excerpt(file) {
-                out.push_str(&format!("\n{text}\n"));
-            }
-        }
-        if !link.attachment_files.is_empty() {
-            out.push_str("\n附件路径（按需读取）：\n");
-            for file in &link.attachment_files {
-                out.push_str(&format!("- `{file}`\n"));
-            }
-        }
-    }
-    redact_secrets(&out)
+    let body = crate::skills::excerpt(&parts.join("\n\n"), 1000);
+    redact_secrets(&format!(
+        "\n本次任务人设（来自 Log Trace，优先于项目通用偏好）：\n{body}\n"
+    ))
 }
 
-/// Skills embedded into the task prompt for GUI agents that cannot open the
-/// skill files. Only this Agent's assigned skills are included.
-pub fn runtime_skills(agent_id: &str) -> String {
+/// Skill index for GUI agents. Only names/descriptions/paths are included;
+/// the full SKILL.md is never pasted into the task prompt.
+pub fn runtime_skill_index(agent_id: &str) -> String {
     let list = crate::skills::for_agent(agent_id);
     if list.is_empty() {
         return String::new();
     }
-    let mut out =
-        String::from("\n本次运行分配给你的技能（触发匹配时按需使用；其他技能确有必要可以读取，但不要默认加载全部）：\n");
-    let mut budget = 12_000usize;
+    let mut out = String::from("\n已分配技能（按需使用；完整内容在文件里，不要一次加载全部）：\n");
     for skill in list {
-        if budget == 0 {
-            break;
-        }
-        let text = crate::skills::excerpt(&skill.content, 3000);
-        budget = budget.saturating_sub(text.chars().count());
         out.push_str(&format!(
-            "\n<skill name=\"{}\" path=\"{}\">\n{}\n</skill>\n",
-            skill.name, skill.path, text
+            "- {}：{}（{}）\n",
+            skill.name,
+            if skill.description.is_empty() {
+                "无描述"
+            } else {
+                &skill.description
+            },
+            skill.path
         ));
     }
     redact_secrets(&out)
+}
+
+const MANAGED_SKILL_MARKER: &str = ".logtrace-managed";
+
+fn split_frontmatter(text: &str) -> (Vec<String>, String) {
+    let mut rest = text.trim_start();
+    let mut blocks = Vec::new();
+    while rest.starts_with("---") {
+        let after = &rest[3..];
+        let Some(pos) = after.find("\n---") else {
+            break;
+        };
+        blocks.push(after[..pos].trim().to_string());
+        rest = after[pos + 4..].trim_start_matches('\n');
+    }
+    (blocks, rest.to_string())
+}
+
+fn yaml_field(block: &str, key: &str) -> Option<String> {
+    for line in block.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix(key) else {
+            continue;
+        };
+        let Some(value) = rest.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"').trim_matches('\'').trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn one_line(value: &str) -> String {
+    value
+        .replace('\r', " ")
+        .replace('\n', " ")
+        .replace('"', "'")
+        .trim()
+        .to_string()
+}
+
+/// Native skill loaders discover a skill by a single `SKILL.md` frontmatter.
+/// Log Trace's own skill file has a metadata block followed by the original
+/// skill's block; flatten them so the platform does not see two YAML headers.
+fn native_skill_content(skill: &crate::models::SkillView) -> String {
+    let raw = fs::read_to_string(&skill.path).unwrap_or_default();
+    let normalized = raw.replace("\r\n", "\n");
+    let (blocks, body) = split_frontmatter(&normalized);
+    let native = blocks.last();
+    let name = native
+        .and_then(|block| yaml_field(block, "name"))
+        .or_else(|| blocks.first().and_then(|block| yaml_field(block, "name")))
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| skill.id.clone());
+    let description = native
+        .and_then(|block| yaml_field(block, "description"))
+        .or_else(|| blocks.first().and_then(|block| yaml_field(block, "description")))
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            if skill.description.trim().is_empty() {
+                "Log Trace managed skill".to_string()
+            } else {
+                skill.description.clone()
+            }
+        });
+    let body_text = if body.trim().is_empty() {
+        normalized.trim_start_matches("---").trim().to_string()
+    } else {
+        body
+    };
+    let mut out = format!(
+        "---\nname: {}\ndescription: \"{}\"\n",
+        name.trim(),
+        one_line(&description)
+    );
+    // Preserve extra native fields (license, allowed-tools, ...), but never
+    // re-export Log Trace's own bookkeeping keys.
+    if let Some(block) = blocks.last() {
+        for line in block.lines() {
+            let key = line.split(':').next().unwrap_or("").trim();
+            if key.is_empty()
+                || matches!(key, "name" | "description" | "triggers" | "agents")
+            {
+                continue;
+            }
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+    }
+    out.push_str("---\n\n");
+    out.push_str(body_text.trim_start_matches('\n'));
+    out
+}
+
+fn sync_skills_to_root(
+    root: &Path,
+    agent_id: &str,
+    assigned: &[crate::models::SkillView],
+) -> usize {
+    let mut written = 0;
+    let names: std::collections::HashSet<String> = assigned
+        .iter()
+        .map(|skill| format!("logtrace-{}", paths::safe_name(&skill.id)))
+        .collect();
+    if fs::create_dir_all(root).is_err() {
+        return 0;
+    }
+    for skill in assigned {
+        let dir = root.join(format!("logtrace-{}", paths::safe_name(&skill.id)));
+        if fs::create_dir_all(&dir).is_err() {
+            continue;
+        }
+        let file = dir.join("SKILL.md");
+        let next = native_skill_content(skill);
+        if fs::read_to_string(&file).unwrap_or_default() != next && fs::write(&file, &next).is_ok() {
+            written += 1;
+        }
+        // Sidecar marker, not a comment in SKILL.md, so the frontmatter stays
+        // the first thing the native loader sees.
+        let _ = fs::write(dir.join(MANAGED_SKILL_MARKER), agent_id);
+    }
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("logtrace-") || names.contains(&name) {
+                continue;
+            }
+            if path.join(MANAGED_SKILL_MARKER).is_file() {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+    written
+}
+
+/// Copy assigned skills into every native user-level skills directory declared
+/// by the Agent's capability profile. Adding a new Agent is a profile change,
+/// not an injector change.
+pub fn sync_global_skills(agent_ids: &[String]) -> usize {
+    let mut written = 0;
+    let mut seen = std::collections::HashSet::new();
+    for id in agent_ids {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        let roots = crate::agent_profiles::skills_dirs(id);
+        if roots.is_empty() {
+            continue;
+        }
+        let assigned = crate::skills::for_agent(id);
+        for root in roots {
+            written += sync_skills_to_root(&root, id, &assigned);
+        }
+    }
+    written
 }
 
 /// Persona files may contain tokens or keys. They must never be copied into a
@@ -273,15 +464,396 @@ fn agent_context(agent_id: &str) -> String {
     redact_secrets(&out)
 }
 
+const GLOBAL_MARKER_START: &str = "<!-- logtrace:global-persona v1 -->";
+const GLOBAL_MARKER_END: &str = "<!-- /logtrace:global-persona -->";
+
+fn skill_index_markdown(agent_id: &str) -> String {
+    let skills = crate::skills::for_agent(agent_id);
+    if skills.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("**已分配技能（按需打开，不要全量加载）**\n\n");
+    for skill in skills {
+        out.push_str(&format!(
+            "- **{}**：{}（触发：{}）\n  - `{}`\n",
+            skill.name,
+            if skill.description.is_empty() {
+                "无描述"
+            } else {
+                &skill.description
+            },
+            if skill.triggers.is_empty() {
+                "按任务需要"
+            } else {
+                &skill.triggers
+            },
+            skill.path
+        ));
+    }
+    out
+}
+
+/// Persona text is embedded directly: the platform injects the instruction file
+/// on every run, so the Agent no longer has to follow a "read this file"
+/// pointer. The full context file remains for memory that is too large or too
+/// volatile to inline.
+fn global_persona_block(agent_id: &str) -> String {
+    let persona = resident_persona(agent_id);
+    let native_skills = !crate::agent_profiles::skills_dirs(agent_id).is_empty();
+    let skills = if native_skills {
+        String::new()
+    } else {
+        skill_index_markdown(agent_id)
+    };
+    if persona.trim().is_empty() && skills.trim().is_empty() {
+        return String::new();
+    }
+    let context = paths::agents_dir().join(format!("{}.md", paths::safe_name(agent_id)));
+    let mut out = format!(
+        "{GLOBAL_MARKER_START}\n## Log Trace 常驻人设与技能（自动生成）\n\n> 由 Log Trace 维护，拖拽分配后立即生效；不要编辑或提交本段。人设已直接内联，与是否执行 Log Trace 任务无关。\n\n"
+    );
+    if !persona.trim().is_empty() {
+        out.push_str(&persona);
+        out.push_str("\n\n");
+    }
+    if !skills.trim().is_empty() {
+        out.push_str(&skills);
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "完整上下文与记忆文件：`{}`（需要时再读取）。\n{GLOBAL_MARKER_END}",
+        context.display()
+    ));
+    redact_secrets(&out)
+}
+
+fn sync_instruction_file(file: &Path, id: &str, block: &str) -> bool {
+    let existing = fs::read_to_string(file).unwrap_or_default();
+    let updated = if let Some(start) = existing.find(GLOBAL_MARKER_START) {
+        let end = existing[start..]
+            .find(GLOBAL_MARKER_END)
+            .map(|rel| start + rel + GLOBAL_MARKER_END.len())
+            .unwrap_or(existing.len());
+        let mut text = existing[..start].trim_end().to_string();
+        if !block.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(block);
+        }
+        let suffix = existing[end..].trim_start();
+        if !suffix.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(suffix);
+        }
+        text
+    } else if block.is_empty() {
+        return false;
+    } else if existing.trim().is_empty() {
+        block.to_string()
+    } else {
+        format!("{}\n\n{}", existing.trim_end(), block)
+    };
+    if updated == existing {
+        return false;
+    }
+    if !existing.trim().is_empty() {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+        let _ = fs::create_dir_all(paths::backups_dir());
+        let _ = fs::copy(
+            file,
+            paths::backups_dir().join(format!("global-{}-{stamp}.bak", paths::safe_name(id))),
+        );
+    }
+    let result = if updated.trim().is_empty() {
+        fs::remove_file(file)
+    } else {
+        fs::write(file, updated)
+    };
+    result.is_ok()
+}
+
+/// Write the managed persona block into every global instruction file declared
+/// by the Agent's profile. Agents without persona/skill get no block; files are
+/// backed up before edits.
+fn sync_global_instructions(agent_ids: &[String]) -> usize {
+    let pool_agents: std::collections::HashSet<String> = personas::list_pools()
+        .into_iter()
+        .flat_map(|pool| pool.agents)
+        .collect();
+    let skill_agents: std::collections::HashSet<String> = crate::skills::list()
+        .into_iter()
+        .flat_map(|skill| skill.agents)
+        .collect();
+    let mut written = 0;
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for id in agent_ids {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        let files = crate::agent_profiles::global_instruction_paths(id);
+        if files.is_empty() {
+            continue;
+        }
+        let has_context = pool_agents.contains(id) || skill_agents.contains(id);
+        let block = if has_context {
+            global_persona_block(id)
+        } else {
+            String::new()
+        };
+        for file in files {
+            if sync_instruction_file(&file, id, &block) {
+                written += 1;
+            }
+        }
+    }
+    written
+}
+
+fn project_rule_dirs(agent_id: &str) -> Vec<String> {
+    crate::agent_profiles::project_rule_dirs(agent_id)
+}
+
+/// Resident persona text for rule files. Unlike `runtime_persona`, this is not
+/// scoped to a task and carries no "本次任务" wording.
+fn resident_persona(agent_id: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for link in personas::links_for(agent_id) {
+        for file in &link.shared_files {
+            if let Some(text) = persona_excerpt(file) {
+                parts.push(text);
+            }
+        }
+        for file in &link.own_files {
+            if let Some(text) = meaningful_memory(file) {
+                parts.push(format!("长期记忆：{text}"));
+            }
+        }
+    }
+    redact_secrets(&crate::skills::excerpt(&parts.join("\n\n"), 1200))
+}
+
+const PERSONA_RULE_MARKER: &str = "<!-- logtrace:persona-rule v1 -->";
+const PERSONA_RULE_END: &str = "<!-- /logtrace:persona-rule -->";
+
+fn persona_rule_block(agent_id: &str, agent_name: &str) -> String {
+    let persona = resident_persona(agent_id);
+    let skills = if crate::agent_profiles::skills_dirs(agent_id).is_empty() {
+        skill_index_markdown(agent_id)
+    } else {
+        String::new()
+    };
+    if persona.trim().is_empty() && skills.trim().is_empty() {
+        return String::new();
+    }
+    let context = paths::agents_dir().join(format!("{}.md", paths::safe_name(agent_id)));
+    let mut out = format!(
+        "{PERSONA_RULE_MARKER}\n# Log Trace 常驻人设 · {agent_name}\n\n> 由 Log Trace 在拖拽分配时自动写入；与是否执行 Log Trace 任务无关。修改分配后会自动重写，不要提交到项目仓库。\n\n"
+    );
+    if !persona.trim().is_empty() {
+        out.push_str(&persona);
+        out.push_str("\n\n");
+    }
+    if !skills.trim().is_empty() {
+        out.push_str(&skills);
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "完整上下文与记忆文件：`{}`（需要时再读取）。\n{PERSONA_RULE_END}\n",
+        context.display()
+    ));
+    redact_secrets(&out)
+}
+
+/// Write the resident persona into every project rule directory declared by the
+/// Agent's profile. `.mdc` platforms (Cursor) get frontmatter; plain `.md`
+/// platforms (Trae/Qoder/Lingma) get the block directly. Skills are omitted
+/// when the platform has a native skills directory.
+pub fn sync_project_persona_rules(agent_id: &str) -> usize {
+    let dirs = project_rule_dirs(agent_id);
+    if dirs.is_empty() {
+        return 0;
+    }
+    let detected = detection::agent_name(agent_id);
+    let name = if detected.is_empty() {
+        agent_id.to_string()
+    } else {
+        detected
+    };
+    let block = persona_rule_block(agent_id, &name);
+    let mdc = crate::agent_profiles::rule_format(agent_id) == "mdc";
+    let file_name = format!(
+        "logtrace-persona-{}.{}",
+        paths::safe_name(agent_id),
+        if mdc { "mdc" } else { "md" }
+    );
+    let content = if mdc && !block.is_empty() {
+        format!(
+            "---\ndescription: \"Log Trace 常驻人设\"\nalwaysApply: true\n---\n\n{block}"
+        )
+    } else {
+        block.clone()
+    };
+    let mut written = 0;
+    for project in crate::projects::load_projects() {
+        if crate::projects::is_container_blocked(&project)
+            || !project.agents.iter().any(|a| a == agent_id)
+        {
+            continue;
+        }
+        for rules_rel in &dirs {
+            let dir = Path::new(&project.path).join(rules_rel);
+            let file = dir.join(&file_name);
+            let existing = fs::read_to_string(&file).unwrap_or_default();
+            if content.is_empty() {
+                if existing.contains(PERSONA_RULE_MARKER) && fs::remove_file(&file).is_ok() {
+                    written += 1;
+                }
+                continue;
+            }
+            if existing == content {
+                continue;
+            }
+            if fs::create_dir_all(&dir).is_err() {
+                continue;
+            }
+            if fs::write(&file, &content).is_ok() {
+                written += 1;
+            }
+        }
+    }
+    written
+}
+
+fn sync_global_surfaces(ids: &[String]) -> usize {
+    let mut written = sync_global_skills(ids);
+    written += sync_global_instructions(ids);
+    for id in ids {
+        written += sync_project_persona_rules(id);
+    }
+    written
+}
+
 /// Regenerate `~/.agent-ledger/agents/*.md` and INDEX.md from the current
 /// persona/skill configuration. Project contracts only point at these files,
 /// so editing a persona never leaves a stale snapshot inside a repository.
+///
+/// Called from every snapshot build, so a cheap fingerprint of the inputs
+/// short-circuits the expensive part: reading and hashing every persona and
+/// skill file on each refresh.
 pub fn refresh_agent_contexts(agent_ids: &[String]) -> usize {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<(u64, Vec<PathBuf>)>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    // Agents assigned to a persona pool need a context file even if no project
+    // currently injects a contract for them.
+    let mut ids: Vec<String> = Vec::new();
+    for id in agent_ids {
+        if !id.is_empty() && !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    for pool in personas::list_pools() {
+        for agent in pool.agents {
+            if !agent.is_empty() && !ids.contains(&agent) {
+                ids.push(agent);
+            }
+        }
+    }
+    // Keep previously generated contexts in the loop so removing a persona
+    // assignment rewrites the file instead of leaving stale persona text.
+    if let Ok(entries) = fs::read_dir(paths::agents_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            if stem == "INDEX" || ids.iter().any(|id| paths::safe_name(id) == stem) {
+                continue;
+            }
+            ids.push(stem);
+        }
+    }
+    let signature = contexts_signature(&ids);
+    if let Ok(guard) = cache.lock() {
+        if let Some((sig, files)) = guard.as_ref() {
+            if *sig == signature && files.iter().all(|p| p.is_file()) {
+                // Cheap refresh only; project persona rule files are written on
+                // the full path (assignment/file change), not on every snapshot.
+                let _ = sync_global_skills(&ids);
+                let _ = sync_global_instructions(&ids);
+                return 0;
+            }
+        }
+    }
+    let (written, files) = write_agent_contexts(&ids);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((signature, files));
+    }
+    let _ = sync_global_surfaces(&ids);
+    written
+}
+
+/// Fingerprint of every file that can change a generated context: persona
+/// pool metadata, persona files, assignments and skill frontmatter. Only file
+/// names plus size/mtime are hashed, not contents.
+fn contexts_signature(agent_ids: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    agent_ids.hash(&mut hasher);
+    let mut files: Vec<PathBuf> = vec![paths::personas_dir().join("pools.json")];
+    collect_meta_files(&paths::personas_dir().join("pools"), 3, &mut files);
+    if let Ok(entries) = fs::read_dir(paths::skills_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path().join("SKILL.md");
+            if path.is_file() {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    for path in files {
+        path.hash(&mut hasher);
+        if let Ok(meta) = fs::metadata(&path) {
+            meta.len().hash(&mut hasher);
+            if let Ok(modified) = meta.modified() {
+                modified.hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+fn collect_meta_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_meta_files(&path, depth - 1, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+fn write_agent_contexts(agent_ids: &[String]) -> (usize, Vec<PathBuf>) {
     let dir = paths::agents_dir();
     if fs::create_dir_all(&dir).is_err() {
-        return 0;
+        return (0, Vec::new());
     }
     let mut written = 0;
+    let mut outputs: Vec<PathBuf> = Vec::new();
     let mut index = String::from(
         "# Agent 上下文索引\n\n> 由 Log Trace 生成。先按你的产品名找到对应文件，再完整读取；不要提交到项目仓库。\n\n| Agent | 文件 |\n|---|---|\n",
     );
@@ -292,6 +864,7 @@ pub fn refresh_agent_contexts(agent_ids: &[String]) -> usize {
         }
         let file = format!("{}.md", paths::safe_name(id));
         let path = dir.join(&file);
+        outputs.push(path.clone());
         let content = agent_context(id);
         if fs::read_to_string(&path).unwrap_or_default() != content {
             if fs::write(&path, &content).is_ok() {
@@ -312,15 +885,16 @@ pub fn refresh_agent_contexts(agent_ids: &[String]) -> usize {
     }
     index.push_str("\n匹配不到时只使用项目契约，不要猜测或读取其他 Agent 的文件。\n");
     let index_path = dir.join("INDEX.md");
+    outputs.push(index_path.clone());
     if fs::read_to_string(&index_path).unwrap_or_default() != index {
         if fs::write(&index_path, index).is_ok() {
             written += 1;
         }
     }
-    written
+    (written, outputs)
 }
 
-fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String {
+fn contract_body(project_name: &str, _agent_id: &str, agent_name: &str) -> String {
     let brief_name = paths::project_brief_file(project_name)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -329,66 +903,27 @@ fn contract_body(project_name: &str, agent_id: &str, agent_name: &str) -> String
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| format!("{project_name}.todos.md"));
-    let context_path = paths::agents_dir().join(format!("{}.md", paths::safe_name(agent_id)));
-    let context_hint = if agent_id == "__universal__" {
-        "读取 `~/.agent-ledger/agents/INDEX.md`，按你的产品名找到对应文件并完整读取。".to_string()
-    } else {
-        format!(
-            "读取 `~/.agent-ledger/agents/INDEX.md`；本契约对应 `{agent_name}`，通常是 `{}`。如果你实际运行的是别的 Agent，以 INDEX.md 中的文件为准。",
-            context_path.display()
-        )
-    };
     format!(
         r#"{MARKER_CURRENT}
-## Agent Ledger 记账契约（自动记录 · v4）
+## Agent Ledger 记账契约（自动记录 · v5）
 
-> 本小节由 Log Trace 注入，为 `{project_name}` 项目建立记录契约；请保留标记行。
-> 契约版本 v4。Log Trace 启动或刷新时会自动替换本段，不需要手工维护。
+> 本段由 Log Trace 维护，为 `{project_name}` 建立记录契约；请保留标记行。
 
 **会话开始时**
 
-1. 读取 `~/.agent-ledger/inbox/{brief_name}`（若存在），执行其中未完成的交代。
-2. 读取 `~/.agent-ledger/inbox/{todos_name}`（若存在），这是当前待办清单，每条都带有 `todo:<id>`。
-3. 读取你的 Agent 上下文文件（人设、专属记忆、技能）。该文件由 Log Trace 维护，会随配置自动更新；不要把它复制进项目，也不要提交到 Git。
+- 只有任务含 `todo:<id>` 或用户明确要求接手时，才读取 `~/.agent-ledger/inbox/{brief_name}` 与 `~/.agent-ledger/inbox/{todos_name}` 各一次；普通对话不读任何文件。
+- 人设、记忆和技能由 Log Trace 常驻写入全局指令或项目规则，拖拽分配后立即生效，与是否执行 Log Trace 任务无关；不要为找它们搜索用户目录。
 
-**你的 Agent 上下文**
+**完成时（只写一次）**
 
-{context_hint}
-**待办状态回写**：开始处理某条待办时，追加一条
-`{{"timestamp":"ISO8601","project":"{project_name}","agent":"{agent_name}","type":"todo_update","todo_id":"<id>","status":"doing"}}`；
-完成后追加同样结构、`status` 为 `"done"` 的记录。不要修改 ledger.jsonl 中已有的行。
+- 有 `todo:<id>`：只在项目根目录写 `.logtrace/todo-<id>.json`，内容 `{{"status":"done","summary":"一句话结果"}}`。Log Trace 会自动把它合并成 `todo_update`，不要重复写账本。
+- 普通任务：向 `~/.agent-ledger/ledger.jsonl` 追加一行 `{{"type":"agent_record","timestamp":"ISO8601","project":"{project_name}","agent":"{agent_name}","summary":"一句话结果"}}`。
+- 账本追加只执行一次；命令没有输出也算成功，不要重复追加，也不要用 Set-Content 覆盖。
+- 尽量把任务结果和账本记录放在相邻的两次写入里；不要做额外检查（Test-Path、列目录、读上下文）。
+- 版本号、改动行数和文件数由 Log Trace 自动补全；不要为此执行 git 统计命令。
+- 不要自行 commit / push / release；不要写入、读取或上传任何密钥。
 
-**每完成一个任务 / 一条待办时**，向本地账本追加 **一条** JSON 汇总（**只追加，绝不覆盖**）：
-
-`~/.agent-ledger/ledger.jsonl`
-
-> 重要：按「任务执行次数」记录，不要按文件变化逐条记录，也不要每次改文件就写一条。一个任务结束只写一条总结。
-
-字段要求：
-
-- `timestamp`: ISO8601 时间
-- `project`: "{project_name}"
-- `agent`: "{agent_name}"（或你的实际名称）
-- `summary`: 这次任务做了什么、结果如何（一句话，≤80 字）
-- `version_tag`: 执行 `git rev-parse --short HEAD` 的结果；没有 commit 填 "unversioned"
-- `files_touched`: 本次任务修改的主要文件路径数组
-- `next_step`: 用户留下的明确下一步；没有则留空字符串
-- `change_scale`: 执行 `git diff --shortstat` 或 `git diff --cached --shortstat`，格式 {{"lines": N, "files": N}}
-- `type`: "agent_record"
-
-**版本节点**以 Git 提交为准：一个 commit 对应一个版本节点；不要把文件变动当作版本节点。
-
-**需要提交时**：不要自行执行 commit / push / release，而是追加一条建议记录：
-
-- `type`: "commit_proposal"
-- `message`: 建议的 commit message
-- `summary`: 变更摘要
-- `files_touched`: 涉及文件
-- `change_scale`: 同上
-
-安全要求（全局生效，不依赖本文件）：不要写入、读取或上传任何密钥、Token、私钥；Log Trace 会在提交与推送前执行确定性敏感扫描，并阻断超限提交与未授权推送。不要尝试绕过 `.git/hooks`。
-
-没有实质性产出时不要写记录，不要编造未发生的操作。
+没有实质产出时不写记录，不要编造未发生的操作。
 {MARKER_END}
 "#
     )
@@ -797,10 +1332,24 @@ mod tests {
     }
 
     #[test]
-    fn contract_points_to_agent_context_instead_of_embedding_persona() {
+    fn contract_is_short_and_does_not_force_context_reads() {
         let body = contract_body("demo", "claude-code", "Claude Code");
-        assert!(body.contains("agents/INDEX.md"));
         assert!(!body.contains("<persona-file"));
-        assert!(body.contains("contract v4"));
+        assert!(body.contains("contract v5"));
+        // A plain chat must not read INDEX/persona/inbox files.
+        assert!(!body.contains("INDEX.md"));
+        // The expensive git-derived fields are now filled by Log Trace.
+        assert!(!body.contains("git rev-parse"));
+        assert!(body.contains(".logtrace/todo-<id>.json"));
+        assert!(body.contains("拖拽分配后立即生效"));
+        assert!(body.len() < 1600, "contract v5 is too long: {}", body.len());
+    }
+
+    #[test]
+    fn ides_without_global_rules_get_a_project_persona_file() {
+        assert!(project_rule_dirs("trae-cn").iter().any(|dir| dir == ".trae/rules"));
+        assert!(project_rule_dirs("qoder-cn").iter().any(|dir| dir == ".qoder/rules"));
+        assert!(project_rule_dirs("claude-code").is_empty());
+        assert!(persona_rule_block("__universal__", "通用").is_empty());
     }
 }

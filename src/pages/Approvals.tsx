@@ -12,6 +12,7 @@ import {
 import type { ProposalView, ScanReport, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
+import { SelectMenu } from "../components/SelectMenu";
 import {
   decisionMeta,
   fmtDateTime,
@@ -168,28 +169,28 @@ export function Approvals({
         </div>
       </div>
 
-      <div className="panel" style={{ marginBottom: 18 }}>
+      <div className="panel" style={{ marginBottom: 18, overflow: "visible" }}>
         <div className="panel-head">
           <div className="panel-title">
             <ScanSearch size={14} /> 提交前安全扫描
           </div>
           <div className="row">
-            <select
-              className="select"
-              style={{ width: 200, padding: "6px 30px 6px 10px" }}
+            <SelectMenu
               value={scanProjectId}
-              onChange={(e) => {
-                setScanProjectId(e.target.value);
+              options={gitProjects.map((p) => ({
+                value: p.id,
+                label: p.alias || p.name,
+                title: p.name,
+              }))}
+              placeholder={gitProjects.length === 0 ? "没有 Git 项目" : "选择项目"}
+              onChange={(id) => {
+                setScanProjectId(id);
                 setReport(null);
               }}
-            >
-              {gitProjects.length === 0 && <option value="">没有 Git 项目</option>}
-              {gitProjects.map((p) => (
-                <option key={p.id} value={p.id} title={p.name}>
-                  {p.alias || p.name}
-                </option>
-              ))}
-            </select>
+              title="选择要扫描的 Git 项目"
+              width={200}
+              disabled={gitProjects.length === 0}
+            />
             <button
               className="btn primary sm"
               onClick={scan}

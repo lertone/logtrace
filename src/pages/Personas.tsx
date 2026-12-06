@@ -1,17 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  FilePlus2,
   FileText,
-  Fish,
-  FolderPlus,
+  FolderOpen,
   Paperclip,
   Pencil,
+  Plus,
   RefreshCw,
   Save,
   Trash2,
   UserRound,
-  Users,
   X,
 } from "lucide-react";
 import { SkillsLibrary } from "./Skills";
@@ -77,7 +75,7 @@ function FloatAgent({
         const perRow = Math.ceil(total / rows);
         const band = index % rows;
         const col = Math.floor(index / rows);
-        const contentTop = 46;
+        const contentTop = 16;
         const contentBottom = parent.clientHeight - 8;
         const rowH = (contentBottom - contentTop) / rows;
         const laneTop = contentTop + band * rowH;
@@ -143,10 +141,16 @@ export function Personas({
   snapshot,
   notify,
   onRefresh,
+  initialView = "personas",
+  onStats,
+  onSkillStats,
 }: {
   snapshot: Snapshot;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
   onRefresh: () => Promise<void>;
+  initialView?: "personas" | "skills";
+  onStats?: (stats: { pools: number; personas: number }) => void;
+  onSkillStats?: (stats: { skills: number; assignments: number }) => void;
 }) {
   const [pools, setPools] = useState<PersonaPoolView[]>([]);
   const [poolId, setPoolId] = useState("");
@@ -161,7 +165,6 @@ export function Personas({
   const [ghost, setGhost] = useState<{ id: string; x: number; y: number } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [view, setView] = useState<"personas" | "skills">("personas");
   const dialog = useDialog();
 
   const installed = useMemo(
@@ -187,6 +190,10 @@ export function Personas({
   const personaFiles = files.filter((f) => f.kind === "persona");
   const attachments = files.filter((f) => f.kind === "attachment");
   const current = files.find((f) => f.name === selected);
+  const dirty =
+    current?.kind === "persona"
+      ? content !== (baseText ?? "")
+      : !current && (content.length > 0 || name !== "PERSONA.md");
 
   const pickFile = async (targetPool: PersonaPoolView, f?: PersonaFile) => {
     if (!f) {
@@ -239,6 +246,7 @@ export function Personas({
   };
 
   useEffect(() => {
+    if (initialView !== "personas") return;
     loadPools();
     api
       .scanSessions()
@@ -261,7 +269,7 @@ export function Personas({
         setActivity(out);
       })
       .catch(() => {});
-  }, []);
+  }, [initialView]);
 
   const selectPool = async (p: PersonaPoolView) => {
     setPoolId(p.id);
@@ -474,69 +482,55 @@ export function Personas({
   );
   const ghostAgent = ghost ? snapshot.agents.find((a) => a.id === ghost.id) : null;
 
-  const tabs = (
-    <div className="seg page-tabs">
-      <button
-        className={view === "personas" ? "active" : ""}
-        onClick={() => setView("personas")}
-      >
-        <Users size={12} /> 人设池
-      </button>
-      <button
-        className={view === "skills" ? "active" : ""}
-        onClick={() => setView("skills")}
-      >
-        <Fish size={12} /> 技能库
-      </button>
-    </div>
-  );
+  useEffect(() => {
+    if (initialView !== "personas") return;
+    onStats?.({ pools: pools.length, personas: totalPersonas });
+  }, [pools, totalPersonas, initialView, onStats]);
 
-  if (view === "skills") {
+  if (initialView === "skills") {
     return (
-      <div>
-        {tabs}
-        <SkillsLibrary snapshot={snapshot} notify={notify} onRefresh={onRefresh} />
-      </div>
+      <SkillsLibrary
+        snapshot={snapshot}
+        notify={notify}
+        onRefresh={onRefresh}
+        onStats={onSkillStats}
+      />
     );
   }
 
   return (
     <div>
-      {tabs}
       <div className="toolbar">
         <div className="toolbar-left">
-          <span className="chip accent">{pools.length} 个人设池</span>
-          <span className="chip info">{totalPersonas} 份人设</span>
           <span className="hint">按住 Agent 图标拖动，放进池子即可分配；池之间可直接拖动转移</span>
         </div>
         <div className="toolbar-right">
-          <button className="btn sm" onClick={() => loadPools()}>
+          <button className="btn primary" onClick={() => loadPools()}>
             <RefreshCw size={12} /> 刷新
           </button>
-          <button className="btn sm" onClick={syncProjects} disabled={syncing}>
+          <button className="btn primary" onClick={syncProjects} disabled={syncing}>
             <RefreshCw size={12} /> {syncing ? "同步中…" : "同步到最近项目"}
-          </button>
-          <button className="btn primary" onClick={newPool}>
-            <FolderPlus size={14} /> 新建人设池
           </button>
         </div>
       </div>
-      <p className="hint" style={{ margin: "0 0 10px", lineHeight: 1.7 }}>
-        分配只建立关系；已经打开的旧会话不会自动重读人设。由 Log Trace
-        启动的任务会把当前人设写进任务 prompt；你自己在豆包、Copilot
-        等界面里开的会话，需要在项目页给该 Agent 注入契约，或新开一个会话才会读到。
+      <p
+        className="muted small"
+        style={{
+          margin: "0 0 10px",
+          lineHeight: 1.7,
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+        title="分配只建立关系；旧会话不会自动重读，新会话或注入契约后才会读到。"
+      >
+        分配只建立关系；旧会话不会自动重读，新会话或注入契约后才会读到。
       </p>
 
       <div
         className={`persona-float-zone${dropClass(TARGET_UNASSIGNED)}`}
         data-agent-drop={TARGET_UNASSIGNED}
       >
-        <div className="float-zone-head">
-          <strong>无人设记忆状态</strong>
-          <span>
-            {unassigned.length} 个 Agent 未分配 · 越活跃的 Agent 游得越快
-          </span>
-        </div>
         {unassigned.length === 0 ? (
           <div className="float-empty">
             所有已安装 Agent 都已分配人设池。把池中的 Agent 拖回这里可恢复无人设状态。
@@ -630,77 +624,67 @@ export function Personas({
             </div>
           </div>
         ))}
-        {pools.length === 0 && (
-          <div className="pool-empty">
-            还没有人设池。点击右上角「新建人设池」，再把上方的 Agent 图标拖进去。
-          </div>
-        )}
+        <button className="pool-add" onClick={newPool} title="新建人设池">
+          <Plus size={22} />
+        </button>
       </div>
 
-      {pool ? (
+      {pool && (
         <div className="persona-layout" style={{ marginTop: 14 }}>
           <div className="panel persona-list">
             <div className="panel-head">
               <div className="panel-title">
                 <UserRound size={14} /> {pool.name}
               </div>
-              <div className="row">
-                <button className="btn ghost sm" onClick={attach} title="添加附件">
-                  <Paperclip size={12} />
-                </button>
-                <button className="btn ghost sm" onClick={newPersona}>
-                  <FilePlus2 size={12} /> 新建
-                </button>
-              </div>
             </div>
             <div className="panel-body persona-file-list">
-              {personaFiles.length === 0 ? (
-                <div className="muted small" style={{ padding: "8px 0" }}>
-                  还没有人设文件。点「新建」创建 PERSONA.md。
-                </div>
-              ) : (
-                personaFiles.map((f) => (
-                  <button
-                    key={f.name}
-                    className={`persona-item${selected === f.name ? " active" : ""}`}
-                    onClick={() => pickFile(pool, f)}
-                  >
-                    <FileText size={14} />
+              <div className="persona-section-label">
+                <span>人设文件</span>
+                <span className="count">{personaFiles.length}</span>
+              </div>
+              {personaFiles.map((f) => (
+                <button
+                  key={f.name}
+                  className={`persona-item${selected === f.name ? " active" : ""}`}
+                  onClick={() => pickFile(pool, f)}
+                >
+                  <FileText size={14} />
+                  <div>
+                    <strong>{f.name}</strong>
+                    <span>
+                      {Math.max(1, Math.round(f.size / 1024))} KB · {fmtDateTime(f.modified)}
+                    </span>
+                  </div>
+                </button>
+              ))}
+              <button className="persona-add" onClick={newPersona}>
+                <Plus size={14} /> 新建人设
+              </button>
+
+              <div className="persona-section-label">
+                <span>附件</span>
+                <span className="count">{attachments.length}</span>
+              </div>
+              {attachments.map((f) => (
+                <div
+                  key={f.name}
+                  className={`persona-item${selected === f.name ? " active" : ""}`}
+                >
+                  <button className="persona-open" onClick={() => pickFile(pool, f)}>
+                    <Paperclip size={13} />
                     <div>
                       <strong>{f.name}</strong>
-                      <span>
-                        {Math.max(1, Math.round(f.size / 1024))} KB · {fmtDateTime(f.modified)}
-                      </span>
+                      <span>{Math.max(1, Math.round(f.size / 1024))} KB</span>
                     </div>
                   </button>
-                ))
-              )}
-              <div className="nav-label" style={{ padding: "12px 4px 6px" }}>
-                附件
-              </div>
-              {attachments.length === 0 ? (
-                <div className="muted small" style={{ padding: "2px 0 6px" }}>
-                  可添加设定图、参考文档等附件。
+                  <button className="icon-btn" onClick={() => remove(f)} title="删除附件">
+                    <Trash2 size={12} />
+                  </button>
                 </div>
-              ) : (
-                attachments.map((f) => (
-                  <div
-                    key={f.name}
-                    className={`persona-item${selected === f.name ? " active" : ""}`}
-                  >
-                    <button className="persona-open" onClick={() => pickFile(pool, f)}>
-                      <Paperclip size={13} />
-                      <div>
-                        <strong>{f.name}</strong>
-                        <span>{Math.max(1, Math.round(f.size / 1024))} KB</span>
-                      </div>
-                    </button>
-                    <button className="icon-btn" onClick={() => remove(f)} title="删除附件">
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                ))
-              )}
+              ))}
+              <button className="persona-add" onClick={attach}>
+                <Paperclip size={14} /> 添加附件
+              </button>
             </div>
           </div>
 
@@ -708,16 +692,37 @@ export function Personas({
             <div className="panel-head">
               <div className="panel-title">
                 {current?.kind === "attachment" ? "附件信息" : "编辑人设"}
+                {current?.kind === "persona" && (
+                  <span className="persona-file-name" title={current.name}>
+                    {current.name}
+                  </span>
+                )}
+                {dirty && current?.kind !== "attachment" && (
+                  <span className="chip warn">未保存</span>
+                )}
               </div>
               <div className="row">
-                {current?.kind === "persona" && (
-                  <button className="btn ghost sm" onClick={() => remove(current)}>
-                    <Trash2 size={12} /> 删除
+                {current?.kind === "attachment" ? (
+                  <button className="btn sm" onClick={() => api.openPath(current.path)}>
+                    <FolderOpen size={12} /> 打开附件
                   </button>
+                ) : (
+                  <>
+                    {current?.kind === "persona" && (
+                      <button className="btn ghost sm" onClick={() => remove(current)}>
+                        <Trash2 size={12} /> 删除
+                      </button>
+                    )}
+                    <button
+                      className="btn primary sm"
+                      onClick={save}
+                      disabled={saving || loading || !dirty}
+                      title={!dirty ? "没有未保存的修改" : undefined}
+                    >
+                      <Save size={12} /> {saving ? "保存中…" : "保存"}
+                    </button>
+                  </>
                 )}
-                <button className="btn primary sm" onClick={save} disabled={saving || loading}>
-                  <Save size={12} /> {saving ? "保存中…" : "保存"}
-                </button>
               </div>
             </div>
             <div className="panel-body persona-editor-body">
@@ -736,13 +741,6 @@ export function Personas({
                       {shortPath(current.path, 64)}
                     </span>
                   </div>
-                  <button
-                    className="btn"
-                    style={{ marginTop: 12 }}
-                    onClick={() => api.openPath(current.path)}
-                  >
-                    打开附件
-                  </button>
                 </div>
               ) : (
                 <div className="persona-edit-form">
@@ -766,15 +764,13 @@ export function Personas({
                     disabled={loading}
                     placeholder="写下 AI 的身份、语气、长期偏好、边界…"
                   />
+                  <div className="persona-editor-foot">
+                    <span>{content.length} 字符</span>
+                    <span>{dirty ? "修改尚未保存" : "已保存"}</span>
+                  </div>
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      ) : (
-        <div className="panel" style={{ marginTop: 14 }}>
-          <div className="panel-body muted small">
-            还没有人设池。新建一个池后，把 Agent 拖进去，就能为它编写独立的人设与长期记忆。
           </div>
         </div>
       )}

@@ -7,7 +7,7 @@
 //! usage are kept with `observed = false` instead of being dropped, so reports
 //! can surface "unmetered" instead of silently under-reporting.
 
-use crate::models::{AgentUsage, ProjectUsage};
+use crate::models::{AgentUsage, ProjectUsage, UsagePoint};
 use crate::paths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -212,7 +212,63 @@ pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
 }
 
 pub fn project_summaries() -> Vec<ProjectUsage> {
-    summarize(&load_calls())
+    let calls = load_calls();
+    let mut out = summarize(&calls);
+    attach_series(&mut out, &calls, 30);
+    out
+}
+
+/// Attach a zero-filled daily series (oldest first) so the UI can draw a
+/// compact usage-over-time chart without another command.
+fn attach_series(out: &mut [ProjectUsage], calls: &[LlmCall], days: i64) {
+    use std::collections::BTreeMap;
+
+    let today = chrono::Local::now().date_naive();
+    let start = today - chrono::Duration::days(days.saturating_sub(1));
+    let mut per_project: HashMap<String, BTreeMap<String, (i64, usize)>> = HashMap::new();
+    for call in calls {
+        let Some(date) = call.timestamp.get(0..10) else {
+            continue;
+        };
+        let Ok(day) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
+            continue;
+        };
+        if day < start || day > today {
+            continue;
+        }
+        let project = if call.project.trim().is_empty() {
+            "未归属".to_string()
+        } else {
+            call.project.clone()
+        };
+        let total = call.total_tokens.max(call.input_tokens + call.output_tokens);
+        let slot = per_project
+            .entry(project)
+            .or_default()
+            .entry(date.to_string())
+            .or_insert((0, 0));
+        slot.0 += total;
+        slot.1 += 1;
+    }
+    for usage in out.iter_mut() {
+        let by_day = per_project.get(&usage.project);
+        let mut series = Vec::with_capacity(days as usize);
+        let mut day = start;
+        while day <= today {
+            let key = day.format("%Y-%m-%d").to_string();
+            let (tokens, calls) = by_day
+                .and_then(|map| map.get(&key))
+                .copied()
+                .unwrap_or((0, 0));
+            series.push(UsagePoint {
+                date: key,
+                tokens,
+                calls,
+            });
+            day += chrono::Duration::days(1);
+        }
+        usage.series = series;
+    }
 }
 
 #[cfg(test)]

@@ -12,15 +12,17 @@ import {
   RotateCcw,
   Save,
   Sparkles,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
-import type { SkillView, Snapshot, TodoView } from "../lib/types";
+import type { Attachment, SkillView, Snapshot, TodoView } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { Modal } from "../components/Modal";
-import { PtyTerminal } from "../components/PtyTerminal";
+import {
+  AttachmentChips,
+  AttachmentPreview,
+} from "../components/Attachments";
 import { fmtDateTime, projectLabel, timeAgo } from "../lib/format";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -54,7 +56,6 @@ export function Todos({
   const [filter, setFilter] = useState<"all" | "open" | "doing" | "done" | "failed">(
     "all",
   );
-  const [project, setProject] = useState("all");
   const dialog = useDialog();
   const [editing, setEditing] = useState<string>("");
   const [draft, setDraft] = useState("");
@@ -65,7 +66,7 @@ export function Todos({
   const [skillLibrary, setSkillLibrary] = useState<SkillView[]>([]);
   const [taskSaving, setTaskSaving] = useState(false);
   const [taskLoading, setTaskLoading] = useState(false);
-  const [terminalTodo, setTerminalTodo] = useState<TodoView | null>(null);
+  const [preview, setPreview] = useState<Attachment | null>(null);
 
   const counts = useMemo(
     () => ({
@@ -77,11 +78,9 @@ export function Todos({
     [snapshot.todos],
   );
 
-  const list = snapshot.todos.filter((t) => {
-    if (filter !== "all" && t.status !== filter) return false;
-    if (project !== "all" && t.project !== project) return false;
-    return true;
-  });
+  const list = snapshot.todos.filter(
+    (t) => filter === "all" || t.status === filter,
+  );
 
   const setStatus = async (todo: TodoView, status: "open" | "doing" | "done") => {
     setBusy(todo.id);
@@ -171,18 +170,6 @@ export function Todos({
   };
 
   const run = async (todo: TodoView) => {
-    let agentPreview = "读取中…";
-    try {
-      agentPreview = await api.previewTodoAgent(todo.id);
-    } catch {
-      agentPreview = "无法预览";
-    }
-    const ok = await dialog.confirm({
-      title: "立即执行待办",
-      message: `将使用：${agentPreview}\n\n优先使用项目登记的原 Agent，避免误用其他项目残留的 Claude Code 会话。\n\n${todo.content}\n\nCLI Agent 会以非交互方式执行；只有它按契约写入 todo_update done，待办才会结束。IDE Agent 会打开项目并复制任务，不会仅凭退出就判定完成。继续？`,
-      confirmText: "开始执行",
-    });
-    if (!ok) return;
     setBusy(todo.id);
     try {
       const message = await api.runTodo(todo.id);
@@ -247,46 +234,34 @@ export function Todos({
     }
   };
 
-  const projects = Array.from(new Set(snapshot.todos.map((t) => t.project)));
-
   return (
     <div>
-      <div className="toolbar">
-        <div className="toolbar-left">
-          <div className="chips-row">
-            {(
-              [
-                ["all", `全部 ${snapshot.todos.length}`],
-                ["failed", `执行失败 ${counts.failed}`],
-                ["doing", `进行中 ${counts.doing}`],
-                ["open", `未开始 ${counts.open}`],
-                ["done", `已完成 ${counts.done}`],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                className={`chip-btn${filter === k ? " active" : ""}`}
-                onClick={() => setFilter(k)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <select
-            className="select"
-            style={{ width: 170, padding: "6px 30px 6px 10px" }}
-            value={project}
-            onChange={(e) => setProject(e.target.value)}
-          >
-            <option value="all">全部项目</option>
-            {projects.map((p) => (
-              <option key={p} value={p} title={p}>
-                {projectLabel(snapshot.projects, p)}
-              </option>
-            ))}
-          </select>
+      <div className="todo-head">
+        <div className="todo-tabs" role="tablist">
+          {(
+            [
+              ["all", `全部 ${snapshot.todos.length}`],
+              ["failed", `执行失败 ${counts.failed}`],
+              ["doing", `进行中 ${counts.doing}`],
+              ["open", `未开始 ${counts.open}`],
+              ["done", `已完成 ${counts.done}`],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={filter === k}
+              className={`todo-tab${filter === k ? " active" : ""}`}
+              onClick={() => setFilter(k)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-        <div className="toolbar-right">
+        <div className="todo-head-actions">
+          <button className="btn primary sm" onClick={onQuickCapture}>
+            <ListTodo size={12} /> 新建待办
+          </button>
           {counts.failed > 0 && (
             <button
               className="btn ghost sm"
@@ -305,29 +280,24 @@ export function Todos({
               清理已完成 {counts.done}
             </button>
           )}
-          <button className="btn primary" onClick={onQuickCapture}>
-            <ListTodo size={14} /> 新建待办
-          </button>
         </div>
       </div>
 
       {snapshot.todos.length === 0 ? (
-        <div className="empty">
+        <div className="empty" style={{ marginTop: 16 }}>
           <div className="empty-icon">
             <ListTodo size={22} />
           </div>
           <h3>还没有待办</h3>
-          <p>
-            从速记窗口创建待办。未完成的待办会同步到项目的 Inbox（`.todos.md`），
-            Agent 下次会话可以读取，并通过 `todo_update` 回写进行中 / 完成状态。
-          </p>
+          <p style={{ maxWidth: 560 }}>从速记窗口创建待办，Agent 会自动回写状态。</p>
           <button className="btn primary" onClick={onQuickCapture}>
             新建待办
           </button>
         </div>
       ) : (
-        <div className="todo-list">
-          {list.map((todo) => (
+        <div className="todo-panel">
+          <div className="todo-list">
+            {list.map((todo) => (
             <div className={`todo-row ${todo.status}`} key={todo.id}>
               <button
                 className={`todo-check ${todo.status}`}
@@ -384,6 +354,10 @@ export function Todos({
                     {todo.content}
                   </div>
                 )}
+                <AttachmentChips
+                  items={todo.attachments ?? []}
+                  onPreview={setPreview}
+                />
                 <div className="todo-meta">
                   <span className="chip muted" title={todo.project}>
                     {projectLabel(snapshot.projects, todo.project)}
@@ -396,7 +370,7 @@ export function Todos({
                     {todo.executorAgent
                       ? snapshot.agents.find((a) => a.id === todo.executorAgent)?.name ||
                         todo.executorAgent
-                      : "自动"}
+                      : "项目默认"}
                   </span>
                   <span className={`todo-status ${todo.status}`}>{STATUS_LABEL[todo.status]}</span>
                   {todo.source === "agent" && <span className="chip violet">Agent 更新</span>}
@@ -413,37 +387,10 @@ export function Todos({
                   className="btn sm ok"
                   onClick={() => run(todo)}
                   disabled={busy === todo.id}
-                  title="按项目原有的 Agent 执行"
+                  title="直接按项目默认 Agent 执行"
                 >
                   <Rocket size={12} /> {todo.status === "failed" ? "重试" : "执行"}
                 </button>
-                {todo.status === "doing" && (
-                  <button
-                    className="btn ghost sm"
-                    onClick={() => setTerminalTodo(todo)}
-                    title="查看 PTY 实时输出并输入指令"
-                  >
-                    <Terminal size={12} /> 终端
-                  </button>
-                )}
-                {todo.status === "doing" && (
-                  <button
-                    className="btn ghost sm danger"
-                    disabled={busy === todo.id}
-                    onClick={async () => {
-                      try {
-                        const message = await api.stopTodo(todo.id);
-                        notify("ok", message);
-                        await refresh();
-                      } catch (e) {
-                        notify("error", errText(e));
-                      }
-                    }}
-                    title="停止 Log Trace 启动的 CLI 进程；IDE/桌面 Agent 请在应用内停止"
-                  >
-                    <X size={12} /> 停止
-                  </button>
-                )}
                 {todo.status !== "done" && (
                   <button
                     className="btn ghost sm"
@@ -498,14 +445,15 @@ export function Todos({
             </div>
           ))}
           {list.length === 0 && (
-            <div className="muted small" style={{ padding: "28px 0", textAlign: "center" }}>
-              当前筛选下没有待办。
-            </div>
-          )}
+              <div className="muted small" style={{ padding: "28px 0", textAlign: "center" }}>
+                当前筛选下没有待办。
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      <div className="hint" style={{ marginTop: 18, lineHeight: 1.7 }}>
+      <div className="muted small" style={{ marginTop: 18, lineHeight: 1.7 }}>
         状态回写：Agent 按契约写 <span className="mono">todo_update doing/done</span>；
         「执行」与「AI 拆解并派发」都只认账本里的 done，不认进程退出码。AI 只多做一步拆解与监督，
         真正干活仍然是项目自己的 Agent。
@@ -578,14 +526,7 @@ export function Todos({
           </p>
         </Modal>
       )}
-      {terminalTodo && (
-        <PtyTerminal
-          todoId={terminalTodo.id}
-          title={terminalTodo.content.slice(0, 40)}
-          onClose={() => setTerminalTodo(null)}
-          notify={notify}
-        />
-      )}
+      <AttachmentPreview item={preview} onClose={() => setPreview(null)} />
     </div>
   );
 }

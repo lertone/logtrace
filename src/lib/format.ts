@@ -1,3 +1,11 @@
+export function fmtDuration(minutes: number): string {
+  if (!minutes || minutes <= 0) return "—";
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = minutes / 60;
+  if (hours < 24) return `${hours.toFixed(1)} 小时`;
+  return `${(hours / 24).toFixed(1)} 天`;
+}
+
 export function timeAgo(iso: string): string {
   if (!iso) return "—";
   const t = new Date(iso).getTime();

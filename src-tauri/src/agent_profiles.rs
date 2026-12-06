@@ -1,0 +1,325 @@
+use crate::paths;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Declarative description of where an Agent reads instructions and skills.
+///
+/// Log Trace only writes to these surfaces; it never reads them at runtime.
+/// Built-in profiles cover known vendors. Users can add or override entries in
+/// `~/.agent-ledger/agent-profiles.json` for Agents we do not ship yet.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub detect_paths: Vec<String>,
+    #[serde(default)]
+    pub global_instructions: Vec<String>,
+    #[serde(default)]
+    pub project_rules: Vec<String>,
+    #[serde(default)]
+    pub skills_dirs: Vec<String>,
+    #[serde(default = "default_rule_format")]
+    pub rule_format: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn default_rule_format() -> String {
+    "md".into()
+}
+
+fn profile(
+    id: &str,
+    name: &str,
+    detect_paths: &[&str],
+    global_instructions: &[&str],
+    project_rules: &[&str],
+    skills_dirs: &[&str],
+    rule_format: &str,
+    notes: &str,
+) -> AgentProfile {
+    AgentProfile {
+        id: id.into(),
+        name: name.into(),
+        detect_paths: detect_paths.iter().map(|s| s.to_string()).collect(),
+        global_instructions: global_instructions.iter().map(|s| s.to_string()).collect(),
+        project_rules: project_rules.iter().map(|s| s.to_string()).collect(),
+        skills_dirs: skills_dirs.iter().map(|s| s.to_string()).collect(),
+        rule_format: rule_format.into(),
+        notes: notes.into(),
+    }
+}
+
+/// Known vendors. Paths are best-effort defaults, filtered at write time by
+/// whether the parent directory actually exists, so an uninstalled Agent is
+/// never given a new config tree.
+fn builtin() -> Vec<AgentProfile> {
+    vec![
+        profile(
+            "claude-code",
+            "Claude Code",
+            &["~/.claude"],
+            &["~/.claude/CLAUDE.md"],
+            &[],
+            &["~/.claude/skills"],
+            "md",
+            "全局 instructions + 原生 skills",
+        ),
+        profile(
+            "codex",
+            "Codex",
+            &["~/.codex"],
+            &["~/.codex/AGENTS.md"],
+            &[],
+            &["~/.codex/skills"],
+            "md",
+            "全局 instructions + 原生 skills",
+        ),
+        profile(
+            "gemini-cli",
+            "Gemini CLI",
+            &["~/.gemini"],
+            &["~/.gemini/GEMINI.md"],
+            &[],
+            &[],
+            "md",
+            "全局 instructions；未确认原生 skills 目录",
+        ),
+        profile(
+            "opencode",
+            "OpenCode",
+            &["~/.config/opencode"],
+            &["~/.config/opencode/AGENTS.md"],
+            &[],
+            &["~/.config/opencode/skills"],
+            "md",
+            "全局 instructions + 原生 skills",
+        ),
+        profile(
+            "qwen",
+            "Qwen Code",
+            &["~/.qwen"],
+            &["~/.qwen/QWEN.md"],
+            &[],
+            &[],
+            "md",
+            "全局 instructions；未确认原生 skills 目录",
+        ),
+        profile(
+            "workbuddy",
+            "WorkBuddy",
+            &["~/.workbuddy", "~/.workbuddy-ai"],
+            &["~/.workbuddy/MEMORY.md", "~/.workbuddy-ai/MEMORY.md"],
+            &[],
+            &[],
+            "md",
+            "全局 memory；未确认原生 skills 目录",
+        ),
+        profile(
+            "codebuddy",
+            "CodeBuddy",
+            &["~/.codebuddy"],
+            &[],
+            &[],
+            &["~/.codebuddy/skills"],
+            "md",
+            "原生 skills；人设走项目 CODEBUDDY.md",
+        ),
+        profile(
+            "trae",
+            "Trae",
+            &["~/.trae"],
+            &[],
+            &[".trae/rules"],
+            &["~/.trae/skills"],
+            "md",
+            "项目规则 + 用户级原生 skills",
+        ),
+        profile(
+            "trae-cn",
+            "Trae CN",
+            &["~/.trae-cn"],
+            &[],
+            &[".trae/rules"],
+            &["~/.trae-cn/skills"],
+            "md",
+            "项目规则 + 用户级原生 skills（会进 <available_skills>）",
+        ),
+        profile(
+            "qoder",
+            "Qoder",
+            &["~/.qoder"],
+            &[],
+            &[".qoder/rules"],
+            &[],
+            "md",
+            "项目规则；未确认原生 skills 目录",
+        ),
+        profile(
+            "qoder-cn",
+            "Qoder CN",
+            &["~/.qoder"],
+            &[],
+            &[".qoder/rules"],
+            &[],
+            "md",
+            "项目规则；未确认原生 skills 目录",
+        ),
+        profile(
+            "tongyi-lingma",
+            "通义灵码",
+            &["~/.lingma"],
+            &[],
+            &[".lingma/rules"],
+            &[],
+            "md",
+            "项目规则；未确认原生 skills 目录",
+        ),
+        profile(
+            "cursor",
+            "Cursor",
+            &["~/.cursor"],
+            &[],
+            &[".cursor/rules"],
+            &[],
+            "mdc",
+            "项目 .mdc 规则；原生 skills 未确认",
+        ),
+    ]
+}
+
+pub fn profiles_file() -> PathBuf {
+    paths::ledger_home().join("agent-profiles.json")
+}
+
+pub fn user_profiles() -> Vec<AgentProfile> {
+    let Ok(text) = std::fs::read_to_string(profiles_file()) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<AgentProfile>>(&text).unwrap_or_default()
+}
+
+/// Built-in profiles plus user overrides. A user entry with the same id
+/// replaces the built-in one; a new id adds a profile without a code change.
+pub fn all() -> Vec<AgentProfile> {
+    let mut list = builtin();
+    for item in user_profiles() {
+        if item.id.trim().is_empty() {
+            continue;
+        }
+        if let Some(existing) = list.iter_mut().find(|p| p.id == item.id) {
+            *existing = item;
+        } else {
+            list.push(item);
+        }
+    }
+    list
+}
+
+pub fn get(id: &str) -> Option<AgentProfile> {
+    all().into_iter().find(|p| p.id == id)
+}
+
+pub fn expand_path(raw: &str) -> Option<PathBuf> {
+    expand(raw)
+}
+
+fn expand(raw: &str) -> Option<PathBuf> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let home = paths::home();
+    if let Some(rest) = text
+        .strip_prefix("~/")
+        .or_else(|| text.strip_prefix("~\\"))
+    {
+        return Some(home.join(rest));
+    }
+    if let Some(rest) = text
+        .strip_prefix("$HOME/")
+        .or_else(|| text.strip_prefix("$HOME\\"))
+    {
+        return Some(home.join(rest));
+    }
+    if let Some(rest) = text
+        .strip_prefix("%USERPROFILE%/")
+        .or_else(|| text.strip_prefix("%USERPROFILE%\\"))
+    {
+        return Some(home.join(rest));
+    }
+    Some(PathBuf::from(text))
+}
+
+/// Files that exist in a vendor-created config root. Callers only write into
+/// these paths, so an uninstalled Agent never gets an invented directory tree.
+pub fn global_instruction_paths(id: &str) -> Vec<PathBuf> {
+    let Some(profile) = get(id) else {
+        return Vec::new();
+    };
+    profile
+        .global_instructions
+        .iter()
+        .filter_map(|raw| expand(raw))
+        .filter(|path| path.parent().map(|dir| dir.is_dir()).unwrap_or(false))
+        .collect()
+}
+
+pub fn project_rule_dirs(id: &str) -> Vec<String> {
+    get(id).map(|p| p.project_rules).unwrap_or_default()
+}
+
+pub fn skills_dirs(id: &str) -> Vec<PathBuf> {
+    let Some(profile) = get(id) else {
+        return Vec::new();
+    };
+    profile
+        .skills_dirs
+        .iter()
+        .filter_map(|raw| expand(raw))
+        .filter(|path| path.parent().map(|dir| dir.is_dir()).unwrap_or(false))
+        .collect()
+}
+
+pub fn rule_format(id: &str) -> String {
+    get(id)
+        .map(|p| p.rule_format)
+        .unwrap_or_else(|| "md".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::builtin;
+
+    fn profile(id: &str) -> Option<super::AgentProfile> {
+        builtin().into_iter().find(|p| p.id == id)
+    }
+
+    #[test]
+    fn trae_cn_uses_its_native_user_skills_directory() {
+        let trae = profile("trae-cn").unwrap();
+        assert!(trae.skills_dirs.iter().any(|path| path.contains(".trae-cn")));
+        assert!(trae.project_rules.iter().any(|path| path == ".trae/rules"));
+    }
+
+    #[test]
+    fn workbuddy_has_global_memory_targets() {
+        let workbuddy = profile("workbuddy").unwrap();
+        assert!(workbuddy
+            .global_instructions
+            .iter()
+            .any(|path| path.ends_with("MEMORY.md")));
+    }
+
+    #[test]
+    fn unknown_agents_are_not_guessed() {
+        assert!(profile("totally-unknown-agent").is_none());
+    }
+
+    #[test]
+    fn cursor_uses_mdc_project_rules() {
+        let cursor = profile("cursor").unwrap();
+        assert_eq!(cursor.rule_format, "mdc");
+    }
+}

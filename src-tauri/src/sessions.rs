@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -145,7 +146,7 @@ fn parse_claude_file(path: &Path) -> Option<AgentSession> {
     let mut count = 0usize;
     let mut line = String::new();
     let mut lines = 0;
-    while reader.read_line(&mut line).ok()? > 0 {
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
         lines += 1;
         if lines > 400 {
             break;
@@ -212,7 +213,7 @@ fn parse_qoder_file(path: &Path, agent_id: &str, agent_name: &str) -> Option<Age
     let mut tokens = 0i64;
     let mut lines = 0usize;
     let mut line = String::new();
-    while reader.read_line(&mut line).ok()? > 0 {
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
         lines += 1;
         if lines > 200 {
             break;
@@ -390,7 +391,7 @@ fn parse_workbuddy_file(path: &Path, agent_id: &str, agent_name: &str) -> Option
     let mut count = 0usize;
     let mut line = String::new();
     let mut lines = 0;
-    while reader.read_line(&mut line).ok()? > 0 {
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
         lines += 1;
         if lines > 400 {
             break;
@@ -1855,6 +1856,25 @@ mod tests {
         assert_eq!(sum_cindy_tokens(&cindy), 45);
         let _ = fs::remove_file(&cindy);
     }
+
+    #[test]
+    fn session_minutes_exclude_idle_gaps_over_ten_minutes() {
+        let path = std::env::temp_dir().join(format!(
+            "logtrace-idle-{}-{}.jsonl",
+            std::process::id(),
+            chrono::Local::now().timestamp_millis()
+        ));
+        let body = concat!(
+            "{\"timestamp\":\"2026-12-06T10:00:00Z\"}\n",
+            "{\"timestamp\":\"2026-12-06T10:05:00Z\"}\n",
+            "{\"timestamp\":\"2026-12-06T10:35:00Z\"}\n"
+        );
+        fs::write(&path, body).unwrap();
+        // 5 minutes in the first cluster + 1 minute credit for each of the two
+        // clusters; the 30-minute gap itself is dropped.
+        assert_eq!(active_minutes(&path, 35), 7);
+        let _ = fs::remove_file(&path);
+    }
 }
 
 pub fn scan() -> Vec<AgentSession> {
@@ -2002,6 +2022,202 @@ pub fn scan() -> Vec<AgentSession> {
     out.truncate(800);
     if let Ok(mut c) = cache().lock() {
         *c = Some((Instant::now(), out.clone()));
+    }
+    out
+}
+
+/// Non-blocking session list for snapshot builds. A cold cache returns an empty
+/// list while a background thread scans; stale data is returned immediately
+/// and refreshed asynchronously. This keeps the workbench responsive instead of
+/// freezing for 10-15 seconds on the first snapshot.
+pub fn scan_fast() -> Vec<AgentSession> {
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
+    let cached = cache().lock().ok().and_then(|guard| guard.as_ref().cloned());
+    if let Some((at, list)) = &cached {
+        if at.elapsed() < Duration::from_secs(30) {
+            return list.clone();
+        }
+    }
+    if !REFRESHING.swap(true, Ordering::Relaxed) {
+        std::thread::spawn(|| {
+            let _ = scan();
+            REFRESHING.store(false, Ordering::Relaxed);
+        });
+    }
+    cached.map(|(_, list)| list).unwrap_or_default()
+}
+
+/// One local session's wall-clock duration, used for project work-time totals.
+pub struct SessionWork {
+    pub project: String,
+    pub cwd: String,
+    pub minutes: i64,
+    pub updated_at: String,
+}
+
+/// Project processing time is the sum of local Agent session durations, not
+/// the todo lifecycle. File creation time marks the session start; modification
+/// time marks the last write. Database-backed sessions are skipped because the
+/// DB file is shared by many sessions and would overstate the span.
+pub fn work_spans_fast() -> Vec<SessionWork> {
+    work_spans_from(scan_fast())
+}
+
+/// A gap longer than this is treated as away-from-keyboard and not counted.
+const IDLE_GAP_SECONDS: i64 = 600;
+/// Parsed session files are cached by (mtime, size) because snapshot builds
+/// happen often and transcripts can be large.
+fn work_cache() -> &'static Mutex<HashMap<String, (u64, u64, i64)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (u64, u64, i64)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn timestamp_of(line: &str) -> Option<i64> {
+    for key in ["timestamp", "created_at", "createdAt", "time", "updated_at"] {
+        let pattern = format!("\"{key}\"");
+        let Some(pos) = line.find(&pattern) else {
+            continue;
+        };
+        let rest = &line[pos + pattern.len()..];
+        let Some(rest) = rest.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('"') else {
+            continue;
+        };
+        let Some(end) = rest.find('"') else {
+            continue;
+        };
+        let raw = &rest[..end];
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+            return Some(dt.timestamp());
+        }
+        for shape in [
+            "%Y-%m-%dT%H:%M:%S%.f",
+            "%Y-%m-%d %H:%M:%S%.f",
+            "%Y-%m-%dT%H:%M:%S",
+            "%Y-%m-%d %H:%M:%S",
+        ] {
+            if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(raw, shape) {
+                return Some(dt.and_utc().timestamp());
+            }
+        }
+    }
+    None
+}
+
+/// Count only active minutes: merge messages that are at most 10 minutes apart
+/// and drop the gaps in between. A file without readable timestamps keeps its
+/// wall-clock span so unknown formats still produce a number.
+fn active_minutes(path: &Path, span_minutes: i64) -> i64 {
+    if span_minutes <= 0 {
+        return 0;
+    }
+    let Ok(meta) = fs::metadata(path) else {
+        return span_minutes;
+    };
+    let size = meta.len();
+    let stamp = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key = path.to_string_lossy().to_string();
+    if let Ok(cache) = work_cache().lock() {
+        if let Some((cached_stamp, cached_size, minutes)) = cache.get(&key) {
+            if *cached_stamp == stamp && *cached_size == size {
+                return *minutes;
+            }
+        }
+    }
+    let minutes = if size == 0 || size > 64 * 1024 * 1024 {
+        span_minutes
+    } else {
+        let mut stamps: Vec<i64> = Vec::new();
+        if let Ok(file) = File::open(path) {
+            for line in BufReader::new(file).lines().map_while(Result::ok) {
+                if let Some(value) = timestamp_of(&line) {
+                    stamps.push(value);
+                    if stamps.len() > 200_000 {
+                        break;
+                    }
+                }
+            }
+        }
+        if stamps.len() < 2 {
+            span_minutes
+        } else {
+            stamps.sort_unstable();
+            let mut active = 0i64;
+            let mut clusters = 1i64;
+            let mut cluster_start = stamps[0];
+            let mut previous = stamps[0];
+            for current in stamps.iter().skip(1).copied() {
+                if current - previous > IDLE_GAP_SECONDS {
+                    active += (previous - cluster_start).max(0);
+                    clusters += 1;
+                    cluster_start = current;
+                }
+                previous = current;
+            }
+            active += (previous - cluster_start).max(0);
+            // One minute of credit per active cluster keeps short prompts from
+            // collapsing to zero without inflating long conversations.
+            let total = active / 60 + clusters;
+            total.clamp(1, span_minutes.min(720))
+        }
+    };
+    if let Ok(mut cache) = work_cache().lock() {
+        cache.insert(key, (stamp, size, minutes));
+        if cache.len() > 2000 {
+            cache.clear();
+        }
+    }
+    minutes
+}
+
+fn work_spans_from(sessions: Vec<AgentSession>) -> Vec<SessionWork> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for session in sessions {
+        let path = Path::new(&session.source);
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "db" | "sqlite" | "sqlite3" | "vscdb") {
+            continue;
+        }
+        let key = path.to_string_lossy().to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            continue;
+        };
+        let (Ok(created), Ok(modified)) = (meta.created(), meta.modified()) else {
+            continue;
+        };
+        let Ok(span) = modified.duration_since(created) else {
+            continue;
+        };
+        let minutes = (span.as_secs() / 60) as i64;
+        // A session file copied from elsewhere can report days; ignore those
+        // outliers instead of inflating the project total.
+        if !(1..=720).contains(&minutes) {
+            continue;
+        }
+        let minutes = active_minutes(path, minutes);
+        out.push(SessionWork {
+            project: session.project,
+            cwd: session.cwd,
+            minutes,
+            updated_at: session.updated_at,
+        });
     }
     out
 }

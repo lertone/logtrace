@@ -1,0 +1,113 @@
+/* 总览页：顶部数据段悬停高亮 + 项目账本长按拖拽排序。
+   仅使用 styles.css 的中性色变量，不引入蓝紫主色或外发光。 */
+
+/* ---------- 顶部 4 个数据段 ---------- */
+
+.overview-main .stat-strip {
+  overflow: visible;
+}
+
+.overview-main .stat-seg {
+  position: relative;
+  border-radius: 0;
+  transition: background-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+
+.overview-main .stat-seg:first-child {
+  border-top-left-radius: calc(var(--radius) - 1px);
+  border-bottom-left-radius: calc(var(--radius) - 1px);
+}
+
+.overview-main .stat-seg:last-child {
+  border-top-right-radius: calc(var(--radius) - 1px);
+  border-bottom-right-radius: calc(var(--radius) - 1px);
+}
+
+.overview-main .stat-seg:hover,
+.overview-main .stat-seg:focus-within {
+  z-index: 1;
+  background: rgba(255, 255, 255, 0.038);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.overview-main .stat-seg.stat-seg-btn:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.overview-main .stat-seg.stat-seg-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* ---------- 项目卡片拖拽 ---------- */
+
+/* 选择器比 styles.css 的基础规则多一级，避免样式注入顺序影响覆盖。 */
+.overview-main .project-card {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  transition: border-color 0.14s ease, background 0.14s ease, opacity 0.16s ease;
+}
+
+.project-grip {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: 2px;
+  color: var(--text-3);
+  opacity: 0.5;
+  transition: color 0.14s ease, opacity 0.14s ease;
+}
+
+.overview-main .project-card:hover .project-grip {
+  color: var(--text-2);
+  opacity: 0.95;
+}
+
+/* 原位占位：半透明 + 虚线强调边框，拖起的克隆浮层覆盖在其上。 */
+.overview-main .project-card.is-dragging,
+.overview-main .project-card.is-dragging:hover {
+  opacity: 0.3;
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.015);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.035);
+}
+
+body.lt-overview-dragging,
+body.lt-overview-dragging * {
+  cursor: grabbing !important;
+}
+
+/* 拖动期间不响应普通悬停，避免和目标插槽的强调边框混淆。 */
+body.lt-overview-dragging .project-card:not(.is-dragging):hover {
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+/* ---------- 跟随指针的拖拽浮层 ---------- */
+
+body .project-drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1200;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  box-shadow: 0 22px 52px rgba(0, 0, 0, 0.58), 0 4px 14px rgba(0, 0, 0, 0.42);
+  transform-origin: top left;
+  pointer-events: none;
+  will-change: transform;
+  content-visibility: visible;
+  contain: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body .project-drag-ghost button,
+body .project-drag-ghost .card-action {
+  pointer-events: none;
+}

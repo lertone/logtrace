@@ -5,7 +5,7 @@ use crate::github;
 use crate::injector;
 use crate::ledger;
 use crate::models::{
-    ActionResult, AgentSession, AppInfo, AssistantTaskView, CleanupResult, Config,
+    ActionResult, AgentSession, AppInfo, AssistantTaskView, Attachment, CleanupResult, Config,
     DevCleanupItem, DevCleanupResult, DiscoveredProject, GithubConfigView, GithubRepoData,
     GitCommit, GuardResult, HookInstallResult, InjectionRecord, LedgerEntry, ManagerAction,
     ManagerReply, PersonaFile, Project, ProposalState, ScanReport, SkillView, Snapshot, Stats,
@@ -65,7 +65,7 @@ pub async fn get_snapshot() -> Result<Snapshot, String> {
         .map_err(|e| format!("读取快照失败：{e}"))?
 }
 
-fn build_snapshot() -> Result<Snapshot, String> {
+pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
     let entries_all = ledger::load_entries();
     // 逐文件的工作区变更不再作为账本记录展示。累计记录只统计真正的任务汇总、
     // 用户速记、提交结果和安全事件，避免账本被文件级事件淹没。
@@ -136,15 +136,19 @@ fn build_snapshot() -> Result<Snapshot, String> {
         ledger_path: paths::ledger_file().to_string_lossy().into_owned(),
         usage,
         timing,
+        gateway_hijack: crate::gateway_hijack::status(),
     })
 }
 
 /// Todo cycle time per project: created_at -> done. This is derivable from the
 /// ledger, so it works for every project without extra instrumentation.
+/// Session work time is separate: it is the summed duration of local Agent
+/// session logs whose cwd is inside the project.
 fn build_timings(
     projects: &[Project],
     todos: &[crate::models::TodoView],
 ) -> Vec<crate::models::ProjectTiming> {
+    let work = crate::sessions::work_spans_fast();
     let mut out = Vec::new();
     for project in projects {
         let mut open = 0usize;
@@ -178,7 +182,27 @@ fn build_timings(
                 last_minutes = minutes;
             }
         }
-        if open + doing + done == 0 {
+        let base = project
+            .path
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+        let mut session_minutes = 0i64;
+        let mut session_count = 0usize;
+        let mut last_session_at = String::new();
+        for span in work.iter().filter(|s| {
+            let cwd = s.cwd.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+            (!cwd.is_empty()
+                && (cwd == base || cwd.starts_with(&format!("{base}\\"))))
+                || (!s.project.is_empty() && s.project == project.name)
+        }) {
+            session_minutes += span.minutes;
+            session_count += 1;
+            if span.updated_at > last_session_at {
+                last_session_at = span.updated_at.clone();
+            }
+        }
+        if open + doing + done == 0 && session_count == 0 {
             continue;
         }
         out.push(crate::models::ProjectTiming {
@@ -190,12 +214,16 @@ fn build_timings(
             avg_minutes: if counted > 0 { total_minutes / counted } else { 0 },
             last_done_at: last_at,
             last_minutes,
+            session_minutes,
+            session_count,
+            last_session_at,
         });
     }
     out.sort_by(|a, b| {
         b.doing_todos
             .cmp(&a.doing_todos)
             .then(b.open_todos.cmp(&a.open_todos))
+            .then(b.session_minutes.cmp(&a.session_minutes))
             .then(b.avg_minutes.cmp(&a.avg_minutes))
     });
     out
@@ -370,7 +398,13 @@ pub fn trash_project(id: String, delete_files: bool) -> Result<String, String> {
         let home = paths::home().to_string_lossy().replace('/', "\\").to_lowercase();
         let is_drive_root = normalized.len() <= 2 && normalized.ends_with(':');
         if !path.is_dir() {
-            return Err("项目目录不存在，无法移入回收站".into());
+            // The folder may already be gone. Removing the registration must
+            // still work, otherwise the project card can never be cleared.
+            let removed = ledger::purge_project(&project.name).unwrap_or(0);
+            projects::remove_project(&id)?;
+            return Ok(format!(
+                "项目目录已不存在；已移除登记，并删除 {removed} 条账本记录（账本已备份）。"
+            ));
         }
         if is_drive_root || normalized == home || normalized.is_empty() {
             return Err("拒绝删除磁盘根目录或用户主目录".into());
@@ -523,13 +557,28 @@ pub fn inject_contract(
 }
 
 #[tauri::command]
-pub fn append_note(project_id: String, kind: String, content: String) -> Result<LedgerEntry, String> {
+pub fn import_attachments(paths: Vec<String>) -> Result<Vec<Attachment>, String> {
+    crate::attachments::import_many(&paths)
+}
+
+#[tauri::command]
+pub fn append_note(
+    project_id: String,
+    kind: String,
+    content: String,
+    attachments: Option<Vec<Attachment>>,
+) -> Result<LedgerEntry, String> {
     if content.trim().is_empty() {
         return Err("内容不能为空".into());
     }
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
     let kind = if kind == "todo" { "todo" } else { "quick_note" };
-    let entry = ledger::append_quick_note(&project.name, kind, content.trim())?;
+    let entry = ledger::append_quick_note_with(
+        &project.name,
+        kind,
+        content.trim(),
+        attachments.unwrap_or_default(),
+    )?;
     let all = ledger::load_entries();
     let view = todos::build(&all);
     let _ = todos::sync_project_file(&project.name, &view);
@@ -671,7 +720,7 @@ fn clipboard_task_text(
     extra: &str,
 ) -> String {
     format!(
-        "Log Trace 待办 todo:{id}\n项目：{project}\n目录：{path}\n{extra}\n任务：{content}\n\n完成后：\n1. 在项目根目录写 .logtrace/todo-{id}.json，内容 {{\"status\":\"done\",\"summary\":\"一句话结果\"}}\n2. 向 ~/.agent-ledger/ledger.jsonl 追加一行 {{\"type\":\"todo_update\",\"project\":\"{project}\",\"agent\":\"<你的名称>\",\"todo_id\":\"{id}\",\"status\":\"done\"}}\n不要 commit / push。",
+        "Log Trace 待办 todo:{id}\n项目：{project}\n目录：{path}\n{extra}\n任务：{content}\n\n完成后：\n1. 在项目根目录写 .logtrace/todo-{id}.json，内容 {{\"status\":\"done\",\"summary\":\"一句话结果\"}}\nLog Trace 会自动把它合并成 todo_update；不要重复写 ledger.jsonl，也不要 commit / push。",
         id = todo_id,
         project = project.name,
         path = project.path,
@@ -742,6 +791,22 @@ fn consume_project_result(todo_id: &str, project_path: &str, project_name: &str)
     true
 }
 
+/// Emit one completion toast per todo. Manual and AI-supervised watchers can
+/// both observe the same todo_update, so duplicates are filtered here.
+fn emit_todo_done(app: &tauri::AppHandle, todo_id: &str, project: &str, content: &str) {
+    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
+    if let Ok(mut set) = seen.lock() {
+        if !set.insert(todo_id.to_string()) {
+            return;
+        }
+    }
+    let _ = app.emit(
+        "todo-done",
+        serde_json::json!({ "id": todo_id, "project": project, "content": content }),
+    );
+}
+
 /// Watch the project result file for GUI agents (Copilot, Doubao, IDE chats)
 /// that never get a CLI exit marker. Stops as soon as the todo is done.
 fn watch_project_result(
@@ -755,11 +820,20 @@ fn watch_project_result(
             std::thread::sleep(std::time::Duration::from_secs(4));
             let entries = ledger::load_entries();
             match todos::build(&entries).into_iter().find(|t| t.id == todo_id) {
-                Some(t) if t.status == "done" => return,
+                Some(t) if t.status == "done" => {
+                    emit_todo_done(&app, &todo_id, &project_name, &t.content);
+                    return;
+                }
                 None => return,
                 _ => {}
             }
             if consume_project_result(&todo_id, &project_path, &project_name) {
+                if let Some(t) = todos::build(&ledger::load_entries())
+                    .into_iter()
+                    .find(|t| t.id == todo_id)
+                {
+                    emit_todo_done(&app, &todo_id, &project_name, &t.content);
+                }
                 let _ = app.emit("ledger-changed", ());
                 return;
             }
@@ -767,41 +841,85 @@ fn watch_project_result(
     });
 }
 
-fn running_children() -> &'static Mutex<HashMap<String, u32>> {
-    static RUNNING: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
-    RUNNING.get_or_init(|| Mutex::new(HashMap::new()))
+#[tauri::command]
+pub fn gateway_status() -> crate::gateway::GatewayStatus {
+    crate::gateway::status()
 }
 
 #[tauri::command]
-pub fn stop_todo(todo_id: String) -> Result<String, String> {
-    if crate::pty::stop(&todo_id).is_ok() {
-        let _ = todos::update(&todo_id, "failed", None);
-        return Ok("已停止 PTY 中的 CLI Agent；待办标记为失败，可重试。".into());
+pub fn gateway_hijack_status() -> crate::gateway_hijack::HijackStatus {
+    crate::gateway_hijack::status()
+}
+
+#[tauri::command]
+pub fn gateway_hijack_enable(
+    window: tauri::WebviewWindow,
+    port: Option<u16>,
+) -> Result<crate::gateway_hijack::HijackStatus, String> {
+    require_main_window(&window)?;
+    let config = ledger::load_config();
+    let port = port.unwrap_or(config.gateway_port);
+    if !crate::gateway::status().running {
+        crate::gateway::start(port)?;
     }
-    let pid = running_children()
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(&todo_id))
-        .ok_or("没有找到正在运行的进程（IDE/桌面 Agent 需要在该应用里停止）")?;
-    let mut cmd = std::process::Command::new("taskkill");
-    cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+    crate::gateway_hijack::enable(port)
+}
+
+#[tauri::command]
+pub fn gateway_hijack_disable(
+    window: tauri::WebviewWindow,
+) -> Result<crate::gateway_hijack::HijackStatus, String> {
+    require_main_window(&window)?;
+    crate::gateway_hijack::disable()
+}
+
+/// Ask Windows for an elevated one-shot firewall rule for the companion port.
+#[tauri::command]
+pub fn open_companion_firewall(window: tauri::WebviewWindow) -> Result<String, String> {
+    require_main_window(&window)?;
+    let port = ledger::load_config().companion_port;
+    let scripts = paths::ledger_home().join("scripts");
+    fs::create_dir_all(&scripts).map_err(|e| format!("创建脚本目录失败：{e}"))?;
+    let script_path = scripts.join("allow-companion-firewall.ps1");
+    let script = format!(
+        "$name = 'Log Trace Companion ({port})'\nRemove-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue\nNew-NetFirewallRule -DisplayName $name -Direction Inbound -LocalPort {port} -Protocol TCP -Action Allow -Profile Private\nWrite-Host 'Log Trace 防火墙规则已添加' -ForegroundColor Green\nStart-Sleep -Seconds 2\n"
+    );
+    fs::write(&script_path, script).map_err(|e| format!("写入防火墙脚本失败：{e}"))?;
+    let escaped = script_path.to_string_lossy().replace('\'', "''");
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-Command",
+        &format!(
+            "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped}'"
+        ),
+    ]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd.output().map_err(|e| format!("停止进程失败：{e}"))?;
-    let _ = todos::update(&todo_id, "failed", None);
-    Ok(if out.status.success() {
-        format!("已停止该待办的 CLI 进程（PID {pid}）；待办标记为失败，可重试。")
-    } else {
-        format!("进程可能已退出（PID {pid}）；待办已标记为失败。")
-    })
+    cmd.spawn().map_err(|e| format!("请求管理员权限失败：{e}"))?;
+    Ok("已请求管理员权限；请在 UAC 弹窗中允许，规则只对专用网络开放伴侣端口".into())
 }
 
 #[tauri::command]
-pub fn gateway_status() -> crate::gateway::GatewayStatus {
-    crate::gateway::status()
+pub fn companion_status() -> crate::companion::CompanionStatus {
+    crate::companion::status()
+}
+
+#[tauri::command]
+pub fn companion_restart(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<crate::companion::CompanionStatus, String> {
+    require_main_window(&window)?;
+    crate::companion::stop();
+    let config = ledger::load_config();
+    if config.companion_enabled {
+        crate::companion::start(app, config.companion_port, config.companion_lan)?;
+    }
+    Ok(crate::companion::status())
 }
 
 #[tauri::command]
@@ -815,18 +933,72 @@ pub fn gateway_restart() -> Result<crate::gateway::GatewayStatus, String> {
 }
 
 #[tauri::command]
-pub fn pty_output(todo_id: String) -> crate::pty::PtyStatus {
-    crate::pty::output(&todo_id)
+pub fn relay_status() -> crate::relay::RelayStatus {
+    crate::relay::status()
 }
 
 #[tauri::command]
-pub fn pty_write(todo_id: String, input: String) -> Result<(), String> {
-    crate::pty::write(&todo_id, &input)
+pub fn relay_restart(
+    window: tauri::WebviewWindow,
+) -> Result<crate::relay::RelayStatus, String> {
+    require_main_window(&window)?;
+    crate::relay::stop();
+    let config = ledger::load_config();
+    if config.relay_enabled {
+        crate::relay::start(&config)?;
+    }
+    Ok(crate::relay::status())
+}
+
+const AUTOSTART_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_NAME: &str = "Log Trace";
+
+fn run_hidden(program: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command.output()
 }
 
 #[tauri::command]
-pub fn pty_stop(todo_id: String) -> Result<(), String> {
-    crate::pty::stop(&todo_id)
+pub fn autostart_status() -> bool {
+    matches!(
+        run_hidden("reg", &["query", AUTOSTART_KEY, "/v", AUTOSTART_NAME]),
+        Ok(output) if output.status.success()
+    )
+}
+
+#[tauri::command]
+pub fn autostart_set(enabled: bool) -> Result<bool, String> {
+    if enabled {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let value = format!("\"{}\"", exe.display());
+        let output = run_hidden(
+            "reg",
+            &[
+                "add",
+                AUTOSTART_KEY,
+                "/v",
+                AUTOSTART_NAME,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &value,
+                "/f",
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+    } else {
+        let _ = run_hidden("reg", &["delete", AUTOSTART_KEY, "/v", AUTOSTART_NAME, "/f"]);
+    }
+    Ok(autostart_status())
 }
 
 struct RunTodoOutcome {
@@ -891,57 +1063,114 @@ pub fn list_assistant_tasks() -> Vec<AssistantTaskView> {
     list
 }
 
-/// CLIs that can read the task from stdin. The prompt never becomes a command
-/// line argument, so `.cmd` shims cannot re-parse it through cmd.exe.
+/// Launch each known CLI in its interactive TUI with a short pointer to the
+/// task file. One-shot modes (`claude --print`, `codex exec`, `opencode run`)
+/// exit after a single task, leaving the user no chance to continue the
+/// conversation; the TUI stays open and the full task lives in the file.
 ///
 /// The ledger home is granted explicitly:
 /// - Claude Code: `--add-dir` lets the sandbox read inbox/personas and append
-///   todo_update records; `--dangerously-skip-permissions` is required because
-///   `--print` cannot answer permission prompts.
-/// - Codex: `--skip-git-repo-check` allows session-export folders that are not
-///   git repos; `--add-dir` makes the ledger writable alongside the workspace.
-fn stdin_invocation(agent_id: &str) -> Option<Vec<String>> {
+///   todo_update records.
+/// - Codex: `--add-dir` makes the ledger writable alongside the workspace.
+fn interactive_invocation(agent_id: &str, task_file: &str) -> Option<Vec<String>> {
     let ledger = paths::ledger_home().to_string_lossy().into_owned();
+    let pointer = format!(
+        "读取并执行任务文件：{task_file}。完成后按文件要求回写 todo_update done，然后留在会话里等我继续安排。"
+    );
     match agent_id {
         "claude-code" => Some(vec![
-            "--print".into(),
             "--dangerously-skip-permissions".into(),
+            // The prompt goes before `--add-dir` because that option is
+            // variadic and would otherwise swallow the prompt as a directory.
+            pointer,
             "--add-dir".into(),
             ledger,
         ]),
-        "codex" => Some(vec![
-            "exec".into(),
-            "--skip-git-repo-check".into(),
-            "--sandbox".into(),
-            "workspace-write".into(),
-            "--add-dir".into(),
-            ledger,
-            "-".into(),
-        ]),
-        // OpenCode reads the task from stdin when no message argument is given.
-        // --auto is required because non-interactive runs cannot answer its
-        // permission prompts.
-        "opencode" => Some(vec!["run".into(), "--auto".into()]),
+        "codex" => Some(vec!["--add-dir".into(), ledger, pointer]),
+        "opencode" => Some(vec!["--auto".into(), "--prompt".into(), pointer]),
         _ => None,
     }
 }
 
-/// Build a PowerShell command line for a `.cmd`/`.bat` shim. Every argument is
-/// a single-quoted literal, so JSON quotes and newlines in the prompt survive
-/// instead of being re-parsed by cmd.exe.
-fn powershell_command_line(exe: &str, args: &[String], prompt: &str) -> String {
-    let mut command = format!("& '{}'", exe.replace('\'', "''"));
-    for arg in args {
-        command.push_str(&format!(" '{}'", arg.replace('\'', "''")));
+/// Launch the generated task script in a real terminal window. Windows
+/// Terminal is preferred; a plain PowerShell console is the fallback.
+fn spawn_system_terminal(script: &Path, title: &str, cwd: &str) -> Result<(), String> {
+    let script = script.to_string_lossy().into_owned();
+    let mut wt = Command::new("wt.exe");
+    wt.args([
+        "-w",
+        "0",
+        "new-tab",
+        "--title",
+        title,
+        "-d",
+        cwd,
+        "powershell.exe",
+        "-NoProfile",
+        "-NoExit",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        &script,
+    ]);
+    #[cfg(windows)]
+    wt.creation_flags(0x0800_0000);
+    match wt.spawn() {
+        Ok(_) => Ok(()),
+        Err(wt_err) => {
+            let mut cmd = Command::new("cmd");
+            cmd.args([
+                "/C",
+                "start",
+                "",
+                "powershell.exe",
+                "-NoProfile",
+                "-NoExit",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &script,
+            ])
+            .current_dir(cwd);
+            #[cfg(windows)]
+            cmd.creation_flags(0x0800_0000);
+            cmd.spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Windows Terminal 不可用（{wt_err}），回退 cmd 也失败：{e}"))
+        }
     }
-    command.push_str(&format!(" '{}'", prompt.replace('\'', "''")));
-    command
 }
 
 fn shell_unsafe(value: &str) -> bool {
     value
         .chars()
         .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '\n' | '\r'))
+}
+
+/// Detected Agent id from the newest ledger record of this project. Used as
+/// the default executor after the "自动" option was removed from the UI.
+fn last_ledger_agent_id(project: &Project) -> Option<String> {
+    let entries = ledger::load_entries();
+    let last = entries
+        .iter()
+        .filter(|e| {
+            e.project == project.name
+                && (e.kind == "agent_record" || e.kind == "commit_result")
+        })
+        .max_by(|a, b| a.timestamp.cmp(&b.timestamp))?;
+    if last.agent.trim().is_empty()
+        || last.agent == "Log Trace"
+        || last.agent == "通用契约"
+    {
+        return None;
+    }
+    detection::AGENTS
+        .iter()
+        .find(|a| {
+            a.name.eq_ignore_ascii_case(&last.agent)
+                || a.id.eq_ignore_ascii_case(&last.agent)
+        })
+        .map(|a| a.id.to_string())
 }
 
 /// Resolve the Agent that would execute this project's todo, without launching.
@@ -961,6 +1190,11 @@ fn choose_todo_agent(
     }
     // The user's explicit executor always comes before inferred candidates.
     push_candidate(&mut candidates, project.executor_agent.clone());
+    // Without an explicit executor, keep handing the project to the Agent that
+    // worked on it last instead of guessing from unrelated sessions.
+    if let Some(id) = last_ledger_agent_id(project) {
+        push_candidate(&mut candidates, id);
+    }
     for id in &project.agents {
         push_candidate(&mut candidates, id.clone());
     }
@@ -1038,6 +1272,16 @@ pub fn run_todo(
     agent_id: Option<String>,
 ) -> Result<String, String> {
     require_main_window(&window)?;
+    run_todo_remote_agent(app, todo_id, agent_id)
+}
+
+/// Same launch path without the main-window check, used by the mobile
+/// companion. Only capture/run/stop are exposed there; no arbitrary shell.
+pub(crate) fn run_todo_remote_agent(
+    app: tauri::AppHandle,
+    todo_id: String,
+    agent_id: Option<String>,
+) -> Result<String, String> {
     let watch_id = todo_id.clone();
     let outcome = run_todo_inner(todo_id, agent_id, None)?;
     watch_project_result(
@@ -1075,12 +1319,21 @@ fn watch_manual_todo_exit(
                 .into_iter()
                 .find(|t| t.id == todo_id)
             {
-                Some(t) if t.status == "done" => return,
+                Some(t) if t.status == "done" => {
+                    emit_todo_done(&app, &todo_id, &project_name, &t.content);
+                    return;
+                }
                 None => return,
                 _ => {}
             }
             // A sandboxed agent may only be able to write inside the project.
             if consume_project_result(&todo_id, &project_path, &project_name) {
+                if let Some(t) = todos::build(&ledger::load_entries())
+                    .into_iter()
+                    .find(|t| t.id == todo_id)
+                {
+                    emit_todo_done(&app, &todo_id, &project_name, &t.content);
+                }
                 let _ = app.emit("ledger-changed", ());
                 return;
             }
@@ -1095,10 +1348,17 @@ fn watch_manual_todo_exit(
                 let entries = ledger::load_entries();
                 if let Some(t) = todos::build(&entries).into_iter().find(|t| t.id == todo_id) {
                     if t.status == "done" {
+                        emit_todo_done(&app, &todo_id, &project_name, &t.content);
                         return;
                     }
                 }
                 if consume_project_result(&todo_id, &project_path, &project_name) {
+                    if let Some(t) = todos::build(&ledger::load_entries())
+                        .into_iter()
+                        .find(|t| t.id == todo_id)
+                    {
+                        emit_todo_done(&app, &todo_id, &project_name, &t.content);
+                    }
                     let _ = app.emit("ledger-changed", ());
                     return;
                 }
@@ -1140,11 +1400,16 @@ fn run_todo_inner(
     // The project's declared Agent always wins; a stray recent Claude Code
     // session must never hijack another project.
     let chosen = choose_todo_agent(&project, agent_id);
-    // Runtime persona injection: even if the agent never reloads AGENTS.md
-    // (Doubao, an already-open session, or a GUI agent receiving the task via
-    // clipboard), the assigned persona still travels with this task prompt.
+    // GUI agents cannot read files, so they get a short persona and a skill
+    // index. CLI agents read the project contract and global context; their
+    // task file stays a pointer to keep the prompt small.
+    let is_gui = chosen
+        .as_ref()
+        .map(|agent| agent.command.is_none())
+        .unwrap_or(false);
     let runtime_persona = chosen
         .as_ref()
+        .filter(|_| is_gui)
         .map(|agent| injector::runtime_persona(&agent.id))
         .unwrap_or_default();
 
@@ -1177,25 +1442,45 @@ fn run_todo_inner(
     let task_skills = crate::skills::by_ids(&task_persona.skill_ids);
     let skill_block = if task_skills.is_empty() {
         String::new()
-    } else {
-        let mut out = String::from("\n本任务技能（必须按 SKILL.md 执行）：\n");
+    } else if is_gui {
+        // GUI agents paste plain text and cannot open SKILL.md reliably. A
+        // compact excerpt is enough for the task; the full file stays local.
+        let mut out = String::from("\n本任务技能（精简版；完整内容在 Log Trace 技能库）：\n");
+        let mut budget = 2400usize;
         for skill in task_skills {
+            if budget == 0 {
+                break;
+            }
+            let text = crate::skills::excerpt(&skill.content, budget.min(1200));
+            budget = budget.saturating_sub(text.chars().count());
+            out.push_str(&format!("\n【{}】\n{}\n", skill.name, text));
+        }
+        out
+    } else {
+        let mut out = String::from("\n本任务技能（按需读取对应文件，不要全文抄进回答）：\n");
+        for skill in task_skills {
+            out.push_str(&format!("- {}：{}\n", skill.name, skill.path));
+        }
+        out
+    };
+    let attachment_block = if todo.attachments.is_empty() {
+        String::new()
+    } else {
+        let mut out = String::from("\n本任务附件（本地绝对路径，按需读取/查看）：\n");
+        for item in &todo.attachments {
             out.push_str(&format!(
-                "\n<skill name=\"{}\" path=\"{}\">\n{}\n</skill>\n",
-                skill.name,
-                skill.path,
-                crate::skills::excerpt(&skill.content, 4000)
+                "- {}（{}，{} 字节）：{}\n",
+                item.name, item.kind, item.size, item.path
             ));
         }
         out
     };
     let prompt = format!(
-        "执行 Log Trace 待办：{}\n\n项目：{}\n工作目录：{}\n{brief_block}{runtime_persona}{task_block}{skill_block}\n完成标准：完成待办描述的工作，检查改动，按{contract_hint}向 ~/.agent-ledger/ledger.jsonl 追加一条本次任务的汇总记录，并追加 todo_update 把 todo:{} 标记为 done。如果无法写用户目录，就在项目根目录创建 .logtrace/todo-{}.json，内容 {{\"status\":\"done\",\"summary\":\"一句话结果\"}}。不要自行 commit / push。\n\n注意：这是按任务执行的一次记录，不要按文件改动逐条记录；完成后必须回写 done，Log Trace 才会结束这条待办。",
-        todo.content.replace('\n', " "),
-        project.name,
-        project.path,
-        todo.id,
-        todo.id
+        "执行 Log Trace 待办 {id}：{content}\n项目：{name}\n工作目录：{path}\n{brief_block}{runtime_persona}{task_block}{skill_block}{attachment_block}\n完成标准：完成工作并检查改动；按{contract_hint}，只在项目根目录写 .logtrace/todo-{id}.json（Log Trace 会自动合并为 todo_update，不要重复写账本）；不要自行 commit / push。",
+        id = todo.id,
+        content = todo.content.replace('\n', " "),
+        name = project.name,
+        path = project.path,
     );
 
     let scripts = paths::ledger_home().join("scripts");
@@ -1208,14 +1493,16 @@ fn run_todo_inner(
     let prompt_file = scripts.join(format!("todo-{stem}.md"));
     fs::write(&prompt_file, &prompt).map_err(|e| format!("写入任务文件失败：{e}"))?;
 
-    // GUI agents never read AGENTS.md and cannot open skill files reliably.
-    // Put the same persona, memory and skills inline in the clipboard prompt so
-    // Doubao and other desktop agents receive them with the task itself.
+    // GUI agents never read AGENTS.md. Give them a compact persona and a skill
+    // index only; full SKILL.md files are no longer pasted into the clipboard.
     let agent_skills = chosen
         .as_ref()
-        .map(|agent| injector::runtime_skills(&agent.id))
+        .filter(|_| is_gui)
+        .map(|agent| injector::runtime_skill_index(&agent.id))
         .unwrap_or_default();
-    let gui_extra = format!("{runtime_persona}{agent_skills}{task_block}{skill_block}");
+    let gui_extra = format!(
+        "{runtime_persona}{agent_skills}{task_block}{skill_block}{attachment_block}"
+    );
     let clipboard_text = clipboard_task_text(&todo, &project, &todo_id, &gui_extra);
 
     let Some(agent) = chosen else {
@@ -1240,178 +1527,81 @@ fn run_todo_inner(
     if let Some(exe) = &agent.command {
         let marker = scripts.join(format!("todo-{stem}.exit"));
         let _ = fs::remove_file(&marker);
-        let invocation = stdin_invocation(&agent.id);
-        // Preferred path: run the agent inside a ConPTY so output is streamed,
-        // input can be sent mid-run, and Stop can terminate it without a
-        // separate console window. Long prompts fall back to the script path.
-        if let Some(mut args) = invocation.clone() {
-            if args.last().map(|a| a == "-").unwrap_or(false) {
-                args.pop();
-            }
-            if prompt.len() < 28_000 {
-                args.push(prompt.clone());
-                let exe_path = exe.replace("''", "'");
-                let is_shim = exe_path.to_lowercase().ends_with(".cmd")
-                    || exe_path.to_lowercase().ends_with(".bat");
-                let (program, full_args) = if is_shim {
-                    // cmd.exe re-parses `.cmd` shims, so a prompt containing JSON
-                    // quotes or newlines gets mangled and the agent exits with no
-                    // output. PowerShell keeps the whole prompt as one literal.
-                    (
-                        "powershell.exe".to_string(),
-                        vec![
-                            "-NoProfile".to_string(),
-                            "-ExecutionPolicy".to_string(),
-                            "Bypass".to_string(),
-                            "-Command".to_string(),
-                            powershell_command_line(&exe_path, &args, &prompt),
-                        ],
-                    )
-                } else {
-                    args.push(prompt.clone());
-                    (exe_path.clone(), args)
-                };
-                let mut envs = vec![
-                    ("LOGTRACE_TODO_ID".to_string(), todo_id.clone()),
-                    ("LOGTRACE_PROJECT".to_string(), project.name.clone()),
-                ];
-                if let Some((openai, anthropic)) = crate::gateway::agent_env(&project.name) {
-                    envs.push(("OPENAI_BASE_URL".into(), openai.clone()));
-                    envs.push(("OPENAI_API_BASE".into(), openai));
-                    envs.push(("ANTHROPIC_BASE_URL".into(), anthropic));
-                }
-                if crate::pty::start(
-                    &todo_id,
-                    &program,
-                    &full_args,
-                    &project.path,
-                    &envs,
-                    &marker,
-                )
-                .is_ok()
-                {
-                    let _ = todos::update(&todo_id, "doing", None);
-                    return Ok(RunTodoOutcome {
-                        message: format!(
-                            "已在后台 PTY 启动 {}。打开待办里的「终端」可看实时输出、输入指令或停止；回写 todo done 后自动结束。",
-                            agent.name
-                        ),
-                        agent: agent.name.clone(),
-                        mode: "cli",
-                        exit_marker: Some(marker.to_string_lossy().into_owned()),
-                        project_path: project.path.clone(),
-                        project_name: project.name.clone(),
-                    });
-                }
-            }
-        }
-        // Unknown CLI: launch it in the PTY and auto-send a short instruction
-        // that points at the task file. This removes the manual clipboard
-        // paste step for interactive agents without non-interactive flags.
-        {
-            let _ = fs::remove_file(&marker);
-            let exe_path = exe.replace("''", "'");
-            let is_shim = exe_path.to_lowercase().ends_with(".cmd")
-                || exe_path.to_lowercase().ends_with(".bat");
-            let (program, args) = if is_shim {
-                ("cmd.exe".to_string(), vec!["/c".to_string(), exe_path.clone()])
-            } else {
-                (exe_path.clone(), Vec::new())
-            };
-            let mut envs = vec![
-                ("LOGTRACE_TODO_ID".to_string(), todo_id.clone()),
-                ("LOGTRACE_PROJECT".to_string(), project.name.clone()),
-            ];
-            if let Some((openai, anthropic)) = crate::gateway::agent_env(&project.name) {
-                envs.push(("OPENAI_BASE_URL".into(), openai.clone()));
-                envs.push(("OPENAI_API_BASE".into(), openai));
-                envs.push(("ANTHROPIC_BASE_URL".into(), anthropic));
-            }
-            if crate::pty::start(&todo_id, &program, &args, &project.path, &envs, &marker).is_ok() {
-                let id = todo_id.clone();
-                let instruction = format!(
-                    "请读取并执行任务文件：{}（按文件要求完成，并回写 todo done）",
-                    prompt_file.to_string_lossy()
-                );
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1800));
-                    let _ = crate::pty::write(&id, &instruction);
-                });
-                let _ = todos::update(&todo_id, "doing", None);
-                return Ok(RunTodoOutcome {
-                    message: format!(
-                        "已在后台 PTY 启动 {}，并自动发送任务文件路径；打开「终端」可看实时输出或停止。",
-                        agent.name
-                    ),
-                    agent: agent.name.clone(),
-                    mode: "cli",
-                    exit_marker: Some(marker.to_string_lossy().into_owned()),
-                    project_path: project.path.clone(),
-                    project_name: project.name.clone(),
-                });
-            }
-        }
+        let invocation = interactive_invocation(&agent.id, &prompt_file.to_string_lossy());
+        // Todos run in a real terminal window: the CLI is a full-screen TUI
+        // whose cursor control cannot be rendered inside Log Trace. Known CLIs
+        // start their interactive session with a short pointer to the task
+        // file, so the conversation stays open for follow-up work.
         let exe = exe.replace('\'', "''");
         let prompt_path = prompt_file.to_string_lossy().replace('\'', "''");
         let invoke = if let Some(args) = invocation.as_ref() {
-            let mut s = format!(
-                "Get-Content -Raw -Encoding UTF8 -LiteralPath '{prompt_path}' | & '{exe}'"
-            );
+            let mut s = format!("& '{exe}'");
             for arg in args {
                 s.push(' ');
                 s.push_str(&format!("'{}'", arg.replace('\'', "''")));
             }
             s
         } else {
-            // Unknown CLI: never pass the prompt as a positional argument (some
-            // tools treat it as a directory). Open the interactive agent and put
-            // the concise task on the clipboard instead.
+            // Unknown CLI: never pass the prompt as an argument and never type
+            // into the screen. The task file path is shown in the terminal and
+            // the full task is on the clipboard.
             copy_text_to_clipboard(&clipboard_text);
-            format!("& '{exe}'")
+            format!(
+                "Write-Host 'Log Trace · 任务文件：{prompt_path}' -ForegroundColor Yellow\nWrite-Host '任务已复制到剪贴板，可在 Agent 中粘贴；完成后按契约回写 todo done。' -ForegroundColor DarkGray\n& '{exe}'"
+            )
         };
         let marker_lit = marker.to_string_lossy().replace('\'', "''");
+        let mut env_block = format!(
+            "$env:LOGTRACE_TODO_ID = '{id}'\n$env:LOGTRACE_PROJECT = '{project}'\n",
+            id = todo_id.replace('\'', "''"),
+            project = project.name.replace('\'', "''"),
+        );
+        if let Some((openai, anthropic)) = crate::gateway::agent_env(&project.name) {
+            // Keep the user's own base URL; the local gateway is only a default.
+            for (key, value) in [
+                ("OPENAI_BASE_URL", openai.clone()),
+                ("OPENAI_API_BASE", openai),
+                ("ANTHROPIC_BASE_URL", anthropic),
+            ] {
+                if value.is_empty() {
+                    continue;
+                }
+                let already_set = std::env::var_os(key)
+                    .map(|value| !value.is_empty())
+                    .unwrap_or(false);
+                if !already_set {
+                    env_block.push_str(&format!(
+                        "if (-not $env:{key}) {{ $env:{key} = '{}' }}\n",
+                        value.replace('\'', "''")
+                    ));
+                }
+            }
+            // Hooks started by the agent can authenticate /logtrace/report.
+            env_block.push_str(&format!(
+                "$env:LOGTRACE_REPORT_TOKEN = '{}'\n",
+                crate::gateway::report_token()
+            ));
+        }
         let script = format!(
-            "$ErrorActionPreference = 'Continue'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\nSet-Location -LiteralPath '{path}'\nWrite-Host 'Log Trace · 正在启动 {name}' -ForegroundColor Cyan\n{invoke}\n$code = if ($null -eq $LASTEXITCODE) {{ 0 }} else {{ $LASTEXITCODE }}\nSet-Content -LiteralPath '{marker}' -Value $code -Encoding ASCII\nWrite-Host \"Log Trace · Agent 已退出（exit $code）；待办是否完成以账本中的 todo_update 为准。\" -ForegroundColor DarkGray\n",
+            "$ErrorActionPreference = 'Continue'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\nSet-Location -LiteralPath '{path}'\n{env_block}Write-Host 'Log Trace · 正在启动 {name}' -ForegroundColor Cyan\n{invoke}\n$code = if ($null -eq $LASTEXITCODE) {{ 0 }} else {{ $LASTEXITCODE }}\nSet-Content -LiteralPath '{marker}' -Value $code -Encoding ASCII\nWrite-Host \"Log Trace · Agent 已退出（exit $code）；待办是否完成以账本中的 todo_update 为准。\" -ForegroundColor DarkGray\n",
             path = project.path.replace('\'', "''"),
             name = agent.name.replace('\'', "''"),
             marker = marker_lit,
+            env_block = env_block,
             invoke = invoke,
         );
         let script_path = scripts.join(format!("todo-{stem}.ps1"));
         fs::write(&script_path, script).map_err(|e| format!("写入执行脚本失败：{e}"))?;
-        let mut cmd = std::process::Command::new("powershell");
-        cmd.args([
-            "-NoProfile",
-            "-NoExit",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            &script_path.to_string_lossy(),
-        ]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x00000010); // CREATE_NEW_CONSOLE
-        }
-        let child = cmd.spawn()
-            .map_err(|e| format!("启动 Agent 终端失败：{e}"))?;
-        if let Ok(mut map) = running_children().lock() {
-            map.insert(todo_id.clone(), child.id());
-        }
+        spawn_system_terminal(&script_path, &format!("Log Trace · {}", agent.name), &project.path)?;
         let _ = todos::update(&todo_id, "doing", None);
         return Ok(RunTodoOutcome {
-            message: match invocation {
-                Some(_) => format!(
-                    "已启动 {} 的非交互任务。它按契约写入 todo_update done 后待办才会结束；Agent 退出但未回写时会提示失败。",
-                    agent.name
-                ),
-                None => format!(
-                    "已启动 {}。该 Agent 没有可用的非交互参数，任务已复制到剪贴板，请粘贴发送；完成情况以账本为准。",
-                    agent.name
-                ),
-            },
+            message: format!(
+                "已在系统终端启动 {}。任务文件：{}；终端里可直接操作，关闭终端即中断。回写 todo done 后待办自动结束。",
+                agent.name,
+                prompt_file.to_string_lossy()
+            ),
             agent: agent.name.clone(),
-            mode: "cli",
+            mode: "terminal",
             exit_marker: Some(marker.to_string_lossy().into_owned()),
             project_path: project.path.clone(),
             project_name: project.name.clone(),
@@ -1523,6 +1713,7 @@ fn spawn_assistant_dispatch(app: tauri::AppHandle, todo_id: String) -> Result<St
         let ask_messages = vec![crate::models::AssistantMessage {
             role: "user".into(),
             content: ask,
+            attachments: Vec::new(),
         }];
         let brief = match crate::assistant::chat(&ask_messages, &config, &context).await {
             Ok(text) => text.chars().take(800).collect::<String>(),
@@ -1991,9 +2182,19 @@ fn skill_roots() -> Vec<PathBuf> {
         home.join(".windsurf").join("skills"),
         home.join(".cursor").join("skills"),
         home.join(".config").join("opencode").join("skills"),
+        home.join(".workbuddy"),
+        home.join(".workbuddy").join("skills"),
+        home.join(".workbuddy-ai").join("skills"),
+        paths::expand("%APPDATA%/WorkBuddy"),
+        paths::expand("%APPDATA%/WorkBuddy").join("skills"),
     ];
     for project in projects::load_projects() {
-        for rel in [".trae/skills", ".claude/skills", ".agent/skills"] {
+        for rel in [
+            ".trae/skills",
+            ".claude/skills",
+            ".agent/skills",
+            ".workbuddy/skills",
+        ] {
             roots.push(Path::new(&project.path).join(rel));
         }
     }
@@ -2182,23 +2383,86 @@ fn looks_secret_path(path: &Path) -> bool {
             .any(|needle| name.contains(needle))
 }
 
+/// Canonicalize the longest existing ancestor and re-attach the rest. A plain
+/// `canonicalize` fails for files that don't exist yet; a plain string prefix
+/// check lets `..`, junctions and symlinks escape the allow-list.
+fn resolve_existing_prefix(path: &Path) -> Result<PathBuf, String> {
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut probe = path.to_path_buf();
+    loop {
+        if probe.exists() {
+            let mut resolved =
+                fs::canonicalize(&probe).map_err(|e| format!("路径无法解析：{e}"))?;
+            for part in tail.iter().rev() {
+                if part == ".." {
+                    resolved.pop();
+                } else if part != "." {
+                    resolved.push(part);
+                }
+            }
+            return Ok(resolved);
+        }
+        match (probe.parent(), probe.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_os_string());
+                probe = parent.to_path_buf();
+            }
+            _ => return Err("路径无效".into()),
+        }
+    }
+}
+
+/// Files an Agent must never rewrite through the manager write tool:
+/// Log Trace's own configuration/registry/guards and Git hooks inside projects.
+fn is_protected_write_target(path: &Path) -> bool {
+    let data_dir = fs::canonicalize(paths::ledger_home())
+        .unwrap_or_else(|_| paths::ledger_home());
+    if let Ok(rel) = path.strip_prefix(&data_dir) {
+        let text = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+        return text == "config.json"
+            || text == "projects.json"
+            || text == "github.json"
+            || text == "todos.json"
+            || text == "task-personas.json"
+            || text.starts_with("hooks/")
+            || text == "proposals/state.json"
+            || text == "injected/injections.json";
+    }
+    let comps: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    comps.windows(3).any(|w| w[0] == ".git" && w[1] == "hooks")
+}
+
 fn manager_write_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() {
+        return Err("路径为空".into());
+    }
     let mut path = PathBuf::from(raw.trim());
     if !path.is_absolute() {
         path = paths::home().join(path);
     }
+    let path = resolve_existing_prefix(&path)?;
     if looks_secret_path(&path) {
         return Err("该路径可能包含凭据，已拒绝写入".into());
     }
-    let lower = path.to_string_lossy().replace('/', "\\").to_lowercase();
-    let home = paths::home().to_string_lossy().replace('/', "\\").to_lowercase();
-    let inside_project = projects::load_projects()
-        .iter()
-        .any(|p| lower.starts_with(&p.path.replace('/', "\\").to_lowercase()));
-    if !lower.starts_with(&home) && !inside_project {
-        return Err("只能写入用户目录或已登记项目".into());
+    if is_protected_write_target(&path) {
+        return Err("Log Trace 的配置、守卫或状态文件不允许由 Agent 改写".into());
     }
-    Ok(path)
+    let home = fs::canonicalize(paths::home()).unwrap_or_else(|_| paths::home());
+    if path.starts_with(&home) {
+        return Ok(path);
+    }
+    let inside_project = projects::load_projects().iter().any(|p| {
+        fs::canonicalize(&p.path)
+            .map(|root| path.starts_with(root))
+            .unwrap_or(false)
+    });
+    if inside_project {
+        return Ok(path);
+    }
+    Err("只能写入用户目录或已登记项目".into())
 }
 
 fn run_shell_command(command: &str, cwd: Option<String>) -> Result<String, String> {
@@ -2211,6 +2475,13 @@ fn run_shell_command(command: &str, cwd: Option<String>) -> Result<String, Strin
         "github.json",
         ".npmrc",
         ".netrc",
+        ".agent-ledger\\config.json",
+        ".agent-ledger/config.json",
+        ".agent-ledger\\projects.json",
+        ".agent-ledger/projects.json",
+        ".agent-ledger\\hooks",
+        ".agent-ledger/hooks",
+        "core.hookspath",
         "format c:",
         "shutdown",
         "restart-computer",
@@ -2430,7 +2701,6 @@ fn manager_is_read_tool(tool: &str) -> bool {
             | "search_skills"
             | "search_files"
             | "read_file"
-            | "pty_read"
     )
 }
 
@@ -2442,8 +2712,6 @@ fn manager_is_execute_tool(tool: &str) -> bool {
             | "run_shell"
             | "write_file"
             | "install_skill_from_url"
-            | "pty_write"
-            | "pty_stop"
     )
 }
 
@@ -2578,6 +2846,7 @@ fn manager_execute(
             if pool_id.is_some() {
                 sync_agent_persona_projects(&agent_id, 5, true);
             }
+            crate::injector::refresh_agent_contexts(&[agent_id.clone()]);
             refresh_all_contracts();
             Ok(match pool_id {
                 Some(pool) => format!("已把 {agent_id} 分配到人设池 {pool}，并同步最近项目契约"),
@@ -2781,32 +3050,6 @@ fn manager_execute(
                 .take(20000)
                 .collect::<String>())
         }
-        "pty_read" => {
-            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
-            let status = crate::pty::output(&todo_id);
-            let tail = status
-                .output
-                .chars()
-                .rev()
-                .take(12000)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>();
-            Ok(format!("running={}\n{tail}", status.running))
-        }
-        "pty_write" => {
-            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
-            let input = manager_arg(args, "input").ok_or("缺少 input")?;
-            crate::pty::write(&todo_id, &input)?;
-            Ok("已写入 PTY".into())
-        }
-        "pty_stop" => {
-            let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
-            crate::pty::stop(&todo_id)?;
-            let _ = todos::update(&todo_id, "failed", None);
-            Ok("已停止 PTY 进程".into())
-        }
         "install_skill_from_url" => {
             let url = manager_arg(args, "url").ok_or("缺少 url")?;
             let content = fetch_url_text(&url)?;
@@ -2992,9 +3235,6 @@ pub async fn assistant_manage(
 - write_file {{"path":"绝对路径","content":"文本"}}（执行权限；用户目录或项目内）
 - fetch_url {{"url":"https://..."}}（执行权限；抓取网页/API 文本）
 - install_skill_from_url {{"url":"https://.../SKILL.md","name":"可选","description":"可选","agents":["agent-id"]}}（下载并安装技能）
-- pty_read {{"todo_id":"..."}}（读取 CLI 的实时输出）
-- pty_write {{"todo_id":"...","input":"..."}}（向 CLI 输入；execute 权限）
-- pty_stop {{"todo_id":"..."}}（停止 CLI；execute 权限）
 - get_task_persona {{"todo_id":"..."}}
 - preview_todo_agent {{"todo_id":"..."}}
 - set_project_agent {{"project":"项目名或 id","agent_id":"..."}}
@@ -3070,6 +3310,7 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
                     "工具 {tool} 执行结果（{}）：{summary}",
                     if ok { "成功" } else { "失败" }
                 ),
+                attachments: Vec::new(),
             });
         }
     }
@@ -3109,15 +3350,19 @@ pub async fn suggest_commit_message(project_id: String) -> Result<String, String
 }
 
 #[tauri::command]
-pub fn import_git_history(
+pub async fn import_git_history(
     window: tauri::WebviewWindow,
     project_id: String,
     limit: Option<usize>,
 ) -> Result<usize, String> {
     require_main_window(&window)?;
-    let project = projects::get_project(&project_id).ok_or("项目不存在")?;
-    ensure_project_allowed(&project)?;
-    git_guard::import_git_history(&project, limit.unwrap_or(100))
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = projects::get_project(&project_id).ok_or("项目不存在")?;
+        ensure_project_allowed(&project)?;
+        git_guard::import_git_history(&project, limit.unwrap_or(100))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -3159,6 +3404,46 @@ fn dir_size(path: &Path) -> u64 {
         }
     }
     total
+}
+
+/// Match the native Windows caption bar to the app's theme instead of letting
+/// DWM paint its default dark-gray title bar above the custom palette.
+#[tauri::command]
+pub fn set_window_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
+    require_main_window(&window)?;
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let light = theme == "light";
+        // COLORREF is 0x00BBGGRR.
+        let (caption, text, border, dark) = if light {
+            (0x00F7F5F4u32, 0x00231D1Au32, 0x00E8E2DFu32, 0i32)
+        } else {
+            (0x000D0D0Du32, 0x00EDEDEDu32, 0x002B2B2Bu32, 1i32)
+        };
+        unsafe {
+            let _ = DwmSetWindowAttribute(hwnd, 35, &caption as *const u32 as *const _, 4);
+            let _ = DwmSetWindowAttribute(hwnd, 36, &text as *const u32 as *const _, 4);
+            let _ = DwmSetWindowAttribute(hwnd, 34, &border as *const u32 as *const _, 4);
+            let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const _, 4);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = theme;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: isize,
+        attribute: u32,
+        value: *const core::ffi::c_void,
+        size: u32,
+    ) -> i32;
 }
 
 #[tauri::command]
@@ -3322,6 +3607,10 @@ pub fn assign_persona_pool(
         // opt-in via auto_register_session_projects.
         sync_agent_persona_projects(&agent_id, 5, true);
     }
+    // Drag-and-drop must take effect even when the Agent has no project yet:
+    // rewrite its global context and project persona rule now instead of
+    // waiting for a Log Trace task or the next snapshot.
+    crate::injector::refresh_agent_contexts(&[agent_id.clone()]);
     refresh_all_contracts();
     views
 }
@@ -3370,6 +3659,7 @@ pub fn assign_skill_agent(
     attached: bool,
 ) -> Result<SkillView, String> {
     let saved = crate::skills::assign(&id, &agent_id, attached)?;
+    crate::injector::refresh_agent_contexts(&[agent_id.clone()]);
     refresh_all_contracts();
     Ok(saved)
 }
@@ -3666,39 +3956,51 @@ pub fn send_proposal_to_agent(
 }
 
 #[tauri::command]
-pub fn run_secret_scan(
+pub async fn run_secret_scan(
     window: tauri::WebviewWindow,
     project_id: String,
 ) -> Result<ScanReport, String> {
     require_main_window(&window)?;
-    let project = projects::get_project(&project_id).ok_or("项目不存在")?;
-    ensure_project_allowed(&project)?;
-    if !git_guard::is_git(&project.path) {
-        return Err("该项目不是 Git 仓库".into());
-    }
-    Ok(security::scan_pending(&project.path, &project.name))
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = projects::get_project(&project_id).ok_or("项目不存在")?;
+        ensure_project_allowed(&project)?;
+        if !git_guard::is_git(&project.path) {
+            return Err("该项目不是 Git 仓库".into());
+        }
+        Ok(security::scan_pending(&project.path, &project.name))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn install_guard(
+pub async fn install_guard(
     window: tauri::WebviewWindow,
     project_id: String,
 ) -> Result<GuardResult, String> {
     require_main_window(&window)?;
-    let project = projects::get_project(&project_id).ok_or("项目不存在")?;
-    ensure_project_allowed(&project)?;
-    security::install_precommit_hook(&project)
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = projects::get_project(&project_id).ok_or("项目不存在")?;
+        ensure_project_allowed(&project)?;
+        security::install_precommit_hook(&project)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn push_project(
+pub async fn push_project(
     window: tauri::WebviewWindow,
     project_id: String,
 ) -> Result<ActionResult, String> {
     require_main_window(&window)?;
-    let project = projects::get_project(&project_id).ok_or("项目不存在")?;
-    ensure_project_allowed(&project)?;
-    git_guard::push_project(&project)
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = projects::get_project(&project_id).ok_or("项目不存在")?;
+        ensure_project_allowed(&project)?;
+        git_guard::push_project(&project)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn widget_screen(win: &tauri::WebviewWindow) -> Option<tauri::Monitor> {
@@ -3943,18 +4245,6 @@ pub fn get_guard_state(project_id: String) -> Result<GuardResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shim_prompt_keeps_json_quotes_and_apostrophes() {
-        let line = powershell_command_line(
-            "C:\\Users\\HP\\AppData\\Roaming\\npm\\opencode.cmd",
-            &["run".into(), "--auto".into()],
-            "写入 {\"status\":\"done\"}，it's ok",
-        );
-        assert!(line.contains("'run' '--auto'"));
-        assert!(line.contains("{\"status\":\"done\"}"));
-        assert!(line.contains("it''s ok"));
-    }
 
     #[test]
     fn timing_averages_completed_todos() {

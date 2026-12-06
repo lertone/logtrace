@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  BookOpen,
   Check,
+  ChevronDown,
   ChevronRight,
   CloudUpload,
   Eye,
@@ -10,14 +10,16 @@ import {
   FolderPlus,
   FolderSearch,
   GitBranch,
-  KeyRound,
+  Github,
+  ListTodo,
   MessageSquare,
   Minus,
-  MonitorUp,
+  Pencil,
   ScanSearch,
   ShieldCheck,
   ShieldOff,
   ShieldX,
+  Timer,
   Trash2,
 } from "lucide-react";
 import type {
@@ -30,8 +32,10 @@ import type {
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { Modal } from "../components/Modal";
+import { ContractModal } from "../components/ContractModal";
 import { AgentIcon } from "../components/AgentIcon";
-import { fmtTokens, shortPath, timeAgo } from "../lib/format";
+import { ProjectDetail } from "../components/ProjectDetail";
+import { fmtDuration, fmtTokens, shortPath, timeAgo } from "../lib/format";
 
 const UNIVERSAL = "__universal__";
 
@@ -127,34 +131,6 @@ function BriefModal({
         onChange={(e) => setText(e.target.value)}
         disabled={loading}
       />
-    </Modal>
-  );
-}
-
-function ContractModal({
-  projectName,
-  onClose,
-}: {
-  projectName: string;
-  onClose: () => void;
-}) {
-  const [text, setText] = useState("");
-  useEffect(() => {
-    api.contractTemplate(projectName).then(setText).catch(() => setText("读取契约模板失败"));
-  }, [projectName]);
-  return (
-    <Modal
-      wide
-      title="全局记账契约（注入到项目根目录的内容）"
-      subtitle={`项目：${projectName} · 这是写入 CLAUDE.md / AGENTS.md 等的实际文本`}
-      onClose={onClose}
-      footer={
-        <button className="btn primary" onClick={onClose}>
-          知道了
-        </button>
-      }
-    >
-      <pre className="contract-preview">{text || "加载中…"}</pre>
     </Modal>
   );
 }
@@ -395,6 +371,89 @@ function InjectModal({
   );
 }
 
+function AgentSelect({
+  value,
+  fallbackId,
+  agents,
+  onChange,
+}: {
+  value: string;
+  fallbackId?: string;
+  agents: { id: string; name: string }[];
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [scrolling, setScrolling] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const hideTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  useEffect(() => () => window.clearTimeout(hideTimer.current), []);
+
+  const current =
+    agents.find((agent) => agent.id === value) ||
+    agents.find((agent) => agent.id === fallbackId);
+
+  return (
+    <div className="agent-select" ref={boxRef}>
+      <button
+        type="button"
+        className={`agent-select-trigger${open ? " open" : ""}`}
+        onClick={() => setOpen((v) => !v)}
+        title="只影响待办启动时优先使用哪个 Agent，不改变契约注入目标"
+      >
+        <span className="agent-select-value">
+          {current && <AgentIcon id={current.id} name={current.name} size={14} />}
+          <span>{current ? current.name : "选择执行 Agent"}</span>
+        </span>
+        <ChevronDown size={14} className={`agent-select-caret${open ? " open" : ""}`} />
+      </button>
+      {open && (
+        <div
+          className={`agent-select-menu${scrolling ? " scrolling" : ""}`}
+          onScroll={() => {
+            setScrolling(true);
+            window.clearTimeout(hideTimer.current);
+            hideTimer.current = window.setTimeout(() => setScrolling(false), 700);
+          }}
+        >
+          {agents.map((agent) => (
+            <button
+              type="button"
+              key={agent.id}
+              className={`agent-option${value === agent.id ? " selected" : ""}`}
+              onClick={() => {
+                onChange(agent.id);
+                setOpen(false);
+              }}
+            >
+              <AgentIcon id={agent.id} name={agent.name} size={14} />
+              {agent.name}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Projects({
   snapshot,
   refresh,
@@ -402,6 +461,7 @@ export function Projects({
   onAddProject,
   onDiscover,
   onOpenPath,
+  onAddTodo,
 }: {
   snapshot: Snapshot;
   refresh: () => Promise<void>;
@@ -409,22 +469,69 @@ export function Projects({
   onAddProject: () => void;
   onDiscover: () => void;
   onOpenPath: (path: string) => void;
+  onAddTodo: (projectId: string) => void;
 }) {
   const [injectTarget, setInjectTarget] = useState<ProjectView | null>(null);
   const [briefTarget, setBriefTarget] = useState<ProjectView | null>(null);
-  const [contractFor, setContractFor] = useState<string | null>(null);
+  const [detailProjectId, setDetailProjectId] = useState<string | null>(null);
   const [scanMap, setScanMap] = useState<Record<string, ScanReport>>({});
+  const [scanErrors, setScanErrors] = useState<Record<string, string>>({});
+  const [pendingScanIds, setPendingScanIds] = useState<string[]>([]);
   const [scanningId, setScanningId] = useState("");
   const [installingId, setInstallingId] = useState("");
   const [pushingId, setPushingId] = useState("");
+  const [syncingGithub, setSyncingGithub] = useState(false);
   const [removingKey, setRemovingKey] = useState("");
-  const [hooksBusy, setHooksBusy] = useState(false);
-  const [widgetBusy, setWidgetBusy] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
-  const [installingAll, setInstallingAll] = useState(false);
-  const [trash, setTrash] = useState<{ project: ProjectView; until: number } | null>(null);
+  const [trash, setTrash] = useState<{
+    project: ProjectView;
+    until: number;
+    deleteFiles: boolean;
+  } | null>(null);
   const [trashLeft, setTrashLeft] = useState(4);
   const dialog = useDialog();
+  const autoScanRef = useRef<Set<string>>(new Set());
+  const scanKey = snapshot.projects
+    .map((p) => `${p.id}:${p.currentVersion}:${p.dirty ? 1 : 0}`)
+    .join(",");
+
+  // 安全状态常驻：进入项目页后自动扫描每个 Git 项目，失败时也保留红色结果行。
+  useEffect(() => {
+    let cancelled = false;
+    const targets = snapshot.projects.filter((p) => p.isGit && !p.containerBlocked);
+    (async () => {
+      for (const p of targets) {
+        const key = `${p.id}:${p.currentVersion}:${p.dirty ? 1 : 0}`;
+        if (autoScanRef.current.has(key)) continue;
+        autoScanRef.current.add(key);
+        if (cancelled) return;
+        setPendingScanIds((list) => (list.includes(p.id) ? list : [...list, p.id]));
+        try {
+          const r = await api.scan(p.id);
+          if (cancelled) return;
+          setScanMap((m) => ({ ...m, [p.id]: r }));
+          setScanErrors((m) => {
+            if (!(p.id in m)) return m;
+            const next = { ...m };
+            delete next[p.id];
+            return next;
+          });
+        } catch (e) {
+          if (!cancelled) {
+            setScanErrors((m) => ({ ...m, [p.id]: errText(e) }));
+          }
+        } finally {
+          if (!cancelled) {
+            setPendingScanIds((list) => list.filter((id) => id !== p.id));
+          }
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanKey]);
 
   useEffect(() => {
     if (!trash) return;
@@ -435,7 +542,7 @@ export function Projects({
       const target = trash.project;
       setTrash(null);
       api
-        .trashProject(target.id, true)
+        .trashProject(target.id, trash.deleteFiles)
         .then(async (message) => {
           notify("ok", message);
           await refresh();
@@ -447,9 +554,6 @@ export function Projects({
     return () => window.clearInterval(timer);
   }, [trash]);
 
-  const gitProjects = snapshot.projects.filter((p) => p.isGit);
-  const guarded = snapshot.projects.filter((p) => p.guardInstalled).length;
-  const claude = snapshot.agents.find((a) => a.id === "claude-code");
   const outdated = snapshot.projects.reduce(
     (n, p) => n + p.injected.filter((i) => i.outdated).length,
     0,
@@ -489,46 +593,11 @@ export function Projects({
       await api.setProjectExecutor(project.id, agentId || null);
       notify(
         "ok",
-        agentId
-          ? `「${project.name}」的任务将优先交给 ${snapshot.agents.find((a) => a.id === agentId)?.name ?? agentId}`
-          : `「${project.name}」已恢复自动选择执行 Agent`,
+        `「${project.name}」的任务将优先交给 ${snapshot.agents.find((a) => a.id === agentId)?.name ?? agentId}`,
       );
       await refresh();
     } catch (e) {
       notify("error", errText(e));
-    }
-  };
-
-  const installAllGuards = async () => {
-    const targets = snapshot.projects.filter((p) => p.isGit && !p.guardInstalled);
-    if (targets.length === 0) {
-      notify("info", "所有 Git 项目都已安装守卫");
-      return;
-    }
-    if (
-      !(await dialog.confirm({
-        title: "批量安装 Git 守卫",
-        message:
-          `将为 ${targets.length} 个 Git 项目安装 pre-commit + pre-push 守卫。\n\n` +
-          "安装后这些仓库的 git push 只能在 Log Trace 中执行，终端与其他 Agent 会被阻断。继续？",
-        confirmText: "全部安装",
-      }))
-    ) {
-      return;
-    }
-    setInstallingAll(true);
-    try {
-      let ok = 0;
-      for (const p of targets) {
-        await api.installGuard(p.id);
-        ok += 1;
-      }
-      notify("ok", `已为 ${ok} 个 Git 项目安装双钩子`);
-      await refresh();
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setInstallingAll(false);
     }
   };
 
@@ -566,6 +635,12 @@ export function Projects({
     try {
       const r = await api.scan(p.id);
       setScanMap((m) => ({ ...m, [p.id]: r }));
+      setScanErrors((m) => {
+        if (!(p.id in m)) return m;
+        const next = { ...m };
+        delete next[p.id];
+        return next;
+      });
       notify(
         r.clean ? "ok" : "error",
         r.clean ? `${p.name} 扫描通过` : `${p.name} 命中 ${r.hits.length} 处敏感内容`,
@@ -637,6 +712,20 @@ export function Projects({
     }
   };
 
+  // Ledger sync to the private GitHub sync repo configured in Settings.
+  const syncGithub = async () => {
+    setSyncingGithub(true);
+    try {
+      const url = await api.githubSync();
+      notify("ok", `账本已同步：${url}`);
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setSyncingGithub(false);
+    }
+  };
+
   const removeContract = async (p: ProjectView, agentId: string, agentName: string, file: string) => {
     const ok = await dialog.confirm({
       title: "移除记账契约",
@@ -660,8 +749,35 @@ export function Projects({
   };
 
   const remove = async (p: ProjectView) => {
+    const ok = await dialog.confirm({
+      title: "移除项目面板",
+      message:
+        `从 Log Trace 移除「${p.alias || p.name}」？\n\n` +
+        "只移除登记和面板，不删除磁盘文件；账本历史会先备份再清理。",
+      confirmText: "移除面板",
+    });
+    if (!ok) return;
+    try {
+      await api.removeProject(p.id);
+      notify("ok", "已移除项目面板，磁盘文件未改动");
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const trashFiles = async (p: ProjectView) => {
+    const ok = await dialog.confirm({
+      title: "删除项目文件",
+      message:
+        `把「${p.alias || p.name}」的整个目录移入 Windows 回收站？\n\n` +
+        "账本历史会先备份再清理；目录可从回收站还原。",
+      confirmText: "删除文件",
+      danger: true,
+    });
+    if (!ok) return;
     setTrashLeft(4);
-    setTrash({ project: p, until: Date.now() + 4000 });
+    setTrash({ project: p, until: Date.now() + 4000, deleteFiles: true });
   };
 
   const exportConversations = async (p: ProjectView) => {
@@ -707,51 +823,33 @@ export function Projects({
     }
   };
 
-  const installClaude = async () => {
-    setHooksBusy(true);
-    try {
-      const r = await api.installClaudeGuard();
-      notify(r.installed ? "ok" : "info", r.message);
-      await refresh();
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setHooksBusy(false);
-    }
-  };
-
-  const toggleWidget = async (visible: boolean) => {
-    setWidgetBusy(true);
-    try {
-      await api.setWidgetVisible(visible);
-      notify("info", visible ? "桌面组件已显示，可拖动到任意位置" : "桌面组件已隐藏");
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setWidgetBusy(false);
-    }
-  };
-
-  const unlockWidget = async () => {
-    setWidgetBusy(true);
-    try {
-      await api.setWidgetPinned(false);
-      notify("ok", "桌面组件已解除固定，可以重新拖动和交互");
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setWidgetBusy(false);
-    }
-  };
+  const detailProject = detailProjectId
+    ? snapshot.projects.find((p) => p.id === detailProjectId)
+    : null;
+  if (detailProject) {
+    return (
+      <ProjectDetail
+        project={detailProject}
+        snapshot={snapshot}
+        onBack={() => setDetailProjectId(null)}
+        onOpenPath={onOpenPath}
+        notify={notify}
+      />
+    );
+  }
 
   return (
-    <div>
+    <div className="projects-page">
       {trash && (
         <div className="trash-toast">
           <div>
-            <strong>「{trash.project.alias || trash.project.name}」将在 {trashLeft} 秒后移入项目垃圾桶</strong>
+            <strong>
+              「{trash.project.alias || trash.project.name}」将在 {trashLeft} 秒后移入项目垃圾桶
+            </strong>
             <span>
-              项目目录会移入 Windows 回收站（可还原）；账本历史先备份再删除。
+              {trash.deleteFiles
+                ? "项目目录会移入 Windows 回收站（可还原）；账本历史先备份再删除。"
+                : "只移除登记和面板，磁盘文件不会改动；账本历史先备份再删除。"}
             </span>
           </div>
           <button className="btn primary sm" onClick={() => setTrash(null)}>
@@ -761,32 +859,27 @@ export function Projects({
       )}
       <div className="toolbar">
         <div className="toolbar-left">
-          <span className="chip mono">{snapshot.stats.totalProjects} 个项目</span>
-          <span className="chip ok">{guarded} 个守卫</span>
-          <span className="chip muted">{gitProjects.length} 个 Git 仓库</span>
-        </div>
-        <div className="toolbar-right">
           <button className="btn" onClick={onDiscover}>
             <FolderSearch size={14} /> 自动发现项目
           </button>
           <button className="btn primary" onClick={onAddProject}>
             <FolderPlus size={14} /> 添加项目目录
           </button>
+          {outdated > 0 && (
+            <div className="upgrade-inline">
+              <span
+                className="upgrade-inline-label"
+                title="v3 契约新增「会话开始时读取 inbox 项目指令与待办清单」及 todo_update 回写要求；升级前会先备份。"
+              >
+                {outdated} 个旧版契约
+              </span>
+              <button className="btn sm warn" onClick={upgradeAll} disabled={upgrading}>
+                {upgrading ? "升级中…" : "一键升级"}
+              </button>
+            </div>
+          )}
         </div>
       </div>
-
-      {outdated > 0 && (
-        <div className="notice-banner">
-          <strong>检测到 {outdated} 个旧版契约。</strong>
-          <span>
-            v3 契约新增了「会话开始时读取 inbox 项目指令与待办清单」以及 Agent 用
-            todo_update 回写状态的要求。可以一键升级，也可以打开对应项目的「注入契约」逐个处理（都会先备份）。
-          </span>
-          <button className="btn sm warn" onClick={upgradeAll} disabled={upgrading}>
-            {upgrading ? "升级中…" : "一键升级全部"}
-          </button>
-        </div>
-      )}
 
       {snapshot.projects.length === 0 ? (
         <div className="empty">
@@ -810,32 +903,104 @@ export function Projects({
       ) : (
         snapshot.projects.map((p) => {
           const report = scanMap[p.id];
+          const scanError = scanErrors[p.id];
+          const scanPending = pendingScanIds.includes(p.id) || scanningId === p.id;
           const injectedCount = p.injected.length;
           const usage = (snapshot.usage ?? []).find(
             (u) => u.projectId === p.id || u.project === p.name,
           );
+          const timing = (snapshot.timing ?? []).find(
+            (t) => t.projectId === p.id || t.project === p.name,
+          );
           return (
             <div className="project-detail" key={p.id}>
-              <div className="project-detail-head">
-                <div style={{ minWidth: 0 }}>
-                  <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                    <strong style={{ fontSize: 15 }}>{p.alias || p.name}</strong>
-                    {p.alias && (
-                      <span className="muted small" title={p.path}>
-                        {p.name}
+              <div
+                className="project-detail-head"
+                role="button"
+                tabIndex={0}
+                title="进入项目详情"
+                onClick={(event) => {
+                  const target = event.target as Element;
+                  if (
+                    target.closest(
+                      "button, a, input, textarea, select, .agent-select, .project-head-path, [data-no-detail]",
+                    )
+                  ) {
+                    return;
+                  }
+                  setDetailProjectId(p.id);
+                }}
+                onKeyDown={(event) => {
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setDetailProjectId(p.id);
+                  }
+                }}
+              >
+                <div className="project-head-main">
+                  <div className="project-head-line">
+                    <strong
+                      className="project-head-name"
+                      title={p.alias ? `${p.alias}（${p.name}）` : p.name}
+                    >
+                      {p.alias || p.name}
+                    </strong>
+                    {p.lastAgent && (
+                      <span className="chip muted" title={`上次接手：${p.lastAgent}`}>
+                        <AgentIcon id={p.lastAgentId || ""} name={p.lastAgent} size={14} />
+                        {p.lastAgent}
                       </span>
                     )}
-                    {p.isGit ? (
-                      <>
-                        <span className="chip accent">
-                          <GitBranch size={10} /> {p.branch || "git"}
-                        </span>
-                        <span className="chip mono">{p.currentVersion || "—"}</span>
-                        {p.dirty && <span className="chip warn">有未提交变更</span>}
-                      </>
+                    <span
+                      className="project-head-path"
+                      title={p.path}
+                      onClick={() => onOpenPath(p.path)}
+                    >
+                      <FolderOpen size={11} />
+                      <span className="project-head-path-text">{shortPath(p.path, 58)}</span>
+                    </span>
+                    {usage && usage.calls > 0 ? (
+                      <span
+                        className={`chip ${usage.totalTokens > 0 ? "violet" : "warn"}`}
+                        title={
+                          `网关实测 ${usage.calls} 次 · 输入 ${usage.inputTokens} / 输出 ${usage.outputTokens}` +
+                          (usage.unobservedCalls > 0
+                            ? ` · ${usage.unobservedCalls} 次未取到 usage`
+                            : "") +
+                          (usage.estimatedCalls > 0 ? ` · ${usage.estimatedCalls} 次为估算` : "")
+                        }
+                      >
+                        {usage.totalTokens > 0 ? fmtTokens(usage.totalTokens) : "—"} tok
+                        {usage.unobservedCalls > 0 ? " · 未计量" : ""}
+                      </span>
+                    ) : p.tokens > 0 ? (
+                      <span
+                        className="chip accent mono"
+                        title={`来自 ${p.tokenSessions} 个本地 Agent 会话（未经过网关，仅供参考）`}
+                      >
+                        {fmtTokens(p.tokens)} tok
+                      </span>
                     ) : (
-                      <span className="chip muted">非 Git 仓库</span>
+                      <span className="chip muted mono" title="尚未统计到 Token 消耗">
+                        0 tok
+                      </span>
                     )}
+                    <span
+                      className="chip mono"
+                      title={
+                        timing && timing.doneTodos > 0
+                          ? `已完成 ${timing.doneTodos} 条待办 · 平均周期 ${fmtDuration(
+                              timing.avgMinutes,
+                            )}`
+                          : "暂无已完成的待办周期数据"
+                      }
+                    >
+                      <Timer size={10} /> 用时 {fmtDuration(timing?.avgMinutes ?? 0)}
+                    </span>
+                  </div>
+
+                  <div className="project-head-tags">
                     <span
                       className={`chip guard-strong ${
                         p.guardState === "installed"
@@ -862,39 +1027,23 @@ export function Projects({
                     <span className={`chip ${injectedCount > 0 ? "accent" : "warn"}`}>
                       {injectedCount > 0 ? `契约 ${injectedCount} 文件` : "契约缺失"}
                     </span>
-                    {usage && usage.calls > 0 ? (
-                      <span
-                        className={`chip ${usage.totalTokens > 0 ? "violet" : "warn"}`}
-                        title={
-                          `网关实测 ${usage.calls} 次 · 输入 ${usage.inputTokens} / 输出 ${usage.outputTokens}` +
-                          (usage.unobservedCalls > 0
-                            ? ` · ${usage.unobservedCalls} 次未取到 usage`
-                            : "") +
-                          (usage.estimatedCalls > 0 ? ` · ${usage.estimatedCalls} 次为估算` : "")
-                        }
-                      >
-                        {usage.totalTokens > 0 ? fmtTokens(usage.totalTokens) : "—"} tok
-                        {usage.unobservedCalls > 0 ? " · 未计量" : ""}
-                      </span>
-                    ) : p.tokens > 0 ? (
-                      <span
-                        className="chip muted"
-                        title={`来自 ${p.tokenSessions} 个本地 Agent 会话（未经过网关，仅供参考）`}
-                      >
-                        {fmtTokens(p.tokens)} tok
-                      </span>
-                    ) : null}
+                    {p.dirty && <span className="chip warn">有未提交变更</span>}
+                    {p.isGit ? (
+                      <>
+                        <span className="chip accent">
+                          <GitBranch size={10} /> {p.branch || "git"}
+                        </span>
+                        <span className="chip mono">{p.currentVersion || "—"}</span>
+                      </>
+                    ) : (
+                      <span className="chip muted">非 Git 仓库</span>
+                    )}
                     {p.containerWarning && (
                       <span className="chip danger" title={p.containerWarning}>
-                        容器目录
+                        {p.containerBlocked ? "容器暂停" : "容器目录"}
                       </span>
                     )}
                     {p.briefExists && <span className="chip info">有项目指令</span>}
-                  </div>
-                  <div className="path-line" title={p.path} onClick={() => onOpenPath(p.path)}>
-                    <FolderOpen size={11} />
-                    <span>{shortPath(p.path, 82)}</span>
-                    <ChevronRight size={11} />
                   </div>
                   {p.note && (
                     <div className="muted small" style={{ marginTop: 4, lineHeight: 1.6 }}>
@@ -919,25 +1068,14 @@ export function Projects({
                     </div>
                   )}
                   <div className="row" style={{ marginTop: 7, gap: 7 }}>
-                    <span className="chip muted">执行 Agent</span>
-                    <select
-                      className="input"
-                      style={{ width: 210, height: 28, padding: "0 8px" }}
+                    <AgentSelect
                       value={p.executorAgent || ""}
-                      onChange={(e) => saveExecutor(p, e.target.value)}
-                      title="只影响待办启动时优先使用哪个 Agent，不改变契约注入目标"
-                    >
-                      <option value="">自动选择</option>
-                      {snapshot.agents
+                      fallbackId={p.lastAgentId}
+                      agents={snapshot.agents
                         .filter((a) => a.installed)
-                        .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))
-                        .map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}
-                          </option>
-                        ))}
-                    </select>
-                    <span className="hint">只改任务执行，不改契约注入</span>
+                        .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))}
+                      onChange={(value) => saveExecutor(p, value)}
+                    />
                   </div>
                   {p.containerWarning && (
                     <div className="path-line" style={{ color: "var(--warn)" }}>
@@ -959,8 +1097,20 @@ export function Projects({
                     </div>
                   )}
                 </div>
-                <div className="detail-actions">
-                  <button className="btn ghost sm" onClick={() => onOpenPath(p.path)}>
+                <div className="project-head-side">
+                  <div className="detail-actions">
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => onAddTodo(p.id)}
+                    title="为该项目登记待办"
+                  >
+                    <ListTodo size={12} /> 待办
+                  </button>
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => onOpenPath(p.path)}
+                    title="打开项目目录"
+                  >
                     <FolderOpen size={12} /> 目录
                   </button>
                   <button
@@ -968,66 +1118,97 @@ export function Projects({
                     onClick={() => editLabel(p)}
                     title="改显示名称或备注，不改磁盘目录"
                   >
-                    改名/备注
+                    <Pencil size={12} /> 改名
                   </button>
-                  <button className="btn sm" onClick={() => setBriefTarget(p)}>
-                    <MessageSquare size={12} /> 项目指令
+                  <button className="btn sm" onClick={() => setBriefTarget(p)} title="项目指令">
+                    <MessageSquare size={12} /> 指令
                   </button>
                   <button
                     className="btn ghost sm"
                     onClick={() => exportConversations(p)}
                     title="把该项目的本地 Agent 会话与账本整合成 Markdown"
                   >
-                    <MessageSquare size={12} /> 对话整合
+                    <MessageSquare size={12} /> 记录
                   </button>
-                  <button className="btn sm" onClick={() => setInjectTarget(p)} disabled={p.containerBlocked}>
-                    <FileCode2 size={12} /> 注入契约
+                  <button
+                    className="btn sm"
+                    onClick={() => setInjectTarget(p)}
+                    disabled={p.containerBlocked}
+                    title="注入记账契约"
+                  >
+                    <FileCode2 size={12} /> 注入
                   </button>
                   {p.isGit && (
                     <>
                       {p.guardState === "installed" ? (
-                        <button className="btn sm danger" onClick={() => uninstallGuard(p)}>
-                          <ShieldOff size={12} /> 卸载守卫
+                        <button
+                          className="btn sm danger"
+                          onClick={() => uninstallGuard(p)}
+                          title="卸载守卫"
+                        >
+                          <ShieldOff size={12} /> 卸载
                         </button>
                       ) : (
                         <button
                           className="btn sm ok"
                           onClick={() => installGuard(p)}
                           disabled={installingId === p.id || p.containerBlocked}
+                          title="安装或修复守卫"
                         >
                           <ShieldCheck size={12} />{" "}
                           {installingId === p.id
-                            ? "安装中…"
+                            ? "安装中"
                             : p.guardState === "partial"
-                              ? "修复守卫"
-                              : "安装守卫"}
+                              ? "修复"
+                              : "安装"}
                         </button>
                       )}
                       <button
                         className="btn sm"
                         onClick={() => scan(p)}
                         disabled={scanningId === p.id || p.containerBlocked}
+                        title="安全扫描"
                       >
-                        <ScanSearch size={12} />{" "}
-                        {scanningId === p.id ? "扫描中…" : "安全扫描"}
+                        <ScanSearch size={12} /> {scanningId === p.id ? "扫描中" : "扫描"}
                       </button>
                       {p.remote && (
                         <button
                           className="btn sm ok"
                           onClick={() => push(p)}
                           disabled={pushingId === p.id || p.containerBlocked}
+                          title="受控推送"
                         >
-                          <CloudUpload size={12} />{" "}
-                          {pushingId === p.id ? "推送中…" : "受控推送"}
+                          <CloudUpload size={12} /> {pushingId === p.id ? "推送中" : "推送"}
                         </button>
                       )}
                     </>
                   )}
-                  <button className="btn ghost sm" onClick={() => remove(p)} title="移除登记">
-                    <Trash2 size={12} />
+                  <button
+                    className="btn sm sync"
+                    onClick={syncGithub}
+                    disabled={syncingGithub}
+                    title="把本地账本推送到设置里的 GitHub 同步仓库"
+                  >
+                    <Github size={12} /> {syncingGithub ? "同步中" : "GitHub 同步"}
+                  </button>
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => remove(p)}
+                    title="只移除项目面板，不删除磁盘文件"
+                  >
+                    移除面板
+                  </button>
+                  </div>
+                  <button
+                    className="project-progress-link"
+                    onClick={() => setDetailProjectId(p.id)}
+                    title="进入项目详情：改动强度、版本节点与 GitHub"
+                  >
+                    <span>详情</span>
+                    <ChevronRight size={14} />
                   </button>
                 </div>
-              </div>
+                </div>
 
               {p.injected.length > 0 && (
                 <div className="injected-list">
@@ -1066,226 +1247,89 @@ export function Projects({
                 </div>
               )}
 
-              {report && (
-                <div className={`scan-result ${report.clean ? "ok" : "bad"}`}>
-                  <div className="row" style={{ gap: 7 }}>
-                    {report.clean ? (
-                      <ShieldCheck size={14} color="var(--ok)" />
-                    ) : (
-                      <ShieldX size={14} color="var(--danger)" />
-                    )}
-                    <strong style={{ fontSize: 12 }}>
-                      {report.clean ? "安全扫描通过" : `命中 ${report.hits.length} 处敏感内容`}
-                    </strong>
+              <div className="row" style={{ marginTop: 10 }}>
+                <button
+                  className="btn sm danger"
+                  onClick={() => trashFiles(p)}
+                  title="删除整个项目目录（移入回收站）"
+                >
+                  <Trash2 size={12} /> 删除项目文件
+                </button>
+                <span className="hint" style={{ marginLeft: 8 }}>
+                  目录进回收站，可在 Windows 还原
+                </span>
+              </div>
+
+              <div
+                className={`scan-result ${
+                  !p.isGit
+                    ? "pending"
+                    : report
+                      ? report.clean
+                        ? "ok"
+                        : "bad"
+                      : scanError
+                        ? "bad"
+                        : "pending"
+                }`}
+              >
+                <div className="row" style={{ gap: 7 }}>
+                  {!p.isGit ? (
+                    <ShieldOff size={14} color="var(--text-3)" />
+                  ) : report && !report.clean ? (
+                    <ShieldX size={14} color="var(--danger)" />
+                  ) : scanError ? (
+                    <ShieldX size={14} color="var(--danger)" />
+                  ) : report?.clean ? (
+                    <ShieldCheck size={14} color="var(--ok)" />
+                  ) : (
+                    <ScanSearch size={14} color="var(--text-3)" />
+                  )}
+                  <strong style={{ fontSize: 12 }}>
+                    {!p.isGit
+                      ? "非 Git 仓库 · 无需安全扫描"
+                      : scanPending && !report
+                        ? "安全扫描中…"
+                        : report
+                          ? report.clean
+                            ? "安全扫描通过"
+                            : `命中 ${report.hits.length} 处敏感内容`
+                          : scanError
+                            ? "安全扫描失败"
+                            : "等待安全扫描"}
+                  </strong>
+                  {report && (
                     <span className="mono right" style={{ fontSize: 10, color: "var(--text-3)" }}>
                       {report.files} 文件 · {report.lines} 行
                     </span>
-                  </div>
-                  {report.hits.map((h, idx) => (
-                    <div className="hit-row" key={idx}>
-                      <div>
-                        <div className="hit-rule">{h.rule}</div>
-                        <div className="hit-file">
-                          {h.file}
-                          {h.line > 0 ? `:${h.line}` : ""}
-                        </div>
-                      </div>
-                      <div className="hit-preview">{h.preview}</div>
-                    </div>
-                  ))}
+                  )}
                 </div>
-              )}
+                {report?.hits.map((h, idx) => (
+                  <div className="hit-row" key={idx}>
+                    <div>
+                      <div className="hit-rule">{h.rule}</div>
+                      <div className="hit-file">
+                        {h.file}
+                        {h.line > 0 ? `:${h.line}` : ""}
+                      </div>
+                    </div>
+                    <div className="hit-preview">{h.preview}</div>
+                  </div>
+                ))}
+                {scanError && (
+                  <div className="hit-row">
+                    <div>
+                      <div className="hit-rule">扫描失败</div>
+                      <div className="hit-file">点击上方「扫描」重试</div>
+                    </div>
+                    <div className="hit-preview">{scanError}</div>
+                  </div>
+                )}
+              </div>
             </div>
           );
         })
       )}
-
-      <div className="section-head">
-        <h2>项目 Token 用量</h2>
-        <span className="muted small">
-          网关累计 · 归属键是项目，换 Agent 继续累加
-        </span>
-      </div>
-      <div className="panel">
-        <div className="panel-body" style={{ paddingTop: 10 }}>
-          {(snapshot.usage ?? []).length === 0 ? (
-            <p className="muted small" style={{ lineHeight: 1.7, margin: 0 }}>
-              还没有经过网关的调用。用 Log Trace 启动待办，或把 Agent 的 Base URL
-              指向网关后，这里会按项目累计 Token 和 Agent 拆分。
-            </p>
-          ) : (
-            <div className="version-list">
-              {(snapshot.usage ?? []).map((u) => {
-                const target = snapshot.projects.find(
-                  (p) => p.id === u.projectId || p.name === u.project,
-                );
-                return (
-                  <div className="version-row" key={u.projectId || u.project}>
-                    <div className="version-main">
-                      <strong>{target?.alias || target?.name || u.project}</strong>
-                      <span className="mono">
-                        {u.calls} 次 · 输入 {u.inputTokens} / 输出 {u.outputTokens}
-                      </span>
-                      <span>
-                        {u.agents
-                          .map((a) => `${a.agent} ${fmtTokens(a.tokens)}（${a.calls} 次）`)
-                          .join(" · ") || "Agent 未知"}
-                      </span>
-                    </div>
-                    <span className="chip violet">{fmtTokens(u.totalTokens)} tok</span>
-                    {u.unobservedCalls > 0 && (
-                      <span className="chip warn" title="上游没有返回 usage，未计入权威总量">
-                        {u.unobservedCalls} 次未计量
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="section-head">
-        <h2>账本与治理配置</h2>
-      </div>
-      <div className="settings-grid">
-        <div className="panel">
-          <div className="panel-head">
-            <div className="panel-title">
-              <KeyRound size={14} /> 本地账本
-            </div>
-            <div className="row">
-              <button
-                className="btn ghost sm"
-                onClick={() => onOpenPath(snapshot.ledgerPath.replace(/[\\/][^\\/]+$/, ""))}
-              >
-                打开目录
-              </button>
-            </div>
-          </div>
-          <div className="panel-body" style={{ paddingTop: 6 }}>
-            <div className="kv-row">
-              <span className="k">账本文件</span>
-              <span className="v" title={snapshot.ledgerPath}>
-                {shortPath(snapshot.ledgerPath, 52)}
-              </span>
-            </div>
-            <div className="kv-row">
-              <span className="k">自动放行</span>
-              <span className="v">
-                ≤ {snapshot.config.autoAllowMaxLines} 行 / ≤ {snapshot.config.autoAllowMaxFiles} 文件
-              </span>
-            </div>
-            <div className="kv-row">
-              <span className="k">强制拆分</span>
-              <span className="v">
-                &gt; {snapshot.config.splitAboveLines} 行 / &gt; {snapshot.config.splitAboveFiles} 文件
-              </span>
-            </div>
-            <div className="kv-row">
-              <span className="k">提交频率上限</span>
-              <span className="v">{snapshot.config.maxCommitsPerHour} 次 / 小时</span>
-            </div>
-            <div className="kv-row">
-              <span className="k">项目指令 Inbox</span>
-              <span className="v">~/.agent-ledger/inbox/</span>
-            </div>
-            <div className="kv-row">
-              <span className="k">注入备份</span>
-              <span className="v">~/.agent-ledger/injected/backups</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="panel">
-          <div className="panel-head">
-            <div className="panel-title">
-              <ShieldCheck size={14} /> 安全守卫覆盖
-            </div>
-            <span className={`chip ${guarded > 0 ? "ok" : "muted"}`}>
-              {guarded} / {snapshot.projects.length} 项目
-            </span>
-          </div>
-          <div className="panel-body" style={{ paddingTop: 10 }}>
-            <div className="kv-row">
-              <span className="k">Git 双钩子（跨 Agent）</span>
-              <span className="v">
-                {guarded} 个已安装，{snapshot.projects.filter((p) => p.isGit && !p.guardInstalled).length}{" "}
-                个待安装
-              </span>
-            </div>
-            <div className="kv-row">
-              <span className="k">Claude PreToolUse</span>
-              <span className="v">{claude?.installed ? "检测到 Claude Code" : "未检测到"}</span>
-            </div>
-            <p className="muted small" style={{ margin: "10px 0 12px", lineHeight: 1.7 }}>
-              pre-commit 负责 diff budget 与密钥扫描；pre-push 只允许工作台的受控推送，
-              对 Claude、Cursor、CodeBuddy 和终端一致生效。Claude 的 PreToolUse 只作用于 Claude。
-            </p>
-            <button
-              className="btn block"
-              onClick={installClaude}
-              disabled={hooksBusy || !claude?.installed}
-            >
-              <ShieldCheck size={13} /> {hooksBusy ? "安装中…" : "安装 / 检查 Claude 守卫"}
-            </button>
-            <button
-              className="btn block"
-              style={{ marginTop: 8 }}
-              onClick={installAllGuards}
-              disabled={installingAll}
-            >
-              <ShieldCheck size={13} />{" "}
-              {installingAll ? "安装中…" : "为所有 Git 项目安装双钩子"}
-            </button>
-          </div>
-        </div>
-
-        <div className="panel" style={{ gridColumn: "1 / -1" }}>
-          <div className="panel-head">
-            <div className="panel-title">
-              <MonitorUp size={14} /> 桌面组件
-            </div>
-            <span className="chip muted">常驻置顶 · 可拖动</span>
-          </div>
-          <div className="panel-body row" style={{ gap: 16, flexWrap: "wrap" }}>
-            <p className="muted small" style={{ flex: 1, minWidth: 280, lineHeight: 1.7, margin: 0 }}>
-              右侧全高小窗：速记 / 待办 / 指令登记、速记与待办编辑删除、Agent 会话登记/打开目录、进行中任务与最近 14 天进度折线（悬停/轻触看每日条数）。
-              顶部栏可拖动、切换迷你模式、固定/取消固定和隐藏；固定只锁定位置，固定键仍可点击解除。
-            </p>
-            <div className="row">
-              <button className="btn" onClick={() => toggleWidget(true)} disabled={widgetBusy}>
-                显示组件
-              </button>
-              <button className="btn ghost" onClick={() => toggleWidget(false)} disabled={widgetBusy}>
-                隐藏组件
-              </button>
-              <button className="btn ghost" onClick={unlockWidget} disabled={widgetBusy}>
-                解除固定
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="section-head">
-        <h2>记账契约</h2>
-        <button
-          className="btn ghost sm"
-          onClick={() => setContractFor(snapshot.projects[0]?.name ?? "示例项目")}
-        >
-          <BookOpen size={12} /> 查看契约内容
-        </button>
-      </div>
-      <div className="panel">
-        <div className="panel-body muted small" style={{ lineHeight: 1.7 }}>
-          契约是写入项目 <span className="mono">AGENTS.md</span> /{" "}
-          <span className="mono">CLAUDE.md</span> /{" "}
-          <span className="mono">.trae/rules</span> 的记账规则；人设和技能在「人设与技能」页管理，
-          注入时会自动合并进契约。
-        </div>
-      </div>
 
       {injectTarget && (
         <InjectModal
@@ -1302,9 +1346,6 @@ export function Projects({
           onClose={() => setBriefTarget(null)}
           notify={notify}
         />
-      )}
-      {contractFor && (
-        <ContractModal projectName={contractFor} onClose={() => setContractFor(null)} />
       )}
     </div>
   );

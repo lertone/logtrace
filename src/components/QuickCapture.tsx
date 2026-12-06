@@ -1,35 +1,57 @@
 import { useState } from "react";
-import { NotebookPen } from "lucide-react";
+import { NotebookPen, Rocket } from "lucide-react";
 import { Modal } from "./Modal";
 import { api, errText } from "../lib/api";
-import type { Snapshot } from "../lib/types";
+import type { Attachment, Snapshot } from "../lib/types";
+import {
+  AttachmentChips,
+  AttachmentPickerButton,
+  AttachmentPreview,
+} from "./Attachments";
 
 export function QuickCapture({
   snapshot,
+  initialKind = "quick_note",
+  initialProjectId,
   onClose,
   onDone,
   notify,
 }: {
   snapshot: Snapshot;
+  initialKind?: "quick_note" | "todo" | "instruction";
+  initialProjectId?: string;
   onClose: () => void;
   onDone: () => void;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
 }) {
-  const [projectId, setProjectId] = useState(snapshot.projects[0]?.id ?? "");
-  const [kind, setKind] = useState<"quick_note" | "todo" | "instruction">("quick_note");
+  const [projectId, setProjectId] = useState(
+    initialProjectId || snapshot.projects[0]?.id || "",
+  );
+  const [kind, setKind] = useState<"quick_note" | "todo" | "instruction">(initialKind);
   const [content, setContent] = useState("");
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [preview, setPreview] = useState<Attachment | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const submit = async () => {
+  const submit = async (runNow = false) => {
     if (!content.trim() || !projectId) return;
     setBusy(true);
     try {
       if (kind === "instruction") {
-        await api.appendBrief(projectId, content);
+        const brief =
+          attachments.length > 0
+            ? `${content}\n\n附件：\n${attachments.map((item) => `- ${item.path}`).join("\n")}`
+            : content;
+        await api.appendBrief(projectId, brief);
         notify("ok", "已写入项目 Inbox，Agent 下次会话开始时读取");
       } else {
-        await api.appendNote(projectId, kind, content);
-        notify("ok", kind === "todo" ? "待办已写入账本" : "速记已写入账本");
+        const entry = await api.appendNote(projectId, kind, content, attachments);
+        if (runNow && kind === "todo") {
+          const message = await api.runTodo(entry.id);
+          notify("ok", `待办已创建并开始执行：${message}`);
+        } else {
+          notify("ok", kind === "todo" ? "待办已写入账本" : "速记已写入账本");
+        }
       }
       onDone();
       onClose();
@@ -53,13 +75,33 @@ export function QuickCapture({
           <button className="btn ghost" onClick={onClose}>
             取消
           </button>
-          <button
-            className="btn primary"
-            onClick={submit}
-            disabled={busy || !content.trim() || !projectId}
-          >
-            <NotebookPen size={14} /> {busy ? "写入中…" : kindLabel}
-          </button>
+          {kind === "todo" ? (
+            <>
+              <button
+                className="btn"
+                onClick={() => submit(false)}
+                disabled={busy || !content.trim() || !projectId}
+              >
+                <NotebookPen size={14} /> {busy ? "写入中…" : "仅写入待办"}
+              </button>
+              <button
+                className="btn primary"
+                onClick={() => submit(true)}
+                disabled={busy || !content.trim() || !projectId}
+                title="创建后立即交给项目默认 Agent 执行"
+              >
+                <Rocket size={14} /> {busy ? "执行中…" : "直接执行"}
+              </button>
+            </>
+          ) : (
+            <button
+              className="btn primary"
+              onClick={() => submit(false)}
+              disabled={busy || !content.trim() || !projectId}
+            >
+              <NotebookPen size={14} /> {busy ? "写入中…" : kindLabel}
+            </button>
+          )}
         </>
       }
     >
@@ -125,8 +167,34 @@ export function QuickCapture({
               }}
             />
           </div>
+          <div className="field">
+            <label>
+              附件{" "}
+              <span className="muted">图片 / 视频 / 文件，用类型图标展示，点击预览</span>
+            </label>
+            <div className="attachment-compose-row">
+              <AttachmentPickerButton
+                notify={notify}
+                disabled={busy || kind === "instruction"}
+                onPicked={(items) => setAttachments((list) => [...list, ...items])}
+              />
+              <span className="muted small">
+                {kind === "instruction"
+                  ? "项目指令只写路径，不导入附件"
+                  : "会复制到账本附件目录，执行时把路径交给 Agent"}
+              </span>
+            </div>
+            <AttachmentChips
+              items={attachments}
+              onPreview={setPreview}
+              onRemove={(index) =>
+                setAttachments((list) => list.filter((_, i) => i !== index))
+              }
+            />
+          </div>
         </>
       )}
+      <AttachmentPreview item={preview} onClose={() => setPreview(null)} />
     </Modal>
   );
 }

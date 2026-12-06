@@ -1,0 +1,320 @@
+/* ---------- settings center ---------- */
+
+.settings-center {
+  width: 100%;
+  max-width: 920px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Master-detail: section rail on the left, the active section on the right. */
+.settings-center.settings-split {
+  max-width: none;
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.settings-nav-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.settings-nav-item:focus-visible {
+  outline: 2px solid var(--text-3);
+  outline-offset: 1px;
+}
+
+.settings-nav-item.active {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.settings-nav-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.settings-nav-item.active .settings-nav-icon {
+  color: var(--text);
+}
+
+.settings-nav-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-pane {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.settings-home {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-entry {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) auto 16px;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 78px;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.settings-entry:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+.settings-entry:active {
+  background: var(--surface-3);
+}
+
+.settings-entry:focus-visible {
+  outline: 2px solid var(--text-3);
+  outline-offset: 2px;
+}
+
+.settings-entry-icon,
+.settings-detail-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.settings-entry:hover .settings-entry-icon {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.settings-entry-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-entry-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.settings-entry-summary {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-entry-chevron {
+  color: var(--text-3);
+  transition: color 0.15s ease, transform 0.15s ease;
+}
+
+.settings-entry:hover .settings-entry-chevron {
+  color: var(--text-2);
+  transform: translateX(1px);
+}
+
+.settings-badges {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.settings-entry > .settings-badges {
+  max-width: 320px;
+  flex-wrap: nowrap;
+}
+
+/* ---------- settings detail ---------- */
+
+.settings-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-back {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 6px 8px 6px 4px;
+  border-radius: 7px;
+  color: var(--text-3);
+  font-size: 12px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.settings-back:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.settings-back:focus-visible {
+  outline: 2px solid var(--text-3);
+  outline-offset: 1px;
+}
+
+.settings-detail-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 0 2px 2px;
+}
+
+.settings-detail-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+}
+
+.settings-detail-title {
+  min-width: 0;
+}
+
+.settings-detail-title h2 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.settings-detail-title p {
+  margin-top: 3px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.settings-detail-head > .settings-badges {
+  margin-left: auto;
+}
+
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Keep reused rows neutral: the global rules carry a faint blue-grey line. */
+.settings-center .switch-row + .switch-row {
+  border-top-color: var(--border);
+}
+
+.settings-center .kv-row {
+  border-bottom-color: var(--border);
+}
+
+.settings-center .panel-head {
+  flex-wrap: wrap;
+}
+
+/* The global input focus ring is blue-tinted; keep the settings center neutral. */
+.settings-center .input:focus,
+.settings-center .textarea:focus,
+.settings-center .select:focus {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+@media (max-width: 860px) {
+  .settings-entry {
+    grid-template-columns: 40px minmax(0, 1fr) 16px;
+  }
+
+  .settings-entry > .settings-badges {
+    display: none;
+  }
+
+  .settings-detail-head > .settings-badges {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 560px) {
+  .settings-entry {
+    min-height: 72px;
+    padding: 12px 14px;
+    gap: 12px;
+  }
+
+  .settings-entry-icon {
+    width: 36px;
+    height: 36px;
+  }
+
+  .settings-entry-summary {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+  }
+
+  .settings-detail-icon {
+    width: 40px;
+    height: 40px;
+  }
+}
