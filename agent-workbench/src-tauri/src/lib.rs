@@ -116,10 +116,9 @@ pub fn run() {
                         injector::refresh_existing(&project);
                     }
                 }
-                // Persona-assigned Agents may work in projects the user hasn't
-                // registered yet (Qoder/OpenCode create new folders often).
-                // Sync recent session cwds so the persona contract really exists.
-                commands::sync_persona_projects();
+                // Persona assignment only touches global surfaces and projects
+                // that already carry a contract. Never scan Agent sessions or
+                // register new projects automatically.
                 // Rewrite generated Agent contexts/native skills at startup so
                 // persona and skill fixes take effect without waiting for the
                 // one-minute background tick.

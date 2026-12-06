@@ -3285,13 +3285,12 @@ fn manager_execute(
             let agent_id = manager_arg(args, "agent_id").ok_or("缺少 agent_id")?;
             let pool_id = manager_arg(args, "pool_id");
             personas::assign_agent(&agent_id, pool_id.as_deref());
-            if pool_id.is_some() {
-                sync_agent_persona_projects(&agent_id, 5, true);
-            }
             crate::injector::refresh_agent_context_fast(&agent_id);
             Ok(match pool_id {
-                Some(pool) => format!("已把 {agent_id} 分配到人设池 {pool}，并同步最近项目契约"),
-                None => format!("已把 {agent_id} 移出人设池，并同步项目契约"),
+                Some(pool) => {
+                    format!("已把 {agent_id} 分配到人设池 {pool}，并刷新全局人设与已登记项目规则")
+                }
+                None => format!("已把 {agent_id} 移出人设池，并刷新人设与项目规则"),
             })
         }
         "create_persona_pool" => {
@@ -4199,106 +4198,33 @@ pub fn delete_persona_pool(pool_id: String) -> Result<(), String> {
     Ok(())
 }
 
-fn sync_agent_persona_projects(agent_id: &str, limit: usize, allow_create: bool) -> Vec<String> {
-    // scan_fast returns the cached list immediately and refreshes in the
-    // background; a drag must not block on walking every Agent transcript.
-    let sessions = sessions::scan_fast();
-    let mut seen: Vec<String> = Vec::new();
-    let mut added: Vec<String> = Vec::new();
-    for session in sessions.iter().filter(|s| s.agent_id == agent_id) {
-        if added.len() >= limit {
-            break;
-        }
-        let cwd = session.cwd.trim();
-        if cwd.is_empty() || !Path::new(cwd).is_dir() {
-            continue;
-        }
-        let key = cwd.replace('/', "\\").to_lowercase();
-        if seen.contains(&key) {
-            continue;
-        }
-        seen.push(key.clone());
-        let project = {
-            let list = projects::load_projects();
-            match list
-                .into_iter()
-                .find(|p| p.path.replace('/', "\\").to_lowercase() == key)
-            {
-                Some(p) => p,
-                None if allow_create => match projects::add_project(cwd) {
-                    Ok(p) => p,
-                    Err(_) => continue,
-                },
-                None => continue,
-            }
-        };
-        if projects::is_container_blocked(&project) {
-            continue;
-        }
-        if injector::inject(&project, &[agent_id.to_string()], true).is_err() {
-            continue;
-        }
-        let mut all = projects::load_projects();
-        if let Some(p) = all.iter_mut().find(|p| p.id == project.id) {
-            if !p.agents.iter().any(|id| id == agent_id) {
-                p.agents.push(agent_id.to_string());
-            }
-        }
-        let _ = projects::save_projects(&all);
-        added.push(project.name);
-    }
-    // Also refresh projects where the user already injected this agent, even
-    // if there is no recent session (e.g. GitHub Copilot CLI). This keeps the
-    // persona file in sync once the agent has been explicitly linked.
-    for project in projects::load_projects() {
-        if !project.agents.iter().any(|id| id == agent_id)
-            || projects::is_container_blocked(&project)
-        {
-            continue;
-        }
-        let _ = injector::inject(&project, &[agent_id.to_string()], true);
-    }
-    added
-}
-
 #[tauri::command]
 pub fn assign_persona_pool(
     agent_id: String,
     pool_id: Option<String>,
 ) -> Vec<crate::models::PersonaPoolView> {
     let views = personas::assign_agent(&agent_id, pool_id.as_deref());
-    if pool_id.is_some() {
-        // Explicit drag-to-pool is a user action, so registering the agent's
-        // recent session directories here is expected; startup sync stays
-        // opt-in via auto_register_session_projects.
-        // Contract injection walks five project directories, so keep the drag
-        // responsive and let it finish in the background.
-        let scan_agent = agent_id.clone();
-        std::thread::spawn(move || {
-            sync_agent_persona_projects(&scan_agent, 5, true);
-            // Projects discovered by the scan need the resident persona rule
-            // too; this only writes the marker block for that Agent.
-            let _ = crate::injector::sync_project_persona_rules(&scan_agent);
-        });
-    }
-    // Drag-and-drop must take effect even when the Agent has no project yet:
-    // rewrite its global context and project persona rule now instead of
-    // waiting for a Log Trace task or the next snapshot.
+    // Drag-to-pool must not scan Agent sessions, create projects or inject new
+    // contracts. It only rewrites global persona/skill surfaces and project
+    // rules for projects that already have a Log Trace contract.
     crate::injector::refresh_agent_context_fast(&agent_id);
     views
 }
 
-/// Re-sync every assigned agent to its recent projects, for projects created
-/// after the drag-to-pool action.
+/// Refresh persona rules in already-registered projects that already carry a
+/// Log Trace contract. Never creates projects or injects new contracts.
 #[tauri::command]
 pub fn sync_persona_projects() -> usize {
-    let auto_register = ledger::load_config().auto_register_session_projects;
-    let mut added = 0usize;
+    let mut changed = 0usize;
     for agent_id in personas::assigned_agents() {
-        added += sync_agent_persona_projects(&agent_id, 5, auto_register).len();
+        changed += crate::injector::refresh_agent_context_fast(&agent_id);
     }
-    refresh_all_contracts_async();
-    added
+    for project in projects::load_projects() {
+        if !projects::is_container_blocked(&project) {
+            changed += injector::refresh_existing(&project);
+        }
+    }
+    changed
 }
 
 #[tauri::command]
