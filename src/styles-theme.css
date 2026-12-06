@@ -682,3 +682,45 @@
   color: var(--danger);
 }
 
+
+/* ---------- light theme: legibility fixes ---------- */
+
+/* White-authored brand marks (OpenCode, Cursor, Codex…) need a dark stroke. */
+:root[data-theme="light"] .agent-avatar.has-logo.logo-invert {
+  color: #20242b !important;
+  background: rgba(17, 24, 39, 0.05);
+  border-color: rgba(17, 24, 39, 0.1);
+}
+
+:root[data-theme="light"] .contract-preview {
+  color: #2c333f;
+  background: #f7f8fa;
+}
+
+:root[data-theme="light"] .inject-hint strong {
+  color: #20242b;
+}
+
+:root[data-theme="light"] .project-sort-menu,
+:root[data-theme="light"] .project-file-hits {
+  box-shadow: 0 16px 38px rgba(15, 23, 42, 0.16);
+}
+
+:root[data-theme="light"] .progress-mode-switch button.active {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
+}
+
+:root[data-theme="light"] .token-cell.level-5,
+:root[data-theme="light"] .token-heat-legend i.level-5 {
+  background: #20242b;
+}
+
+:root[data-theme="light"] .assistant-bubble.user {
+  color: var(--text);
+  background: rgba(32, 36, 43, 0.07);
+  border-color: rgba(32, 36, 43, 0.16);
+}
+
+:root[data-theme="light"] .pty-output {
+  color: #2c333f;
+}

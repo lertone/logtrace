@@ -13,8 +13,10 @@ import type {
   SkillView,
   TaskPersona,
   CleanupResult,
+  CompanionDevice,
   CompanionStatus,
   Config,
+  PairingInfo,
   RelayStatus,
   DetectedAgent,
   DevCleanupResult,
@@ -32,6 +34,7 @@ import type {
   PersonaFile,
   PersonaPoolView,
   Project,
+  ProjectFileHit,
   ScanReport,
   Snapshot,
 } from "./types";
@@ -40,6 +43,8 @@ export const api = {
   snapshot: () => invoke<Snapshot>("get_snapshot"),
   addProject: (path: string) => invoke<Project>("add_project", { path }),
   discoverProjects: () => invoke<DiscoveredProject[]>("discover_projects"),
+  searchProjectFiles: (query: string, limit = 80) =>
+    invoke<ProjectFileHit[]>("search_project_files", { query, limit }),
   removeContract: (projectId: string, agentId: string) =>
     invoke<InjectionRecord>("remove_contract", { projectId, agentId }),
   removeAllContracts: (projectId: string) =>
@@ -86,6 +91,7 @@ export const api = {
   updateProjectLabel: (projectId: string, alias: string, note: string) =>
     invoke<void>("update_project_label", { projectId, alias, note }),
   deleteEntry: (entryId: string) => invoke<void>("delete_entry", { entryId }),
+  restoreEntry: (entry: LedgerEntry) => invoke<void>("restore_entry", { entry }),
   updateNote: (entryId: string, content: string) =>
     invoke<void>("update_note", { entryId, content }),
   deleteTodo: (id: string) => invoke<void>("delete_todo", { id }),
@@ -102,6 +108,13 @@ export const api = {
   openCompanionFirewall: () => invoke<string>("open_companion_firewall"),
   companionStatus: () => invoke<CompanionStatus>("companion_status"),
   companionRestart: () => invoke<CompanionStatus>("companion_restart"),
+  companionDevices: () => invoke<CompanionDevice[]>("companion_devices"),
+  companionPairDevice: (name?: string, scopes?: string[]) =>
+    invoke<PairingInfo>("companion_pair_device", { name: name ?? null, scopes: scopes ?? null }),
+  companionRevokeDevice: (id: string) =>
+    invoke<void>("companion_revoke_device", { id }),
+  companionRotateDevice: (id: string) =>
+    invoke<PairingInfo>("companion_rotate_device", { id }),
   relayStatus: () => invoke<RelayStatus>("relay_status"),
   relayRestart: () => invoke<RelayStatus>("relay_restart"),
   autostartStatus: () => invoke<boolean>("autostart_status"),

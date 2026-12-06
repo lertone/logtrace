@@ -27,9 +27,11 @@ import type {
   AclStatus,
   AppInfo,
   AssistantStatus,
+  CompanionDevice,
   CompanionStatus,
   Config,
   GatewayHijackStatus,
+  PairingInfo,
   RelayStatus,
   GatewayStatus,
   GithubConfigView,
@@ -245,11 +247,13 @@ export function Settings({
   const [hijackBusy, setHijackBusy] = useState(false);
   const [companion, setCompanion] = useState<CompanionStatus | null>(null);
   const [companionBusy, setCompanionBusy] = useState(false);
+  const [devices, setDevices] = useState<CompanionDevice[]>([]);
+  const [pairing, setPairing] = useState<PairingInfo | null>(null);
+  const [pairingBusy, setPairingBusy] = useState(false);
   const [relay, setRelay] = useState<RelayStatus | null>(null);
   const [relayBusy, setRelayBusy] = useState(false);
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
-  const [showPairToken, setShowPairToken] = useState(false);
   const [hooksBusy, setHooksBusy] = useState(false);
   const [installingAll, setInstallingAll] = useState(false);
   const [contractFor, setContractFor] = useState<string | null>(null);
@@ -283,8 +287,32 @@ export function Settings({
     api.assistantStatus().then(setAssistant).catch(() => {});
     api.gatewayStatus().then(setGateway).catch(() => {});
     api.companionStatus().then(setCompanion).catch(() => {});
+    api.companionDevices().then(setDevices).catch(() => {});
     api.relayStatus().then(setRelay).catch(() => {});
     api.autostartStatus().then(setAutostart).catch(() => {});
+  }, []);
+
+  // Pairing is a state machine: the phone proves the QR secret in the
+  // background, so the desktop must poll instead of relying on the last click.
+  // This keeps "待扫码 → 已配对" accurate and removes expired rows.
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const next = await api.companionDevices();
+        if (alive) setDevices(next);
+      } catch {
+        // The companion may be restarting; keep the last known state.
+      }
+    };
+    const timer = window.setInterval(tick, 3000);
+    const onFocus = () => tick();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
   }, []);
 
   useEffect(() => {
@@ -361,6 +389,7 @@ export function Settings({
       setDraft(saved);
       const status = await api.companionRestart();
       setCompanion(status);
+      setDevices(await api.companionDevices());
       notify(
         status.running ? "ok" : "info",
         status.running
@@ -408,11 +437,106 @@ export function Settings({
     }
   };
 
-  const copyPairUrl = async (url: string) => {
-    const token = companion?.token ?? "";
-    const ok = await copyText(`${url}/?token=${encodeURIComponent(token)}`);
-    notify(ok ? "ok" : "error", ok ? "已复制带配对令牌的地址" : "复制失败");
+  const generatePairing = async (rotateId?: string) => {
+    setPairingBusy(true);
+    try {
+      const info = rotateId
+        ? await api.companionRotateDevice(rotateId)
+        : await api.companionPairDevice();
+      // Load devices before showing the QR so the new pending record exists
+      // immediately; otherwise the panel briefly renders as "已失效".
+      const nextDevices = await api.companionDevices();
+      setDevices(nextDevices);
+      setPairing(info);
+      notify(
+        "ok",
+        rotateId
+          ? "已轮换设备密钥，旧密钥立即失效；请用新二维码重新配对"
+          : "配对二维码已生成，30 分钟内有效",
+      );
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setPairingBusy(false);
+    }
   };
+
+  const pairingDevice = pairing
+    ? devices.find((device) => device.id === pairing.deviceId)
+    : undefined;
+  const pairingState: "none" | "pending" | "paired" | "expired" | "removed" = !pairing
+    ? "none"
+    : pairingDevice
+      ? pairingDevice.paired
+        ? "paired"
+        : Date.now() > pairingDevice.expiresAt
+          ? "expired"
+          : "pending"
+      : Date.now() > pairing.expiresAt
+        ? "expired"
+        : "removed";
+
+  const urlKind = (url: string): string => {
+    const host = url
+      .replace(/^https?:\/\//i, "")
+      .split("/")[0]
+      .split(":")[0];
+    if (host === "127.0.0.1" || host === "localhost") return "USB/本机";
+    if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return "局域网";
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return "组网";
+    return "公网中转";
+  };
+
+  const peerLabel = (peer?: string): string => {
+    if (!peer) return "未连接";
+    if (peer === "127.0.0.1" || peer === "::1" || peer === "local") {
+      return "回环（USB 或中转）";
+    }
+    if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(peer)) {
+      return `局域网 ${peer}`;
+    }
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(peer)) {
+      return `组网 ${peer}`;
+    }
+    return `远程 ${peer}`;
+  };
+
+  const activeDevice = [...devices]
+    .filter((device) => device.paired && !device.revoked)
+    .sort((a, b) => b.lastSeenAt - a.lastSeenAt)[0];
+
+  const revokeDevice = async (device: CompanionDevice) => {
+    const ok = await dialog.confirm({
+      title: "移除这台设备",
+      message: `移除「${device.name || "手机"}」后，它立即失去所有访问权限，记录也会从列表删除；必须重新扫码才能继续使用。继续？`,
+      confirmText: "移除",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.companionRevokeDevice(device.id);
+      setDevices(await api.companionDevices());
+      if (pairing?.deviceId === device.id) setPairing(null);
+      notify("ok", "设备已移除");
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const copyPairing = async () => {
+    if (!pairing) return;
+    const ok = await copyText(pairing.qrPayload);
+    notify(ok ? "ok" : "error", ok ? "已复制配对内容，可粘贴到手机端" : "复制失败");
+  };
+
+  const deviceState = (device: CompanionDevice): string => {
+    if (device.revoked) return "已吊销";
+    if (Date.now() > device.expiresAt) return "已过期";
+    return device.paired ? "已配对" : "待扫码";
+  };
+
+  const fmtDeviceTime = (value: number): string =>
+    value > 0 ? new Date(value).toLocaleString() : "从未";
 
   const chooseTheme = async (next: Theme) => {
     setTheme(next);
@@ -822,7 +946,7 @@ export function Settings({
     {
       id: "companion",
       title: "手机与配对",
-      summary: "PWA 遥控器、局域网连接与配对令牌",
+      summary: "加密配对、每设备密钥与吊销",
       icon: <Smartphone size={18} />,
       badges: [
         {
@@ -1361,7 +1485,7 @@ export function Settings({
               <section className="panel">
                 <div className="panel-head">
                   <div className="panel-title">
-                    <Smartphone size={14} /> 手机遥控器（PWA）
+                    <Smartphone size={14} /> 手机遥控器
                   </div>
                   <span className={`chip ${companion?.running ? "ok" : "muted"}`}>
                     {companion
@@ -1374,7 +1498,7 @@ export function Settings({
                 <div className="panel-body">
                   <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
                     手机只是遥控器：能看项目与待办、速记、启动/停止待办；Agent、账本和密钥都留在电脑。
-                    <HelpTip text="PWA 由本机 companion 服务直接提供。默认只监听 127.0.0.1；手机要访问必须打开「允许局域网」，并放行 Windows 防火墙。" />
+                    <HelpTip text="每台手机有独立密钥，请求经过 HMAC 签名和 AES-256-GCM 加密；中转服务器只转发密文。连接顺序：局域网 → Tailscale/WireGuard 组网地址 → SSH 中转。默认只监听 127.0.0.1；手机要访问必须打开「允许局域网」，并放行 Windows 防火墙。USB 调试可用 adb reverse tcp:8789 tcp:8789，手机地址填 http://127.0.0.1:8789。" />
                   </p>
                   <div className="switch-row">
                     <div>
@@ -1422,6 +1546,20 @@ export function Settings({
                         允许局域网访问（关闭时仅本机）
                       </label>
                     </div>
+                    <div className="field" style={{ gridColumn: "1 / -1" }}>
+                      <label>组网地址（Tailscale / WireGuard，可选）</label>
+                      <input
+                        className="input"
+                        value={draft.meshUrl}
+                        onChange={(e) =>
+                          setDraft({ ...draft, meshUrl: e.target.value })
+                        }
+                        placeholder="http://100.64.0.10:8789"
+                      />
+                      <span className="muted small" style={{ marginTop: 4, lineHeight: 1.6 }}>
+                        填电脑在 Tailscale/WireGuard 里的地址；会写进配对二维码，出门不经过中转。
+                      </span>
+                    </div>
                   </div>
                   <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
                     <button
@@ -1431,14 +1569,13 @@ export function Settings({
                     >
                       {companionBusy ? "重启中…" : "保存并重启伴侣"}
                     </button>
-                    {companion?.running && companion.lan && companion.urls.length > 0 && (
-                      <button
-                        className="btn ghost sm"
-                        onClick={() => copyPairUrl(companion.urls[companion.urls.length - 1])}
-                      >
-                        复制手机配对链接
-                      </button>
-                    )}
+                    <button
+                      className="btn ghost sm"
+                      onClick={() => generatePairing()}
+                      disabled={pairingBusy}
+                    >
+                      {pairingBusy ? "生成中…" : "生成配对二维码"}
+                    </button>
                     {draft.companionLan && (
                       <button className="btn ghost sm" onClick={openFirewall}>
                         放行防火墙
@@ -1451,41 +1588,195 @@ export function Settings({
                     </p>
                   )}
 
+                  {pairing ? (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        padding: 14,
+                        borderRadius: 12,
+                        background: "var(--surface-2, rgba(255,255,255,0.04))",
+                        display: "flex",
+                        gap: 16,
+                        flexWrap: "wrap",
+                        alignItems: "center",
+                      }}
+                    >
+                      {pairingState === "pending" ? (
+                        <>
+                          <div
+                            className="pairing-qr"
+                            style={{
+                              width: 208,
+                              height: 208,
+                              background: "#fff",
+                              borderRadius: 10,
+                              padding: 8,
+                              flex: "0 0 auto",
+                            }}
+                            dangerouslySetInnerHTML={{ __html: pairing.qrSvg }}
+                          />
+                          <div style={{ flex: "1 1 240px", minWidth: 220 }}>
+                            <strong style={{ fontSize: 13 }}>用手机 Log Trace 扫码</strong>
+                            <p className="muted small" style={{ lineHeight: 1.8, margin: "6px 0" }}>
+                              {new Date(pairing.expiresAt).toLocaleTimeString()} 前有效。扫码成功后这里会自动变成
+                              「已配对」，二维码随即作废。
+                            </p>
+                            <div className="muted small" style={{ lineHeight: 1.8 }}>
+                              地址：
+                              {pairing.urls.map((url) => (
+                                <div key={url} className="mono" style={{ wordBreak: "break-all" }}>
+                                  [{urlKind(url)}] {url}
+                                </div>
+                              ))}
+                            </div>
+                            <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                              <button className="btn ghost sm" onClick={copyPairing}>
+                                复制配对内容
+                              </button>
+                              <button
+                                className="btn ghost sm"
+                                onClick={() => generatePairing()}
+                                disabled={pairingBusy}
+                              >
+                                重新生成
+                              </button>
+                              <button
+                                className="btn ghost sm"
+                                onClick={() => setPairing(null)}
+                              >
+                                收起
+                              </button>
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div style={{ flex: "1 1 260px", minWidth: 220 }}>
+                          <strong style={{ fontSize: 13 }}>
+                            {pairingState === "paired"
+                              ? "手机已配对登录"
+                              : pairingState === "expired"
+                                ? "二维码已过期"
+                                : "二维码已失效"}
+                          </strong>
+                          <p className="muted small" style={{ lineHeight: 1.8, margin: "6px 0" }}>
+                            {pairingState === "paired"
+                              ? `${pairingDevice?.name || pairing.deviceName} 已用这张二维码登录；为避免重复使用，二维码已自动作废。`
+                              : "这张二维码已过期，或已被新生成的二维码替换，手机无法再用它登录。"}
+                          </p>
+                          <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                            {pairingState === "paired" && pairingDevice ? (
+                              <button
+                                className="btn ghost sm"
+                                onClick={() => generatePairing(pairingDevice.id)}
+                                disabled={pairingBusy}
+                              >
+                                换密钥重新配对
+                              </button>
+                            ) : (
+                              <button
+                                className="btn primary sm"
+                                onClick={() => generatePairing()}
+                                disabled={pairingBusy}
+                              >
+                                重新生成二维码
+                              </button>
+                            )}
+                            <button className="btn ghost sm" onClick={() => setPairing(null)}>
+                              收起
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+
                   {companion?.running ? (
-                    <>
-                      <div className="divider" />
-                      <div className="kv-row">
-                        <span className="k">手机打开</span>
-                        <span className="v mono" style={{ wordBreak: "break-all" }}>
-                          {companion.lan
-                            ? (companion.urls[companion.urls.length - 1] ?? "—")
-                            : "仅本机访问；先勾选「允许局域网访问」"}
-                        </span>
-                      </div>
-                      <div className="kv-row">
-                        <span className="k">配对令牌</span>
-                        <span className="v mono" style={{ wordBreak: "break-all" }}>
-                          {showPairToken
-                            ? companion.token
-                            : `${companion.token.slice(0, 6)}…${companion.token.slice(-6)}`}
-                          <button
-                            className="chip-btn"
-                            style={{ marginLeft: 8 }}
-                            onClick={() => setShowPairToken(!showPairToken)}
-                          >
-                            {showPairToken ? "隐藏" : "显示"}
-                          </button>
-                        </span>
-                      </div>
-                      <p className="muted small" style={{ lineHeight: 1.7, marginTop: 8 }}>
-                        iPhone 用 Safari 打开上面的地址，加入主屏幕即可全屏使用；首次打开会自动带上令牌。
-                        若打不开，请确认手机与电脑在同一 Wi-Fi，并允许 Windows 防火墙的专用网络入站。
-                      </p>
-                    </>
+                    <div className="kv-row" style={{ marginTop: 12 }}>
+                      <span className="k">手机打开</span>
+                      <span className="v mono" style={{ wordBreak: "break-all" }}>
+                        {companion.lan
+                          ? (companion.urls[companion.urls.length - 1] ?? "—")
+                          : "仅本机访问；先勾选「允许局域网访问」"}
+                      </span>
+                    </div>
                   ) : (
                     <p className="muted small" style={{ marginTop: 10 }}>
-                      伴侣未运行。保存并重启后，这里会显示手机可打开的地址与配对令牌。
+                      伴侣未运行。保存并重启后即可生成配对二维码。
                     </p>
+                  )}
+
+                  <div className="divider" />
+                  <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                    <strong style={{ fontSize: 12.5 }}>已配对设备</strong>
+                    <span className="muted small">{devices.length} 台</span>
+                  </div>
+                  {activeDevice ? (
+                    <div className="kv-row" style={{ marginTop: 8 }}>
+                      <span className="k">手机当前链路</span>
+                      <span className="v">{peerLabel(activeDevice.lastPeer)}</span>
+                    </div>
+                  ) : null}
+                  {devices.length === 0 ? (
+                    <p className="muted small" style={{ marginTop: 8 }}>
+                      还没有设备。生成二维码后用手机扫描；每台设备都有独立密钥，可单独移除。
+                    </p>
+                  ) : (
+                    <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+                      {devices.map((device) => (
+                        <div
+                          key={device.id}
+                          className="row"
+                          style={{
+                            justifyContent: "space-between",
+                            gap: 10,
+                            padding: "8px 10px",
+                            borderRadius: 10,
+                            background: "var(--surface-2, rgba(255,255,255,0.04))",
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <div style={{ minWidth: 180 }}>
+                            <strong style={{ fontSize: 12.5 }}>
+                              {device.name || "手机"}
+                              <span
+                                className={`chip ${
+                                  device.revoked || Date.now() > device.expiresAt
+                                    ? "muted"
+                                    : device.paired
+                                      ? "ok"
+                                      : "warn"
+                                }`}
+                                style={{ marginLeft: 8 }}
+                              >
+                                {deviceState(device)}
+                              </span>
+                            </strong>
+                            <div className="muted small" style={{ marginTop: 3, lineHeight: 1.7 }}>
+                              最近使用 {fmtDeviceTime(device.lastSeenAt)} · 到期{" "}
+                              {fmtDeviceTime(device.expiresAt)} · 最近链路{" "}
+                              {peerLabel(device.lastPeer)}
+                            </div>
+                          </div>
+                          <div className="row" style={{ gap: 6 }}>
+                            <button
+                              className="btn ghost sm"
+                              onClick={() => generatePairing(device.id)}
+                              disabled={pairingBusy || device.revoked}
+                            >
+                              换密钥
+                            </button>
+                            {!device.revoked && (
+                              <button
+                                className="btn ghost sm"
+                                onClick={() => revokeDevice(device)}
+                              >
+                                移除
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               </section>
@@ -1590,21 +1881,19 @@ export function Settings({
                     >
                       {relayBusy ? "连接中…" : "保存并连接"}
                     </button>
-                    {relay?.running && relay.publicUrl && companion?.token && (
+                    {relay?.running && relay.publicUrl && (
                       <button
                         className="btn ghost sm"
                         onClick={() =>
-                          copyText(
-                            `${relay.publicUrl}/?token=${encodeURIComponent(companion.token)}`,
-                          ).then((ok) =>
+                          copyText(relay.publicUrl).then((ok) =>
                             notify(
                               ok ? "ok" : "error",
-                              ok ? "已复制公网配对地址" : "复制失败",
+                              ok ? "已复制公网地址；配对请使用上方的二维码" : "复制失败",
                             ),
                           )
                         }
                       >
-                        复制公网配对链接
+                        复制公网地址
                       </button>
                     )}
                   </div>

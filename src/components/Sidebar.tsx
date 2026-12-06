@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Bot,
   Brain,
+  ChartNoAxesCombined,
   ChevronDown,
   Fish,
   FolderCog,
@@ -41,6 +42,7 @@ const TOP_ITEMS: NavItem[] = [{ id: "overview", label: "总览", icon: LayoutDas
 
 const PROJECT_ITEMS: NavItem[] = [
   { id: "projects", label: "项目", icon: FolderCog },
+  { id: "progress", label: "进度", icon: ChartNoAxesCombined },
   { id: "todos", label: "待办", icon: ListTodo },
   { id: "usage", label: "用量与耗时", icon: Timer },
   { id: "approvals", label: "审批", icon: ShieldCheck },

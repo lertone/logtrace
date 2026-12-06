@@ -34,8 +34,9 @@ import { useDialog } from "../components/Dialog";
 import { Modal } from "../components/Modal";
 import { ContractModal } from "../components/ContractModal";
 import { AgentIcon } from "../components/AgentIcon";
-import { ProjectDetail } from "../components/ProjectDetail";
+import { ProjectSearchBar, type ProjectSortMode } from "../components/ProjectSearchBar";
 import { fmtDuration, fmtTokens, shortPath, timeAgo } from "../lib/format";
+import { readRecentProjects, recentRank } from "../lib/recent-projects";
 
 const UNIVERSAL = "__universal__";
 
@@ -462,6 +463,9 @@ export function Projects({
   onDiscover,
   onOpenPath,
   onAddTodo,
+  onOpenProgress,
+  onRenameProject,
+  focusProjectId,
 }: {
   snapshot: Snapshot;
   refresh: () => Promise<void>;
@@ -470,13 +474,17 @@ export function Projects({
   onDiscover: () => void;
   onOpenPath: (path: string) => void;
   onAddTodo: (projectId: string) => void;
+  onOpenProgress: (projectId: string) => void;
+  onRenameProject: (project: ProjectView) => void;
+  focusProjectId?: string;
 }) {
   const [injectTarget, setInjectTarget] = useState<ProjectView | null>(null);
   const [briefTarget, setBriefTarget] = useState<ProjectView | null>(null);
-  const [detailProjectId, setDetailProjectId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [sortMode, setSortMode] = useState<ProjectSortMode>("default");
+  const [agentFilter, setAgentFilter] = useState("");
   const [scanMap, setScanMap] = useState<Record<string, ScanReport>>({});
   const [scanErrors, setScanErrors] = useState<Record<string, string>>({});
-  const [pendingScanIds, setPendingScanIds] = useState<string[]>([]);
   const [scanningId, setScanningId] = useState("");
   const [installingId, setInstallingId] = useState("");
   const [pushingId, setPushingId] = useState("");
@@ -490,48 +498,22 @@ export function Projects({
   } | null>(null);
   const [trashLeft, setTrashLeft] = useState(4);
   const dialog = useDialog();
-  const autoScanRef = useRef<Set<string>>(new Set());
-  const scanKey = snapshot.projects
-    .map((p) => `${p.id}:${p.currentVersion}:${p.dirty ? 1 : 0}`)
-    .join(",");
 
-  // 安全状态常驻：进入项目页后自动扫描每个 Git 项目，失败时也保留红色结果行。
+  // Project cards no longer auto-scan every Git repository on page entry.
+  // Scanning is explicit (button) and the result panel only appears on hits or
+  // errors, which keeps the page fast and removes the constant green block.
   useEffect(() => {
-    let cancelled = false;
-    const targets = snapshot.projects.filter((p) => p.isGit && !p.containerBlocked);
-    (async () => {
-      for (const p of targets) {
-        const key = `${p.id}:${p.currentVersion}:${p.dirty ? 1 : 0}`;
-        if (autoScanRef.current.has(key)) continue;
-        autoScanRef.current.add(key);
-        if (cancelled) return;
-        setPendingScanIds((list) => (list.includes(p.id) ? list : [...list, p.id]));
-        try {
-          const r = await api.scan(p.id);
-          if (cancelled) return;
-          setScanMap((m) => ({ ...m, [p.id]: r }));
-          setScanErrors((m) => {
-            if (!(p.id in m)) return m;
-            const next = { ...m };
-            delete next[p.id];
-            return next;
-          });
-        } catch (e) {
-          if (!cancelled) {
-            setScanErrors((m) => ({ ...m, [p.id]: errText(e) }));
-          }
-        } finally {
-          if (!cancelled) {
-            setPendingScanIds((list) => list.filter((id) => id !== p.id));
-          }
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scanKey]);
+    if (!focusProjectId) return;
+    const timer = window.setTimeout(() => {
+      const node = document.querySelector<HTMLElement>(
+        `[data-project-id="${CSS.escape(focusProjectId)}"]`,
+      );
+      node?.scrollIntoView({ behavior: "smooth", block: "center" });
+      node?.classList.add("project-flash");
+      window.setTimeout(() => node?.classList.remove("project-flash"), 1600);
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [focusProjectId]);
 
   useEffect(() => {
     if (!trash) return;
@@ -558,35 +540,6 @@ export function Projects({
     (n, p) => n + p.injected.filter((i) => i.outdated).length,
     0,
   );
-
-  const editLabel = async (project: ProjectView) => {
-    const alias = await dialog.prompt({
-      title: "项目显示名称",
-      message:
-        "只改界面显示，不改磁盘目录，也不会断开账本/待办关联。留空恢复文件夹名。",
-      defaultValue: project.alias ?? "",
-      placeholder: project.name,
-      confirmText: "下一步",
-      allowEmpty: true,
-    });
-    if (alias === null) return;
-    const note = await dialog.prompt({
-      title: "项目备注",
-      message: "例如：客户、版本、用途。留空可清除。",
-      defaultValue: project.note ?? "",
-      placeholder: "这个项目是做什么的",
-      confirmText: "保存",
-      allowEmpty: true,
-    });
-    if (note === null) return;
-    try {
-      await api.updateProjectLabel(project.id, alias.trim(), note.trim());
-      notify("ok", "项目名称/备注已更新");
-      await refresh();
-    } catch (e) {
-      notify("error", errText(e));
-    }
-  };
 
   const saveExecutor = async (project: ProjectView, agentId: string) => {
     try {
@@ -753,7 +706,7 @@ export function Projects({
       title: "移除项目面板",
       message:
         `从 Log Trace 移除「${p.alias || p.name}」？\n\n` +
-        "只移除登记和面板，不删除磁盘文件；账本历史会先备份再清理。",
+        "只移除登记和面板，不删除磁盘文件；会同步移除注入的契约段落和人设规则文件；账本历史会先备份再清理。",
       confirmText: "移除面板",
     });
     if (!ok) return;
@@ -771,7 +724,7 @@ export function Projects({
       title: "删除项目文件",
       message:
         `把「${p.alias || p.name}」的整个目录移入 Windows 回收站？\n\n` +
-        "账本历史会先备份再清理；目录可从回收站还原。",
+        "会先同步移除注入的契约段落和人设规则文件；账本历史先备份再清理；目录可从回收站还原。",
       confirmText: "删除文件",
       danger: true,
     });
@@ -823,20 +776,52 @@ export function Projects({
     }
   };
 
-  const detailProject = detailProjectId
-    ? snapshot.projects.find((p) => p.id === detailProjectId)
-    : null;
-  if (detailProject) {
-    return (
-      <ProjectDetail
-        project={detailProject}
-        snapshot={snapshot}
-        onBack={() => setDetailProjectId(null)}
-        onOpenPath={onOpenPath}
-        notify={notify}
-      />
-    );
-  }
+  const visibleProjects = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    let list = snapshot.projects.filter((project) => {
+      if (needle) {
+        const hit = [project.name, project.alias, project.path, project.note]
+          .filter((value): value is string => Boolean(value))
+          .some((value) => value.toLowerCase().includes(needle));
+        if (!hit) return false;
+      }
+      if (agentFilter) {
+        const used =
+          project.executorAgent === agentFilter ||
+          project.lastAgentId === agentFilter ||
+          project.agents.includes(agentFilter) ||
+          project.injected.some((item) => item.agentId === agentFilter);
+        if (!used) return false;
+      }
+      return true;
+    });
+    const recent = readRecentProjects();
+    list = [...list];
+    if (sortMode === "default") {
+      list.sort((a, b) => recentRank(a.id, recent) - recentRank(b.id, recent));
+    } else if (sortMode === "tokens") {
+      list.sort((a, b) => {
+        const tokens = (project: ProjectView) =>
+          (snapshot.usage ?? []).find(
+            (item) => item.projectId === project.id || item.project === project.name,
+          )?.totalTokens ?? project.tokens;
+        return tokens(b) - tokens(a);
+      });
+    } else if (sortMode === "time") {
+      list.sort((a, b) => {
+        const minutes = (project: ProjectView) => {
+          const timing = (snapshot.timing ?? []).find(
+            (item) => item.projectId === project.id || item.project === project.name,
+          );
+          return timing?.sessionMinutes || timing?.ledgerMinutes || timing?.avgMinutes || 0;
+        };
+        return minutes(b) - minutes(a);
+      });
+    } else {
+      list.sort((a, b) => b.entryCount - a.entryCount);
+    }
+    return list;
+  }, [snapshot.projects, snapshot.usage, snapshot.timing, query, agentFilter, sortMode]);
 
   return (
     <div className="projects-page">
@@ -881,6 +866,18 @@ export function Projects({
         </div>
       </div>
 
+      <ProjectSearchBar
+        query={query}
+        onQuery={setQuery}
+        sortMode={sortMode}
+        onSortMode={setSortMode}
+        agents={snapshot.agents}
+        agentFilter={agentFilter}
+        onAgentFilter={setAgentFilter}
+        showAgentFilter
+        onOpenPath={onOpenPath}
+      />
+
       {snapshot.projects.length === 0 ? (
         <div className="empty">
           <div className="empty-icon">
@@ -900,11 +897,16 @@ export function Projects({
             </button>
           </div>
         </div>
+      ) : visibleProjects.length === 0 ? (
+        <div className="empty">
+          <h3>没有匹配的项目</h3>
+          <p>试试项目名、显示名、路径或项目内文件名；也可以清空 Agent 筛选。</p>
+        </div>
       ) : (
-        snapshot.projects.map((p) => {
+        visibleProjects.map((p) => {
           const report = scanMap[p.id];
           const scanError = scanErrors[p.id];
-          const scanPending = pendingScanIds.includes(p.id) || scanningId === p.id;
+          const scanPending = scanningId === p.id;
           const injectedCount = p.injected.length;
           const usage = (snapshot.usage ?? []).find(
             (u) => u.projectId === p.id || u.project === p.name,
@@ -912,13 +914,27 @@ export function Projects({
           const timing = (snapshot.timing ?? []).find(
             (t) => t.projectId === p.id || t.project === p.name,
           );
+          const workMinutes =
+            timing?.sessionMinutes || timing?.ledgerMinutes || timing?.avgMinutes || 0;
+          const workHint =
+            (timing?.sessionMinutes ?? 0) > 0
+              ? `本地 Agent 会话累计 ${fmtDuration(timing?.sessionMinutes ?? 0)}`
+              : (timing?.ledgerMinutes ?? 0) > 0
+                ? `会话日志不可读，按账本记录节奏估算约 ${fmtDuration(
+                    timing?.ledgerMinutes ?? 0,
+                  )}`
+                : timing && timing.doneTodos > 0
+                  ? `已完成 ${timing.doneTodos} 条待办 · 平均周期 ${fmtDuration(
+                      timing.avgMinutes,
+                    )}`
+                  : "暂无会话或待办周期；导入的 Git 历史不计入用时";
           return (
-            <div className="project-detail" key={p.id}>
+            <div className="project-detail" key={p.id} data-project-id={p.id}>
               <div
                 className="project-detail-head"
                 role="button"
                 tabIndex={0}
-                title="进入项目详情"
+                title="进入进度页查看变更与提交"
                 onClick={(event) => {
                   const target = event.target as Element;
                   if (
@@ -928,13 +944,13 @@ export function Projects({
                   ) {
                     return;
                   }
-                  setDetailProjectId(p.id);
+                  onOpenProgress(p.id);
                 }}
                 onKeyDown={(event) => {
                   if (event.target !== event.currentTarget) return;
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    setDetailProjectId(p.id);
+                    onOpenProgress(p.id);
                   }
                 }}
               >
@@ -986,17 +1002,9 @@ export function Projects({
                         0 tok
                       </span>
                     )}
-                    <span
-                      className="chip mono"
-                      title={
-                        timing && timing.doneTodos > 0
-                          ? `已完成 ${timing.doneTodos} 条待办 · 平均周期 ${fmtDuration(
-                              timing.avgMinutes,
-                            )}`
-                          : "暂无已完成的待办周期数据"
-                      }
-                    >
-                      <Timer size={10} /> 用时 {fmtDuration(timing?.avgMinutes ?? 0)}
+                    <span className="chip mono" title={workHint}>
+                      <Timer size={10} /> 用时{" "}
+                      {workMinutes > 0 ? fmtDuration(workMinutes) : "—"}
                     </span>
                   </div>
 
@@ -1115,7 +1123,7 @@ export function Projects({
                   </button>
                   <button
                     className="btn ghost sm"
-                    onClick={() => editLabel(p)}
+                    onClick={() => onRenameProject(p)}
                     title="改显示名称或备注，不改磁盘目录"
                   >
                     <Pencil size={12} /> 改名
@@ -1201,10 +1209,10 @@ export function Projects({
                   </div>
                   <button
                     className="project-progress-link"
-                    onClick={() => setDetailProjectId(p.id)}
-                    title="进入项目详情：改动强度、版本节点与 GitHub"
+                    onClick={() => onOpenProgress(p.id)}
+                    title="进入进度：改动强度、版本节点与 GitHub"
                   >
-                    <span>详情</span>
+                    <span>进度</span>
                     <ChevronRight size={14} />
                   </button>
                 </div>
@@ -1260,19 +1268,8 @@ export function Projects({
                 </span>
               </div>
 
-              <div
-                className={`scan-result ${
-                  !p.isGit
-                    ? "pending"
-                    : report
-                      ? report.clean
-                        ? "ok"
-                        : "bad"
-                      : scanError
-                        ? "bad"
-                        : "pending"
-                }`}
-              >
+              {(scanError || (report && !report.clean)) && (
+              <div className={`scan-result ${scanError ? "bad" : "bad"}`}>
                 <div className="row" style={{ gap: 7 }}>
                   {!p.isGit ? (
                     <ShieldOff size={14} color="var(--text-3)" />
@@ -1326,6 +1323,7 @@ export function Projects({
                   </div>
                 )}
               </div>
+              )}
             </div>
           );
         })

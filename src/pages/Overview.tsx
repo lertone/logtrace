@@ -1,19 +1,35 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   BookOpen,
-  FolderCog,
+  CheckCircle2,
+  ChevronDown,
+  Clock3,
+  FileText,
   FolderPlus,
   ListTodo,
+  Send,
   ShieldCheck,
+  StickyNote,
+  Trash2,
   TrendingUp,
-  Users,
+  Undo2,
   Waypoints,
 } from "lucide-react";
-import type { ProjectView, Snapshot } from "../lib/types";
+import type { LedgerEntry, ProjectView, Snapshot, TodoView } from "../lib/types";
 import type { Page } from "../components/Sidebar";
 import { ProjectCard } from "../components/ProjectCard";
+import { ProjectSearchBar, type ProjectSortMode } from "../components/ProjectSearchBar";
 import { Timeline } from "../components/Timeline";
-import { timeAgo } from "../lib/format";
+import { api } from "../lib/api";
+import { fmtDuration, timeAgo } from "../lib/format";
+import { readRecentProjects, recentRank, setRecentOrder } from "../lib/recent-projects";
 import "../styles-overview.css";
 
 const ORDER_KEY = "logtrace.overview.order";
@@ -78,6 +94,36 @@ function orderProjectIds(projects: ProjectView[], saved: string[]): string[] {
   return out;
 }
 
+function QuickPanel({
+  title,
+  icon,
+  count,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  icon: ReactNode;
+  count?: number;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <section className={`quick-panel${open ? " open" : ""}`}>
+      <button className="quick-panel-head" onClick={onToggle}>
+        <span>
+          {icon}
+          {title}
+          {count !== undefined && count > 0 ? <em>{count}</em> : null}
+        </span>
+        <ChevronDown size={13} />
+      </button>
+      {open ? <div className="quick-panel-body">{children}</div> : null}
+    </section>
+  );
+}
+
 export function Overview({
   snapshot,
   onNavigate,
@@ -88,6 +134,10 @@ export function Overview({
   onOpenPath,
   onRemoveProject,
   onAddTodo,
+  onRefresh,
+  onNotify,
+  onOpenProject,
+  onRenameProject,
 }: {
   snapshot: Snapshot;
   onNavigate: (p: Page) => void;
@@ -98,10 +148,27 @@ export function Overview({
   onOpenPath: (path: string) => void;
   onRemoveProject: (project: ProjectView) => void;
   onAddTodo: (projectId: string) => void;
+  onRefresh: () => Promise<void>;
+  onNotify: (kind: "ok" | "error" | "info", message: string) => void;
+  onOpenProject: (projectId: string) => void;
+  onRenameProject: (project: ProjectView) => void;
 }) {
   const [savedOrder, setSavedOrder] = useState<string[]>(readSavedOrder);
   const [previewIds, setPreviewIds] = useState<string[] | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
+  const [deletedNote, setDeletedNote] = useState<LedgerEntry | null>(null);
+  const [noteBusy, setNoteBusy] = useState("");
+  const [query, setQuery] = useState("");
+  const [sortMode, setSortMode] = useState<ProjectSortMode>("default");
+  const [openPanel, setOpenPanel] = useState<"notes" | "todos" | "brief" | "">("notes");
+  const [quickNote, setQuickNote] = useState("");
+  const [quickNoteProject, setQuickNoteProject] = useState("");
+  const [quickNoteSaving, setQuickNoteSaving] = useState(false);
+  const [todoBusy, setTodoBusy] = useState("");
+  const [briefProjectId, setBriefProjectId] = useState("");
+  const [briefText, setBriefText] = useState("");
+  const [briefLoading, setBriefLoading] = useState(false);
+  const [briefSaving, setBriefSaving] = useState(false);
 
   const gridRef = useRef<HTMLDivElement>(null);
   const pendingRef = useRef<PendingPress | null>(null);
@@ -126,9 +193,46 @@ export function Overview({
     () => new Map(snapshot.projects.map((p) => [p.id, p])),
     [snapshot.projects],
   );
-  const orderedProjects = (previewIds ?? projectIds)
-    .map((id) => projectsById.get(id))
-    .filter((p): p is ProjectView => Boolean(p));
+  const canDragRef = useRef(true);
+  canDragRef.current = !query.trim() && sortMode === "default";
+  const orderedProjects = useMemo(() => {
+    const base = (previewIds ?? projectIds)
+      .map((id) => projectsById.get(id))
+      .filter((p): p is ProjectView => Boolean(p));
+    if (previewIds) return base;
+    const needle = query.trim().toLowerCase();
+    const filtered = needle
+      ? base.filter((project) =>
+          [project.name, project.alias, project.path, project.note]
+            .filter((value): value is string => Boolean(value))
+            .some((value) => value.toLowerCase().includes(needle)),
+        )
+      : base;
+    const recent = readRecentProjects();
+    const list = [...filtered];
+    if (sortMode === "default") {
+      list.sort((a, b) => recentRank(a.id, recent) - recentRank(b.id, recent));
+    } else if (sortMode === "tokens") {
+      list.sort(
+        (a, b) =>
+          ((snapshot.usage ?? []).find((u) => u.projectId === b.id)?.totalTokens ??
+            b.tokens) -
+          ((snapshot.usage ?? []).find((u) => u.projectId === a.id)?.totalTokens ??
+            a.tokens),
+      );
+    } else if (sortMode === "time") {
+      list.sort((a, b) => {
+        const time = (project: ProjectView) => {
+          const timing = (snapshot.timing ?? []).find((t) => t.projectId === project.id);
+          return timing?.sessionMinutes || timing?.ledgerMinutes || timing?.avgMinutes || 0;
+        };
+        return time(b) - time(a);
+      });
+    } else {
+      list.sort((a, b) => b.entryCount - a.entryCount);
+    }
+    return list;
+  }, [previewIds, projectIds, projectsById, query, sortMode, snapshot.usage, snapshot.timing]);
 
   // FLIP：重排后先量新位置，再用上一次的可见位置倒推位移，平滑滑过去。
   useLayoutEffect(() => {
@@ -256,7 +360,16 @@ export function Overview({
       pendingRef.current = null;
       if (!pending.card.isConnected) return;
 
-      const order = orderProjectIds(projectsRef.current, savedOrderRef.current);
+      const gridOrder = Array.from(
+        pending.card
+          .closest(".project-grid")
+          ?.querySelectorAll<HTMLElement>("[data-project-id]") ?? [],
+      )
+        .map((el) => el.getAttribute("data-project-id") ?? "")
+        .filter(Boolean);
+      const order = gridOrder.length
+        ? gridOrder
+        : orderProjectIds(projectsRef.current, savedOrderRef.current);
       if (!order.includes(pending.id)) return;
 
       const rect = pending.card.getBoundingClientRect();
@@ -315,6 +428,7 @@ export function Overview({
       } catch {
         // 存储不可用时本次会话内仍保持顺序。
       }
+      setRecentOrder(finalOrder);
       setSavedOrder(finalOrder);
       savedOrderRef.current = finalOrder;
 
@@ -369,6 +483,7 @@ export function Overview({
 
     const onPointerDown = (event: PointerEvent) => {
       if (dragRef.current || pendingRef.current || landingRef.current) return;
+      if (!canDragRef.current) return;
       if (!event.isPrimary) return;
       if (event.pointerType === "mouse" && event.button !== 0) return;
 
@@ -540,9 +655,106 @@ export function Overview({
   }, []);
 
   const entriesDesc = [...snapshot.entries].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  const recent = entriesDesc.slice(0, 8);
-  const openTodoCount = snapshot.todos.filter((t) => t.status !== "done").length;
-  const pending = snapshot.stats.pendingProposals;
+  const recent = entriesDesc.slice(0, 4);
+  const quickNotes = entriesDesc.filter((entry) => entry.kind === "quick_note").slice(0, 6);
+
+  const removeNote = async (note: LedgerEntry) => {
+    setNoteBusy(note.id);
+    try {
+      await api.deleteEntry(note.id);
+      setDeletedNote(note);
+      onNotify("ok", "速记已删除，可撤回");
+      await onRefresh();
+    } catch (e) {
+      onNotify("error", e instanceof Error ? e.message : String(e));
+    } finally {
+      setNoteBusy("");
+    }
+  };
+
+  const undoRemoveNote = async () => {
+    if (!deletedNote) return;
+    setNoteBusy(deletedNote.id);
+    try {
+      await api.restoreEntry(deletedNote);
+      setDeletedNote(null);
+      onNotify("ok", "速记已恢复");
+      await onRefresh();
+    } catch (e) {
+      onNotify("error", e instanceof Error ? e.message : String(e));
+    } finally {
+      setNoteBusy("");
+    }
+  };
+
+  const noteProject =
+    snapshot.projects.find((project) => project.id === quickNoteProject) ??
+    snapshot.projects[0];
+  const activeTodos: TodoView[] = snapshot.todos.filter(
+    (todo) => todo.status !== "done",
+  );
+  const briefProject =
+    snapshot.projects.find((project) => project.id === briefProjectId) ??
+    snapshot.projects[0];
+
+  useEffect(() => {
+    if (!briefProjectId && snapshot.projects[0]) {
+      setBriefProjectId(snapshot.projects[0].id);
+    }
+  }, [briefProjectId, snapshot.projects.length]);
+
+  useEffect(() => {
+    if (!briefProjectId) return;
+    setBriefLoading(true);
+    api
+      .getBrief(briefProjectId)
+      .then((text) => setBriefText(text))
+      .catch(() => setBriefText(""))
+      .finally(() => setBriefLoading(false));
+  }, [briefProjectId]);
+
+  const submitQuickNote = async () => {
+    if (!quickNote.trim() || !noteProject || quickNoteSaving) return;
+    setQuickNoteSaving(true);
+    try {
+      await api.appendNote(noteProject.id, "quick_note", quickNote.trim());
+      setQuickNote("");
+      onNotify("ok", "速记已写入账本");
+      await onRefresh();
+    } catch (e) {
+      onNotify("error", e instanceof Error ? e.message : String(e));
+    } finally {
+      setQuickNoteSaving(false);
+    }
+  };
+
+  const finishTodo = async (todo: TodoView) => {
+    setTodoBusy(todo.id);
+    try {
+      await api.updateTodo(todo.id, "done");
+      onNotify("ok", "待办已完成");
+      await onRefresh();
+    } catch (e) {
+      onNotify("error", e instanceof Error ? e.message : String(e));
+    } finally {
+      setTodoBusy("");
+    }
+  };
+
+  const saveBrief = async () => {
+    if (!briefProject || briefSaving) return;
+    setBriefSaving(true);
+    try {
+      await api.saveBrief(briefProject.id, briefText);
+      onNotify("ok", "项目指令已保存");
+    } catch (e) {
+      onNotify("error", e instanceof Error ? e.message : String(e));
+    } finally {
+      setBriefSaving(false);
+    }
+  };
+
+  const openTodoCount = activeTodos.length;
   const guarded = snapshot.projects.filter((p) => p.guardInstalled).length;
   const updatedFoot = entriesDesc[0]
     ? `最近更新 ${timeAgo(entriesDesc[0].timestamp)}`
@@ -582,19 +794,36 @@ export function Overview({
               <span className="stat-num">{snapshot.stats.entriesLast7d}</span>
               <span className="stat-seg-foot">Agent 自动记账 + 手动速记</span>
             </div>
-            <button className="stat-seg stat-seg-btn" onClick={() => onNavigate("approvals")}>
+            <div className="stat-seg">
               <span className="stat-seg-icon">
-                <ShieldCheck size={14} />
+                <Clock3 size={14} />
               </span>
-              <span className="stat-label">待审批</span>
-              <span className="stat-num">{pending}</span>
-              <span className="stat-seg-foot">{snapshot.stats.securityEvents} 起安全事件</span>
-            </button>
+              <span className="stat-label">今日时长</span>
+              <span className="stat-num">
+                {fmtDuration(snapshot.stats.todayMinutes ?? 0)}
+              </span>
+              <span className="stat-seg-foot">
+                {(snapshot.stats.todayMinutes ?? 0) > 0
+                  ? "按账本活动节奏估算"
+                  : openTodoCount > 0
+                    ? `${openTodoCount} 条待办未完成`
+                    : "今天还没有新的账本活动"}
+              </span>
+            </div>
           </div>
+
+          <ProjectSearchBar
+            query={query}
+            onQuery={setQuery}
+            sortMode={sortMode}
+            onSortMode={setSortMode}
+            showAgentFilter={false}
+            onOpenPath={onOpenPath}
+          />
 
           <div className="section-head">
             <h2>
-              项目账本 <span className="count">{snapshot.projects.length}</span>
+              项目账本 <span className="count">{orderedProjects.length}</span>
             </h2>
             <button className="btn sm" onClick={onAddProject}>
               <FolderPlus size={12} /> 添加项目
@@ -667,11 +896,9 @@ export function Overview({
                       (t) => t.status !== "done" && (t.project === p.name || t.project === p.alias),
                     ).length
                   }
-                  onOpen={() => {
-                    onSelectProject(p.id);
-                    onNavigate("projects");
-                  }}
+                  onOpen={() => onOpenProject(p.id)}
                   onOpenFolder={() => onOpenPath(p.path)}
+                  onRename={() => onRenameProject(p)}
                   onInject={() => {
                     onSelectProject(p.id);
                     onNavigate("projects");
@@ -689,21 +916,166 @@ export function Overview({
         </section>
 
         <aside className="overview-side">
-          <div className="quick-grid">
-            <button className="quick-card" onClick={() => onNavigate("todos")}>
-              <ListTodo size={15} /> 待办
-              {openTodoCount > 0 && <span className="quick-count">{openTodoCount}</span>}
-            </button>
-            <button className="quick-card" onClick={() => onNavigate("approvals")}>
-              <ShieldCheck size={15} /> 审批
-              {pending > 0 && <span className="quick-count hot">{pending}</span>}
-            </button>
-            <button className="quick-card" onClick={() => onNavigate("personas")}>
-              <Users size={15} /> 记忆与技能
-            </button>
-            <button className="quick-card" onClick={() => onNavigate("projects")}>
-              <FolderCog size={15} /> 项目
-            </button>
+          <div className="quick-stack">
+            <QuickPanel
+              title="速记"
+              icon={<StickyNote size={13} />}
+              count={quickNotes.length}
+              open={openPanel === "notes"}
+              onToggle={() => setOpenPanel(openPanel === "notes" ? "" : "notes")}
+            >
+              <div className="quick-inline">
+                <select
+                  className="input"
+                  value={noteProject?.id ?? ""}
+                  onChange={(event) => setQuickNoteProject(event.target.value)}
+                  disabled={snapshot.projects.length === 0}
+                >
+                  {snapshot.projects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.alias || project.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  className="input"
+                  value={quickNote}
+                  placeholder="记一条速记…"
+                  onChange={(event) => setQuickNote(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") submitQuickNote();
+                  }}
+                />
+                <button
+                  className="mini-btn primary"
+                  onClick={submitQuickNote}
+                  disabled={!quickNote.trim() || !noteProject || quickNoteSaving}
+                  title="写入账本"
+                >
+                  <Send size={12} />
+                </button>
+              </div>
+              <div className="quick-list">
+                {quickNotes.length === 0 ? (
+                  <div className="muted small quick-empty">还没有速记。</div>
+                ) : (
+                  quickNotes.map((note) => (
+                    <div className="quick-row" key={note.id}>
+                      <div className="quick-row-main">
+                        <div className="quick-row-text">{note.summary}</div>
+                        <div className="quick-row-meta">
+                          {note.project || "未归属项目"} · {timeAgo(note.timestamp)}
+                        </div>
+                      </div>
+                      <button
+                        className="icon-btn"
+                        title="删除速记（可撤销）"
+                        disabled={noteBusy === note.id}
+                        onClick={() => removeNote(note)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  ))
+                )}
+                {deletedNote ? (
+                  <div className="quick-row quick-undo">
+                    <span className="muted small">已删除一条速记</span>
+                    <button
+                      className="mini-btn"
+                      disabled={noteBusy === deletedNote.id}
+                      onClick={undoRemoveNote}
+                    >
+                      <Undo2 size={11} /> 撤销
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+              <div className="quick-panel-actions">
+                <button className="mini-btn" onClick={() => onNavigate("approvals")}>
+                  <ShieldCheck size={11} /> 审批 {snapshot.stats.pendingProposals}
+                </button>
+                <button className="mini-btn" onClick={() => onAddTodo(noteProject?.id ?? "")} disabled={!noteProject}>
+                  <ListTodo size={11} /> 新增待办
+                </button>
+              </div>
+            </QuickPanel>
+
+            <QuickPanel
+              title="待办"
+              icon={<ListTodo size={13} />}
+              count={activeTodos.length}
+              open={openPanel === "todos"}
+              onToggle={() => setOpenPanel(openPanel === "todos" ? "" : "todos")}
+            >
+              <div className="quick-list">
+                {activeTodos.length === 0 ? (
+                  <div className="muted small quick-empty">没有待处理待办。</div>
+                ) : (
+                  activeTodos.slice(0, 5).map((todo) => (
+                    <div className="quick-row" key={todo.id}>
+                      <div className="quick-row-main">
+                        <div className="quick-row-text">{todo.content}</div>
+                        <div className="quick-row-meta">
+                          {todo.project} · {todo.status === "doing" ? "进行中" : "待开始"}
+                        </div>
+                      </div>
+                      <button
+                        className="icon-btn"
+                        title="标记完成"
+                        disabled={todoBusy === todo.id}
+                        onClick={() => finishTodo(todo)}
+                      >
+                        <CheckCircle2 size={13} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="quick-panel-actions">
+                <button className="mini-btn" onClick={() => onNavigate("todos")}>
+                  全部待办
+                </button>
+              </div>
+            </QuickPanel>
+
+            <QuickPanel
+              title="指令"
+              icon={<FileText size={13} />}
+              count={briefProject?.briefExists ? 1 : 0}
+              open={openPanel === "brief"}
+              onToggle={() => setOpenPanel(openPanel === "brief" ? "" : "brief")}
+            >
+              <select
+                className="input"
+                value={briefProject?.id ?? ""}
+                onChange={(event) => setBriefProjectId(event.target.value)}
+                disabled={snapshot.projects.length === 0}
+              >
+                {snapshot.projects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.alias || project.name}
+                  </option>
+                ))}
+              </select>
+              <textarea
+                className="textarea quick-brief"
+                value={briefLoading ? "读取中…" : briefText}
+                onChange={(event) => setBriefText(event.target.value)}
+                placeholder="给 Agent 的项目交代：目标、约束、不要做什么…"
+                disabled={briefLoading || !briefProject}
+              />
+              <div className="quick-panel-actions">
+                <span className="muted small">保存到项目 Inbox，Agent 下次会话读取</span>
+                <button
+                  className="mini-btn primary"
+                  onClick={saveBrief}
+                  disabled={briefSaving || briefLoading || !briefProject}
+                >
+                  {briefSaving ? "保存中…" : "保存指令"}
+                </button>
+              </div>
+            </QuickPanel>
           </div>
 
           <div className="section-head">
@@ -711,8 +1083,8 @@ export function Overview({
               最近活动 <span className="count">{recent.length}</span>
             </h2>
           </div>
-          <div className="panel">
-            <div className="panel-body" style={{ paddingTop: 8, paddingBottom: 8 }}>
+          <div className="panel overview-recent">
+            <div className="panel-body" style={{ paddingTop: 6, paddingBottom: 6 }}>
               <Timeline entries={recent} onDelete={(e) => onDeleteEntry(e.id)} />
             </div>
           </div>

@@ -229,6 +229,11 @@ pub struct ProjectTiming {
     pub session_count: usize,
     #[serde(default)]
     pub last_session_at: String,
+    /// Active minutes estimated from the rhythm of this project's ledger
+    /// records. Used when the Agent has no readable local session log (Trae,
+    /// Cursor, IDE chats), so the card still shows a useful number.
+    #[serde(default)]
+    pub ledger_minutes: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -240,6 +245,19 @@ pub struct Stats {
     pub pending_proposals: usize,
     pub security_events: usize,
     pub installed_agents: usize,
+    /// Estimated active minutes today (ledger rhythm + completed todos).
+    #[serde(default)]
+    pub today_minutes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFileHit {
+    pub project_id: String,
+    pub project_name: String,
+    pub path: String,
+    pub relative: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -298,6 +316,10 @@ pub struct Config {
     pub relay_remote_port: u16,
     #[serde(default)]
     pub relay_public_url: String,
+    /// Optional private mesh address (Tailscale / WireGuard / ZeroTier).
+    /// Included in the pairing QR so remote phones can connect without a relay.
+    #[serde(default)]
+    pub mesh_url: String,
     /// 桌面组件上次是否处于迷你模式；显示/启动时沿用。
     #[serde(default)]
     pub widget_mini: bool,
@@ -364,6 +386,7 @@ impl Default for Config {
             relay_key: String::new(),
             relay_remote_port: 18789,
             relay_public_url: String::new(),
+            mesh_url: String::new(),
             widget_mini: false,
         }
     }
@@ -741,6 +764,22 @@ pub struct Snapshot {
     /// Reversible Agent-config redirect to the local gateway.
     #[serde(default)]
     pub gateway_hijack: crate::gateway_hijack::HijackStatus,
+    /// Gateway usage attributed to a specific todo via the `x-logtrace-todo`
+    /// header. Used for per-task cost estimates on the usage page.
+    #[serde(default)]
+    pub task_usage: Vec<TaskUsage>,
+    /// Most recent gateway calls with agent/model attribution, newest first.
+    #[serde(default)]
+    pub gateway_calls: Vec<crate::usage::LlmCall>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskUsage {
+    pub todo_id: String,
+    pub tokens: i64,
+    pub calls: usize,
+    pub last_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

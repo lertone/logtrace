@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { FolderSearch, GitBranch, RefreshCw, Search } from "lucide-react";
+import { FolderOpen, FolderSearch, GitBranch, RefreshCw, Search } from "lucide-react";
 import { Modal } from "./Modal";
 import { api, errText } from "../lib/api";
 import { shortPath } from "../lib/format";
@@ -172,8 +172,22 @@ export function DiscoveryModal({
                   )}
                   {p.registered && <span className="chip ok">已登记</span>}
                 </div>
-                <div className="discover-path mono" title={p.path}>
-                  {shortPath(p.path, 78)}
+                <div className="discover-path-row">
+                  <span className="discover-path mono" title={p.path}>
+                    {shortPath(p.path, 78)}
+                  </span>
+                  <button
+                    type="button"
+                    className="chip-btn"
+                    title="打开目录确认内容"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      api.openPath(p.path).catch((e) => notify("error", errText(e)));
+                    }}
+                  >
+                    <FolderOpen size={11} /> 打开目录
+                  </button>
                 </div>
                 <div className="discover-markers">
                   {p.markers.slice(0, 6).map((m) => (

@@ -6,6 +6,7 @@ import {
   GripVertical,
   LineChart,
   ListTodo,
+  Pencil,
   ShieldCheck,
   ShieldOff,
   Timer,
@@ -40,6 +41,7 @@ export function ProjectCard({
   onProgress,
   onRemove,
   onAddTodo,
+  onRename,
 }: {
   project: ProjectView;
   todoCount: number;
@@ -52,6 +54,7 @@ export function ProjectCard({
   onProgress: () => void;
   onRemove: () => void;
   onAddTodo: () => void;
+  onRename: () => void;
 }) {
   const guardOk = project.guardInstalled;
   const contractCount = project.injected.filter((i) => i.injected).length;
@@ -63,6 +66,25 @@ export function ProjectCard({
         ? "本地会话，仅供参考"
         : "尚未统计到 Token 消耗";
   const avgMinutes = timing?.avgMinutes ?? 0;
+  const sessionMinutes = timing?.sessionMinutes ?? 0;
+  const ledgerMinutes = timing?.ledgerMinutes ?? 0;
+  const workMinutes = sessionMinutes > 0 ? sessionMinutes : ledgerMinutes;
+  const timeLabel =
+    sessionMinutes > 0
+      ? `用时 ${fmtDuration(sessionMinutes)}`
+      : ledgerMinutes > 0
+        ? `用时 ~${fmtDuration(ledgerMinutes)}`
+        : avgMinutes > 0
+          ? `周期 ${fmtDuration(avgMinutes)}`
+          : "用时 —";
+  const timeHint =
+    sessionMinutes > 0
+      ? `本地 Agent 会话累计 ${fmtDuration(sessionMinutes)}（${timing?.sessionCount ?? 0} 个会话）`
+      : ledgerMinutes > 0
+        ? `Agent 会话日志不可读，按账本记录节奏估算约 ${fmtDuration(ledgerMinutes)}`
+        : avgMinutes > 0
+          ? `已完成 ${timing?.doneTodos ?? 0} 条待办 · 平均周期 ${fmtDuration(avgMinutes)}`
+          : "暂无会话或待办周期；导入的 Git 历史不计入用时";
   const stop = (fn: () => void) => (event: React.MouseEvent) => {
     event.stopPropagation();
     fn();
@@ -113,14 +135,10 @@ export function ProjectCard({
     key: "time",
     node: (
       <span
-        className={`chip mono${avgMinutes > 0 ? "" : " muted"}`}
-        title={
-          avgMinutes > 0
-            ? `已完成 ${timing?.doneTodos ?? 0} 条待办 · 平均周期 ${fmtDuration(avgMinutes)}`
-            : "暂无已完成的待办周期数据"
-        }
+        className={`chip mono${workMinutes > 0 || avgMinutes > 0 ? "" : " muted"}`}
+        title={timeHint}
       >
-        <Timer size={10} /> 用时 {avgMinutes > 0 ? fmtDuration(avgMinutes) : "—"}
+        <Timer size={10} /> {timeLabel}
       </span>
     ),
   });
@@ -134,6 +152,7 @@ export function ProjectCard({
     project.currentVersion,
     tokenCount,
     avgMinutes,
+    workMinutes,
     chipDefs.map((c) => c.key).join(","),
   ].join("|");
 
@@ -247,6 +266,13 @@ export function ProjectCard({
         </button>
         <button className="card-action" title="打开项目目录" onClick={stop(onOpenFolder)}>
           <FolderOpen size={12} /> 目录
+        </button>
+        <button
+          className="card-action"
+          title="修改显示名与备注，不改磁盘目录"
+          onClick={stop(onRename)}
+        >
+          <Pencil size={12} /> 改名
         </button>
         <button className="card-action" title="注入记账契约" onClick={stop(onInject)}>
           <FileCode2 size={12} /> 注入

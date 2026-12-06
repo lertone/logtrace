@@ -10,11 +10,12 @@ import {
 } from 'react';
 import { AppState, Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
-import { CompanionApi } from './api';
+import { CompanionApi, type PairPayload } from './api';
 import type { Snapshot } from './types';
 import { paletteFor, type Palette, type ThemeMode } from './theme';
 
-const SESSION_KEY = 'logtrace.session.v1';
+const SESSION_KEY = 'logtrace.session.v2';
+const LEGACY_SESSION_KEY = 'logtrace.session.v1';
 const THEME_KEY = 'logtrace.theme.v1';
 
 const storage = {
@@ -34,7 +35,10 @@ const storage = {
 
 interface Session {
   baseUrl: string;
-  token: string;
+  altUrls: string[];
+  deviceId: string;
+  secret: string;
+  name?: string;
 }
 
 interface AppContextValue {
@@ -48,8 +52,10 @@ interface AppContextValue {
   online: boolean;
   error: string;
   lastSync: number | null;
+  /// Address that actually answered the last request (LAN / mesh / relay).
+  activeUrl: string;
   toggleTheme: () => Promise<void>;
-  pair: (baseUrl: string, token: string) => Promise<void>;
+  pair: (payload: PairPayload) => Promise<void>;
   refresh: (silent?: boolean) => Promise<void>;
   act: <T>(run: (api: CompanionApi) => Promise<T>) => Promise<T>;
   disconnect: () => Promise<void>;
@@ -66,10 +72,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [online, setOnline] = useState(false);
   const [error, setError] = useState('');
   const [lastSync, setLastSync] = useState<number | null>(null);
+  const [activeUrl, setActiveUrl] = useState('');
   const mounted = useRef(true);
 
   const api = useMemo(
-    () => (session ? new CompanionApi(session.baseUrl, session.token) : null),
+    () =>
+      session
+        ? new CompanionApi(
+            session.baseUrl,
+            session.deviceId,
+            session.secret,
+            session.altUrls,
+          )
+        : null,
     [session],
   );
   const palette = useMemo(() => paletteFor(mode), [mode]);
@@ -84,8 +99,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ]);
         if (rawSession) {
           const parsed = JSON.parse(rawSession) as Session;
-          if (parsed?.baseUrl && parsed?.token) setSession(parsed);
+          if (parsed?.baseUrl && parsed?.deviceId && parsed?.secret) {
+            setSession({
+              ...parsed,
+              altUrls: Array.isArray(parsed.altUrls) ? parsed.altUrls : [],
+            });
+            setActiveUrl(parsed.baseUrl);
+          }
         }
+        // The old global-token session is not accepted by the desktop any more.
+        storage.remove(LEGACY_SESSION_KEY).catch(() => {});
         if (storedTheme === 'light' || storedTheme === 'dark') setMode(storedTheme);
       } catch {
         // Corrupt storage should never block the app.
@@ -108,6 +131,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setSnapshot(next);
         setOnline(true);
         setLastSync(Date.now());
+        setActiveUrl(api.baseUrl);
         setError('');
       } catch (e) {
         if (!mounted.current) return;
@@ -133,16 +157,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [api, refresh]);
 
-  const pair = useCallback(async (baseUrl: string, token: string) => {
-    const nextApi = new CompanionApi(baseUrl, token);
+  const pair = useCallback(async (payload: PairPayload) => {
+    const primary = payload.urls[0];
+    if (!primary) throw new Error('配对信息里没有可用地址');
+    const nextApi = new CompanionApi(
+      primary,
+      payload.deviceId,
+      payload.secret,
+      payload.urls.slice(1),
+    );
     const first = await nextApi.snapshot();
-    const next: Session = { baseUrl: nextApi.baseUrl, token: nextApi.token };
+    const next: Session = {
+      baseUrl: nextApi.baseUrl,
+      altUrls: nextApi.altUrls,
+      deviceId: payload.deviceId,
+      secret: payload.secret,
+      name: payload.name,
+    };
     await storage.set(SESSION_KEY, JSON.stringify(next));
     setSession(next);
     setSnapshot(first);
     setOnline(true);
     setError('');
     setLastSync(Date.now());
+    setActiveUrl(nextApi.baseUrl);
   }, []);
 
   const act = useCallback(
@@ -156,13 +194,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const disconnect = useCallback(async () => {
+    if (api) {
+      // Remove the device on the desktop too; cap the wait so a dead network
+      // never blocks the local logout.
+      try {
+        await Promise.race([
+          api.revokeSelf(),
+          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      } catch {
+        // Local logout still proceeds.
+      }
+    }
     await storage.remove(SESSION_KEY);
     setSession(null);
     setSnapshot(null);
     setOnline(false);
     setError('');
     setLastSync(null);
-  }, []);
+    setActiveUrl('');
+  }, [api]);
 
   const toggleTheme = useCallback(async () => {
     const next = mode === 'dark' ? 'light' : 'dark';
@@ -181,6 +232,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     online,
     error,
     lastSync,
+    activeUrl,
     toggleTheme,
     pair,
     refresh,

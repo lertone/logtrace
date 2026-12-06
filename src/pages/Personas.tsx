@@ -339,12 +339,12 @@ export function Personas({
   const syncProjects = async () => {
     setSyncing(true);
     try {
-      const added = await api.syncPersonaProjects();
+      const changed = await api.syncPersonaProjects();
       notify(
-        added > 0 ? "ok" : "info",
-        added > 0
-          ? `已把共享人设同步到 ${added} 个 Agent 最近项目，并写入契约全文`
-          : "没有新的 Agent 项目需要同步",
+        "ok",
+        changed > 0
+          ? `已刷新 ${changed} 处已登记项目/Agent 的人设规则（不会新增项目或契约）`
+          : "没有需要刷新的已登记项目规则",
       );
       await loadPools();
       await onRefresh();
@@ -509,7 +509,7 @@ export function Personas({
             <RefreshCw size={12} /> 刷新
           </button>
           <button className="btn primary" onClick={syncProjects} disabled={syncing}>
-            <RefreshCw size={12} /> {syncing ? "同步中…" : "同步到最近项目"}
+            <RefreshCw size={12} /> {syncing ? "刷新中…" : "刷新已登记项目规则"}
           </button>
         </div>
       </div>
@@ -708,6 +708,22 @@ export function Personas({
                   </button>
                 ) : (
                   <>
+                    <button
+                      className="btn ghost sm"
+                      onClick={() =>
+                        api
+                          .openPath(
+                            current?.kind === "persona"
+                              ? current.path.replace(/[\\/][^\\/]+$/, "")
+                              : pool?.dir ?? "",
+                          )
+                          .catch((e) => notify("error", errText(e)))
+                      }
+                      disabled={!pool}
+                      title="在文件管理器中打开人设文件所在目录"
+                    >
+                      <FolderOpen size={12} /> 打开位置
+                    </button>
                     {current?.kind === "persona" && (
                       <button className="btn ghost sm" onClick={() => remove(current)}>
                         <Trash2 size={12} /> 删除

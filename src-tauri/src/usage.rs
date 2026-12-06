@@ -126,12 +126,44 @@ pub fn load_calls() -> Vec<LlmCall> {
         .collect()
 }
 
+/// Parsing the tail of `llm-calls.jsonl` on every snapshot is the single most
+/// expensive read in the UI refresh path. Cache the parsed calls and invalidate
+/// on file size/mtime change; the file is append-only.
+fn load_calls_cached() -> Vec<LlmCall> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Option<(u64, u64, Vec<LlmCall>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let (len, modified) = std::fs::metadata(calls_file())
+        .map(|meta| {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_micros() as u64)
+                .unwrap_or(0);
+            (meta.len(), modified)
+        })
+        .unwrap_or((0, 0));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_len, cached_modified, calls)) = guard.as_ref() {
+            if *cached_len == len && *cached_modified == modified {
+                return calls.clone();
+            }
+        }
+    }
+    let calls = load_calls();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((len, modified, calls.clone()));
+    }
+    calls
+}
+
 pub fn today() -> (usize, i64, usize) {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut requests = 0usize;
     let mut tokens = 0i64;
     let mut estimated = 0usize;
-    for call in load_calls() {
+    for call in load_calls_cached() {
         if !call.timestamp.starts_with(&today) {
             continue;
         }
@@ -212,10 +244,43 @@ pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
 }
 
 pub fn project_summaries() -> Vec<ProjectUsage> {
-    let calls = load_calls();
+    let calls = load_calls_cached();
     let mut out = summarize(&calls);
     attach_series(&mut out, &calls, 30);
     out
+}
+
+/// Newest calls first, for the usage page's attribution table. The UI needs to
+/// answer "which model/agent spent these tokens", not just a project total.
+pub fn recent_calls(limit: usize) -> Vec<LlmCall> {
+    let mut calls = load_calls_cached();
+    calls.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    calls.truncate(limit);
+    calls
+}
+
+/// Token totals per todo, using the `x-logtrace-todo` attribution header the
+/// launcher adds when it starts a supervised task. Requests without a todo id
+/// stay in the project-level totals only.
+pub fn task_summaries() -> Vec<crate::models::TaskUsage> {
+    let mut map: HashMap<String, crate::models::TaskUsage> = HashMap::new();
+    for call in load_calls_cached() {
+        if call.todo_id.trim().is_empty() {
+            continue;
+        }
+        let entry = map
+            .entry(call.todo_id.clone())
+            .or_insert_with(|| crate::models::TaskUsage {
+                todo_id: call.todo_id.clone(),
+                ..Default::default()
+            });
+        entry.tokens += call.total_tokens.max(call.input_tokens + call.output_tokens);
+        entry.calls += 1;
+        if call.timestamp > entry.last_at {
+            entry.last_at = call.timestamp.clone();
+        }
+    }
+    map.into_values().collect()
 }
 
 /// Attach a zero-filled daily series (oldest first) so the UI can draw a

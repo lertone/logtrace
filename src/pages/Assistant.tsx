@@ -41,6 +41,7 @@ import {
   AttachmentPreview,
 } from "../components/Attachments";
 import { copyText, timeAgo } from "../lib/format";
+import { markProjectOpened } from "../lib/recent-projects";
 
 const QUICK_PRESETS = [
   { name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
@@ -289,6 +290,13 @@ export function Assistant({
       return;
     }
     setDispatching(true);
+    const todo = snapshot.todos.find((item) => item.id === todoId);
+    const project = todo
+      ? snapshot.projects.find(
+          (item) => item.name === todo.project || item.alias === todo.project,
+        )
+      : undefined;
+    if (project) markProjectOpened(project.id);
     try {
       const message = await api.assistantDispatchTodo(todoId);
       notify("ok", message);
