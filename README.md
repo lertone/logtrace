@@ -135,7 +135,7 @@ flowchart LR
 
 ### Windows 桌面端
 
-1. 到 [Releases](https://github.com/lertone/logtrace/releases/latest) 下载 `Log Trace_0.7.1_x64-setup.exe`。
+1. 到 [Releases](https://github.com/lertone/logtrace/releases/latest) 下载 `LogTrace-0.7.1-x64-setup.exe`。
 2. 安装并启动；首次启动会创建 `~/.agent-ledger`。
 3. 在「项目」里添加项目目录，注入记账契约。
 4. 在「Agent」里把 Agent 拖进人设池，选择项目执行 Agent。
