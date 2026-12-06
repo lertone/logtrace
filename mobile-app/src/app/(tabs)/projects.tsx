@@ -1,0 +1,154 @@
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+import { useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Card, Chip, EmptyState, Field, Loading, Screen } from '../../components/ui';
+import { fmtTokens, shortPath, timeAgo } from '../../lib/format';
+import { useApp } from '../../lib/store';
+import { radius, space } from '../../lib/theme';
+
+const FILTERS = ['全部', 'Git', '未提交', '有审批'] as const;
+type Filter = (typeof FILTERS)[number];
+
+export default function ProjectsScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { snapshot, palette, syncing, refresh } = useApp();
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<Filter>('全部');
+
+  const projects = useMemo(() => {
+    const list = snapshot?.projects ?? [];
+    const keyword = query.trim().toLowerCase();
+    return list
+      .filter((project) => {
+        if (filter === 'Git' && !project.isGit) return false;
+        if (filter === '未提交' && !project.dirty) return false;
+        if (filter === '有审批' && project.pendingProposals === 0) return false;
+        if (!keyword) return true;
+        return `${project.name} ${project.alias || ''} ${project.path}`
+          .toLowerCase()
+          .includes(keyword);
+      })
+      .sort((a, b) => (b.lastActivity || '').localeCompare(a.lastActivity || ''));
+  }, [snapshot?.projects, query, filter]);
+
+  if (!snapshot) return <Loading label="正在同步项目…" />;
+
+  return (
+    <Screen refreshing={syncing} onRefresh={() => refresh()}>
+      <View style={{ paddingTop: insets.top + 14 }}>
+        <Text style={[styles.eyebrow, { color: palette.muted }]}>PROJECTS</Text>
+        <Text style={[styles.title, { color: palette.text }]}>项目</Text>
+        <Text style={[styles.subtitle, { color: palette.muted }]}>
+          {snapshot.projects.length} 个已登记项目 · 点开看详情与账本
+        </Text>
+
+        <Field
+          value={query}
+          onChangeText={setQuery}
+          placeholder="搜索项目名、别名或路径"
+          autoCapitalize="none"
+          style={{ marginTop: 16 }}
+        />
+
+        <View style={styles.filters}>
+          {FILTERS.map((item) => {
+            const active = filter === item;
+            return (
+              <Pressable
+                key={item}
+                onPress={() => setFilter(item)}
+                style={[
+                  styles.filter,
+                  {
+                    backgroundColor: active ? palette.accent : palette.surface,
+                    borderColor: active ? palette.accent : palette.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: active ? palette.accentText : palette.muted,
+                    fontSize: 11.5,
+                    fontWeight: '600',
+                  }}
+                >
+                  {item}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {projects.length === 0 ? (
+          <EmptyState title="没有匹配的项目" hint="换个关键词或筛选条件试试。" icon="folder-open-outline" />
+        ) : (
+          <View style={{ gap: 10, marginTop: 4 }}>
+            {projects.map((project) => (
+              <Card
+                key={project.id}
+                onPress={() =>
+                  router.push({ pathname: '/project/[id]', params: { id: project.id } })
+                }
+                style={{ gap: 7 }}
+              >
+                <View style={styles.rowTop}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[styles.name, { color: palette.text }]} numberOfLines={1}>
+                      {project.alias || project.name}
+                    </Text>
+                    <Text style={[styles.path, { color: palette.faint }]} numberOfLines={1}>
+                      {shortPath(project.path)}
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={palette.faint} />
+                </View>
+
+                <View style={styles.chips}>
+                  <Chip
+                    label={project.isGit ? project.branch || 'git' : '非 Git'}
+                    icon="git-branch-outline"
+                  />
+                  <Chip label={`${fmtTokens(project.tokens)} tok`} tone="violet" />
+                  {project.dirty ? <Chip label="未提交" tone="warn" /> : null}
+                  {project.pendingProposals > 0 ? (
+                    <Chip label={`${project.pendingProposals} 待审批`} tone="danger" />
+                  ) : null}
+                </View>
+
+                <Text style={[styles.summary, { color: palette.muted }]} numberOfLines={2}>
+                  {project.lastSummary || '还没有账本记录'}
+                </Text>
+                <View style={styles.foot}>
+                  <Text style={[styles.footText, { color: palette.faint }]}>
+                    {project.lastAgent || '未知 Agent'} · {timeAgo(project.lastActivity)}
+                  </Text>
+                  <Text style={[styles.footText, { color: palette.faint }]}>
+                    {project.entryCount} 条记录
+                  </Text>
+                </View>
+              </Card>
+            ))}
+          </View>
+        )}
+      </View>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
+  title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
+  subtitle: { fontSize: 12, marginTop: 5 },
+  filters: { flexDirection: 'row', gap: 7, marginTop: 12, marginBottom: 10, flexWrap: 'wrap' },
+  filter: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, borderWidth: 1 },
+  rowTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  name: { fontSize: 15, fontWeight: '700' },
+  path: { fontSize: 10.5 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
+  summary: { fontSize: 11.5, lineHeight: 17, marginTop: 3 },
+  foot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 3 },
+  footText: { fontSize: 10 },
+});

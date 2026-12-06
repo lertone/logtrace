@@ -15,6 +15,7 @@ import type {
   CleanupResult,
   CompanionStatus,
   Config,
+  RelayStatus,
   DetectedAgent,
   DevCleanupResult,
   DiscoveredProject,
@@ -101,6 +102,10 @@ export const api = {
   openCompanionFirewall: () => invoke<string>("open_companion_firewall"),
   companionStatus: () => invoke<CompanionStatus>("companion_status"),
   companionRestart: () => invoke<CompanionStatus>("companion_restart"),
+  relayStatus: () => invoke<RelayStatus>("relay_status"),
+  relayRestart: () => invoke<RelayStatus>("relay_restart"),
+  autostartStatus: () => invoke<boolean>("autostart_status"),
+  autostartSet: (enabled: boolean) => invoke<boolean>("autostart_set", { enabled }),
   assistantDispatchTodo: (todoId: string) =>
     invoke<string>("assistant_dispatch_todo", { todoId }),
   scanSessions: () => invoke<AgentSession[]>("scan_agent_sessions"),

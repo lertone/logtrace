@@ -30,6 +30,7 @@ import type {
   CompanionStatus,
   Config,
   GatewayHijackStatus,
+  RelayStatus,
   GatewayStatus,
   GithubConfigView,
   Snapshot,
@@ -244,6 +245,10 @@ export function Settings({
   const [hijackBusy, setHijackBusy] = useState(false);
   const [companion, setCompanion] = useState<CompanionStatus | null>(null);
   const [companionBusy, setCompanionBusy] = useState(false);
+  const [relay, setRelay] = useState<RelayStatus | null>(null);
+  const [relayBusy, setRelayBusy] = useState(false);
+  const [autostart, setAutostart] = useState(false);
+  const [autostartBusy, setAutostartBusy] = useState(false);
   const [showPairToken, setShowPairToken] = useState(false);
   const [hooksBusy, setHooksBusy] = useState(false);
   const [installingAll, setInstallingAll] = useState(false);
@@ -278,6 +283,8 @@ export function Settings({
     api.assistantStatus().then(setAssistant).catch(() => {});
     api.gatewayStatus().then(setGateway).catch(() => {});
     api.companionStatus().then(setCompanion).catch(() => {});
+    api.relayStatus().then(setRelay).catch(() => {});
+    api.autostartStatus().then(setAutostart).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -364,6 +371,40 @@ export function Settings({
       notify("error", errText(e));
     } finally {
       setCompanionBusy(false);
+    }
+  };
+
+  const saveRelay = async () => {
+    setRelayBusy(true);
+    try {
+      const saved = await api.updateConfig(draft);
+      setDraft(saved);
+      const status = await api.relayRestart();
+      setRelay(status);
+      notify(
+        status.running ? "ok" : "info",
+        status.running
+          ? `公网中转已连接：${status.publicUrl || `${status.host}:${status.remotePort}`}`
+          : status.detail || "公网中转已关闭",
+      );
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setRelayBusy(false);
+    }
+  };
+
+  const toggleAutostart = async () => {
+    const next = !autostart;
+    setAutostartBusy(true);
+    try {
+      const value = await api.autostartSet(next);
+      setAutostart(value);
+      notify("ok", value ? "已加入开机启动" : "已取消开机启动");
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setAutostartBusy(false);
     }
   };
 
@@ -1305,6 +1346,11 @@ export function Settings({
                           : "开启接管"}
                     </button>
                   </div>
+                  <p className="muted small" style={{ marginTop: 8, lineHeight: 1.7 }}>
+                    接管会保留原 URL 的路径，并按 provider 各自转发上游；OpenCode 内置的{" "}
+                    <span className="mono">opencode/*</span>{" "}
+                    也会写入 provider 覆盖。无法自定义 Base URL 的客户端仍会直连，网关统计不到。
+                  </p>
                 </div>
               </section>
             </div>
@@ -1441,6 +1487,132 @@ export function Settings({
                       伴侣未运行。保存并重启后，这里会显示手机可打开的地址与配对令牌。
                     </p>
                   )}
+                </div>
+              </section>
+
+              <section className="panel">
+                <div className="panel-head">
+                  <div className="panel-title">
+                    <Cloud size={14} /> 公网中转（SSH 反向隧道）
+                  </div>
+                  <span className={`chip ${relay?.running ? "ok" : "muted"}`}>
+                    {relay ? (relay.running ? "已连接" : "未连接") : "读取中…"}
+                  </span>
+                </div>
+                <div className="panel-body">
+                  <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
+                    手机通过共享服务器访问本机 companion；桌面只发起出站 SSH，不开放入站端口。
+                    服务器只做转发，不写请求体。
+                  </p>
+                  <div className="switch-row">
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>启用公网中转</strong>
+                      <div className="muted small" style={{ marginTop: 3 }}>
+                        远程端口由服务器分配，nginx 把公网路径反向代理到该端口。
+                      </div>
+                    </div>
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={draft.relayEnabled}
+                        onChange={(e) =>
+                          setDraft({ ...draft, relayEnabled: e.target.checked })
+                        }
+                      />
+                      启用
+                    </label>
+                  </div>
+                  <div className="config-grid" style={{ marginTop: 10 }}>
+                    <div className="field">
+                      <label>服务器地址</label>
+                      <input
+                        className="input"
+                        value={draft.relayHost}
+                        onChange={(e) =>
+                          setDraft({ ...draft, relayHost: e.target.value })
+                        }
+                        placeholder="relay.example.com"
+                      />
+                    </div>
+                    <div className="field">
+                      <label>SSH 用户名</label>
+                      <input
+                        className="input"
+                        value={draft.relayUser}
+                        onChange={(e) =>
+                          setDraft({ ...draft, relayUser: e.target.value })
+                        }
+                        placeholder="admin"
+                      />
+                    </div>
+                    <div className="field">
+                      <label>SSH 私钥</label>
+                      <input
+                        className="input"
+                        value={draft.relayKey}
+                        onChange={(e) =>
+                          setDraft({ ...draft, relayKey: e.target.value })
+                        }
+                        placeholder="C:\\Users\\you\\.ssh\\id_ed25519"
+                      />
+                    </div>
+                    <div className="field">
+                      <label>远程端口（服务器回环）</label>
+                      <input
+                        className="input"
+                        type="number"
+                        value={draft.relayRemotePort}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            relayRemotePort: Number(e.target.value) || 18789,
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label>公网配对地址</label>
+                      <input
+                        className="input"
+                        value={draft.relayPublicUrl}
+                        onChange={(e) =>
+                          setDraft({ ...draft, relayPublicUrl: e.target.value })
+                        }
+                        placeholder="https://relay.example.com:8443/d/you"
+                      />
+                    </div>
+                  </div>
+                  <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      className="btn primary sm"
+                      onClick={saveRelay}
+                      disabled={relayBusy}
+                    >
+                      {relayBusy ? "连接中…" : "保存并连接"}
+                    </button>
+                    {relay?.running && relay.publicUrl && companion?.token && (
+                      <button
+                        className="btn ghost sm"
+                        onClick={() =>
+                          copyText(
+                            `${relay.publicUrl}/?token=${encodeURIComponent(companion.token)}`,
+                          ).then((ok) =>
+                            notify(
+                              ok ? "ok" : "error",
+                              ok ? "已复制公网配对地址" : "复制失败",
+                            ),
+                          )
+                        }
+                      >
+                        复制公网配对链接
+                      </button>
+                    )}
+                  </div>
+                  {relay?.detail ? (
+                    <p className="muted small" style={{ marginTop: 8 }}>
+                      {relay.detail}
+                    </p>
+                  ) : null}
                 </div>
               </section>
             </div>
@@ -2043,6 +2215,24 @@ export function Settings({
                   </button>
                 </div>
                 <div className="panel-body">
+                  <div className="switch-row">
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>开机自动启动 Log Trace</strong>
+                      <p className="muted small" style={{ marginTop: 2 }}>
+                        写入当前用户的 Windows 启动项（不需要管理员权限）；关闭后立即移除。
+                      </p>
+                    </div>
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={autostart}
+                        disabled={autostartBusy}
+                        onChange={toggleAutostart}
+                      />
+                      启用
+                    </label>
+                  </div>
+                  <div className="divider" />
                   <div className="switch-row">
                     <div>
                       <strong style={{ fontSize: 12.5 }}>

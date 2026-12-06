@@ -1,0 +1,107 @@
+import { useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Card, Chip, EmptyState, Loading, Screen } from '../components/ui';
+import { timeAgo } from '../lib/format';
+import { useApp } from '../lib/store';
+import { radius } from '../lib/theme';
+
+const KINDS = ['全部', '任务', '提交', '安全', '速记'] as const;
+
+export default function LedgerScreen() {
+  const { snapshot, palette, syncing, refresh } = useApp();
+  const [kind, setKind] = useState<(typeof KINDS)[number]>('全部');
+
+  const entries = useMemo(() => {
+    const list = snapshot?.entries ?? [];
+    if (kind === '全部') return list;
+    return list.filter((entry) => {
+      if (kind === '任务') return entry.kind.includes('agent') || entry.kind.includes('todo');
+      if (kind === '提交') return entry.kind.includes('commit') || entry.kind.includes('proposal');
+      if (kind === '安全') return entry.kind.includes('security') || entry.kind.includes('guard');
+      return entry.kind.includes('note') || entry.kind.includes('quick');
+    });
+  }, [snapshot?.entries, kind]);
+
+  if (!snapshot) return <Loading label="正在同步账本…" />;
+
+  return (
+    <Screen refreshing={syncing} onRefresh={() => refresh()}>
+      <View style={{ paddingTop: 10 }}>
+        <Text style={[styles.hint, { color: palette.muted }]}>
+          最近 {snapshot.entries.length} 条记录 · 完整账本仍在电脑上
+        </Text>
+
+        <View style={styles.filters}>
+          {KINDS.map((item) => {
+            const active = kind === item;
+            return (
+              <Pressable
+                key={item}
+                onPress={() => setKind(item)}
+                style={[
+                  styles.filter,
+                  {
+                    backgroundColor: active ? palette.accent : palette.surface,
+                    borderColor: active ? palette.accent : palette.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: active ? palette.accentText : palette.muted,
+                    fontSize: 11.5,
+                    fontWeight: '600',
+                  }}
+                >
+                  {item}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {entries.length === 0 ? (
+          <EmptyState title="没有匹配的记录" hint="换个分类试试。" icon="document-text-outline" />
+        ) : (
+          <View style={{ gap: 8 }}>
+            {entries.slice(0, 120).map((entry) => (
+              <Card key={entry.id} style={{ padding: 13, gap: 5 }}>
+                <View style={styles.top}>
+                  <Chip label={entry.kind || 'record'} />
+                  <Text style={[styles.time, { color: palette.faint }]}>
+                    {timeAgo(entry.timestamp)}
+                  </Text>
+                </View>
+                <Text style={[styles.summary, { color: palette.text }]} numberOfLines={5}>
+                  {entry.summary || entry.message || entry.content || '无摘要'}
+                </Text>
+                <Text style={[styles.meta, { color: palette.faint }]}>
+                  {entry.project} · {entry.agent || '未知 Agent'}
+                  {entry.versionTag ? ` · ${entry.versionTag}` : ''}
+                </Text>
+                {entry.filesTouched?.length > 0 ? (
+                  <Text style={[styles.files, { color: palette.faint }]} numberOfLines={2}>
+                    {entry.filesTouched.slice(0, 5).join(' · ')}
+                  </Text>
+                ) : null}
+              </Card>
+            ))}
+          </View>
+        )}
+        <View style={{ height: 40 }} />
+      </View>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  title: { fontSize: 24, fontWeight: '800', letterSpacing: -0.6 },
+  hint: { fontSize: 11.5, lineHeight: 17, marginTop: 5 },
+  filters: { flexDirection: 'row', gap: 7, marginTop: 14, marginBottom: 11, flexWrap: 'wrap' },
+  filter: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, borderWidth: 1 },
+  top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  time: { fontSize: 10 },
+  summary: { fontSize: 12.5, lineHeight: 18 },
+  meta: { fontSize: 10.5 },
+  files: { fontSize: 10, lineHeight: 15 },
+});

@@ -107,6 +107,28 @@ pub fn agent_env(project_name: &str) -> Option<(String, String)> {
         slug(&project.id)
     };
     let prefix = format!("http://127.0.0.1:{port}/p/{key}");
+    // When configs are already redirected, keep the provider-specific route so
+    // Claude/Codex do not fall back to the default api.anthropic.com upstream.
+    let hijack = crate::gateway_hijack::load_state();
+    if hijack.enabled {
+        let mut anthropic = String::new();
+        if let Some(entry) = hijack
+            .entries
+            .iter()
+            .find(|entry| entry.key.contains("ANTHROPIC") && !entry.slug.is_empty())
+        {
+            if let Some(suffix) = entry
+                .injected
+                .strip_prefix(&format!("http://127.0.0.1:{port}"))
+            {
+                anthropic = format!("{prefix}{suffix}");
+            }
+        }
+        // The OpenAI side can have several providers (OpenRouter, Xiaoye,
+        // OpenCode Zen). Leaving the env unset lets each client use its own
+        // hijacked config instead of forcing one global upstream.
+        return Some((String::new(), anthropic));
+    }
     Some((format!("{prefix}/v1"), prefix))
 }
 
@@ -213,19 +235,24 @@ fn parse_sse_usage(bytes: &[u8]) -> (i64, i64, String, bool) {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
             continue;
         };
+        let response = value.get("response");
         let model_value = value
             .get("model")
             .or_else(|| value.get("message").and_then(|m| m.get("model")))
+            .or_else(|| response.and_then(|r| r.get("model")))
             .and_then(|x| x.as_str());
         if let Some(name) = model_value {
             if !name.is_empty() {
                 model = name.to_string();
             }
         }
+        // OpenAI Chat Completions puts usage at the top level, Anthropic uses
+        // `message.usage`, and the Responses API wraps it in `response.usage`.
         let usage_value = value
             .get("usage")
             .cloned()
-            .or_else(|| value.get("message").map(|m| m.get("usage").cloned().unwrap_or_default()));
+            .or_else(|| value.get("message").map(|m| m.get("usage").cloned().unwrap_or_default()))
+            .or_else(|| response.and_then(|r| r.get("usage")).cloned());
         if let Some(usage_value) = usage_value {
             let (i, o, ok) = usage_from_value(&serde_json::json!({ "usage": usage_value }));
             if ok {
@@ -400,7 +427,21 @@ fn handle(mut request: tiny_http::Request) {
             forward_path = format!("/{tail}");
         }
     }
-    if !forward_path.starts_with("/v1/")
+    // /u/<slug>/... carries the original provider path. Combining it with
+    // /p/<project>/... keeps per-project attribution without collapsing every
+    // provider into one global upstream.
+    let routes = crate::gateway_hijack::routes();
+    let mut routed_upstream: Option<String> = None;
+    if let Some(rest) = forward_path.strip_prefix("/u/") {
+        if let Some((route, tail)) = rest.split_once('/') {
+            if let Some(origin) = routes.get(route) {
+                routed_upstream = Some(origin.clone());
+                forward_path = format!("/{tail}");
+            }
+        }
+    }
+    if routed_upstream.is_none()
+        && !forward_path.starts_with("/v1/")
         && !forward_path.starts_with("/v1")
         && !forward_path.starts_with("/chat/")
     {
@@ -413,8 +454,12 @@ fn handle(mut request: tiny_http::Request) {
 
     let config = crate::ledger::load_config();
     let is_anthropic = forward_path.starts_with("/v1/messages")
-        || forward_path.starts_with("/v1/complete");
-    let upstream = if is_anthropic {
+        || forward_path.starts_with("/v1/complete")
+        || forward_path.ends_with("/messages")
+        || forward_path.ends_with("/complete");
+    let upstream = if let Some(origin) = routed_upstream {
+        origin.trim_end_matches('/').to_string()
+    } else if is_anthropic {
         config.gateway_anthropic_upstream.trim_end_matches('/').to_string()
     } else {
         config.gateway_openai_upstream.trim_end_matches('/').to_string()
@@ -662,6 +707,22 @@ data: {"type":"message_delta","usage":{"output_tokens":210}}
         assert_eq!(input, 900);
         assert_eq!(output, 210);
         assert_eq!(model, "claude-sonnet-4");
+    }
+
+    #[test]
+    fn responses_api_stream_usage_is_nested_under_response() {
+        let body = br#"event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"hi"}
+
+event: response.completed
+data: {"type":"response.completed","response":{"model":"gpt-5.1","usage":{"input_tokens":36,"output_tokens":87}}}
+
+"#;
+        let (input, output, model, found) = parse_sse_usage(body);
+        assert!(found);
+        assert_eq!(input, 36);
+        assert_eq!(output, 87);
+        assert_eq!(model, "gpt-5.1");
     }
 
     #[test]

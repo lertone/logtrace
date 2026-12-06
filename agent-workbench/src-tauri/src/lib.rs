@@ -1,3 +1,4 @@
+mod agent_profiles;
 mod assistant;
 mod attachments;
 mod commands;
@@ -14,6 +15,7 @@ mod models;
 mod paths;
 mod personas;
 mod projects;
+mod relay;
 mod security;
 mod sessions;
 mod skills;
@@ -59,12 +61,19 @@ pub fn run() {
             if config.gateway_enabled {
                 let _ = gateway::start(config.gateway_port);
             }
+            // Older builds injected a bare gateway URL and lost each provider's
+            // path. Re-apply once with route ids so multi-provider setups keep
+            // their own upstreams.
+            let _ = gateway_hijack::migrate(config.gateway_port);
             if config.companion_enabled {
                 let _ = companion::start(
                     app.handle().clone(),
                     config.companion_port,
                     config.companion_lan,
                 );
+            }
+            if config.relay_enabled {
+                let _ = relay::start(&config);
             }
             // Some Windows setups report a larger logical monitor than the
             // physical work area (150% scaling), which pushes the bottom of
@@ -150,6 +159,10 @@ pub fn run() {
             commands::open_companion_firewall,
             commands::companion_status,
             commands::companion_restart,
+            commands::relay_status,
+            commands::relay_restart,
+            commands::autostart_status,
+            commands::autostart_set,
             commands::assistant_dispatch_todo,
             commands::cleanup_dev_artifacts,
             commands::decide_proposal,

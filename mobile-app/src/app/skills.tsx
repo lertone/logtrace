@@ -1,0 +1,333 @@
+import { Ionicons } from '@expo/vector-icons';
+import { useEffect, useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Btn,
+  Card,
+  Chip,
+  EmptyState,
+  Loading,
+  Screen,
+  Sheet,
+  useToast,
+} from '../components/ui';
+import { useApp } from '../lib/store';
+import { radius } from '../lib/theme';
+import type { AgentRef, SkillView } from '../lib/types';
+
+interface Draft {
+  original: SkillView | null;
+  name: string;
+  description: string;
+  triggers: string;
+  content: string;
+}
+
+const EMPTY: Draft = { original: null, name: '', description: '', triggers: '', content: '' };
+
+export default function SkillsScreen() {
+  const { palette, api } = useApp();
+  const { show } = useToast();
+  const [skills, setSkills] = useState<SkillView[]>([]);
+  const [agents, setAgents] = useState<AgentRef[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [assignSkill, setAssignSkill] = useState<SkillView | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      if (!api) return;
+      try {
+        const [skillData, personaData] = await Promise.all([api.skills(), api.personas()]);
+        if (!alive) return;
+        setSkills(skillData.skills);
+        setAgents(personaData.agents);
+      } catch (e) {
+        show(e instanceof Error ? e.message : String(e), 'error');
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [api, refreshKey, show]);
+
+  const reload = () => setRefreshKey((value) => value + 1);
+
+  const openEdit = (skill: SkillView) => {
+    setDraft({
+      original: skill,
+      name: skill.name,
+      description: skill.description,
+      triggers: skill.triggers,
+      content: skill.content,
+    });
+  };
+
+  const save = async () => {
+    if (!api || !draft || !draft.name.trim()) return;
+    setSaving(true);
+    try {
+      const original = draft.original;
+      await api.saveSkill({
+        id: original?.id || '',
+        name: draft.name.trim(),
+        description: draft.description,
+        triggers: draft.triggers,
+        content: draft.content,
+        agents: original?.agents || [],
+        path: original?.path || '',
+        updatedAt: original?.updatedAt || '',
+      });
+      show(original ? '技能已保存' : '技能已创建', 'ok');
+      setDraft(null);
+      reload();
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = (skill: SkillView) => {
+    if (!api) return;
+    Alert.alert('删除技能', `确定删除「${skill.name}」？会在电脑端移到备份目录。`, [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '删除',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await api.deleteSkill(skill.id);
+            show('已删除', 'ok');
+            setDraft(null);
+            reload();
+          } catch (e) {
+            show(e instanceof Error ? e.message : String(e), 'error');
+          }
+        },
+      },
+    ]);
+  };
+
+  const toggleAgent = async (skill: SkillView, agent: AgentRef) => {
+    if (!api) return;
+    const attached = skill.agents.includes(agent.id);
+    try {
+      await api.assignSkill(skill.id, agent.id, !attached);
+      show(attached ? '已取消分配' : `已分配给 ${agent.name}`, 'ok');
+      reload();
+      setAssignSkill(null);
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    }
+  };
+
+  if (loading) return <Loading label="正在读取技能…" />;
+
+  const installed = agents.filter((agent) => agent.installed);
+
+  return (
+    <>
+      <Screen>
+        <View style={{ paddingTop: 10 }}>
+          <View style={styles.headRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.hint, { color: palette.muted, marginTop: 0 }]}>
+                技能按 Agent 分配；保存后会同步到全局技能目录和契约索引。
+              </Text>
+            </View>
+            <Btn title="新建" icon="add" small variant="ghost" onPress={() => setDraft(EMPTY)} />
+          </View>
+
+          {skills.length === 0 ? (
+            <EmptyState title="还没有技能" hint="在桌面端导入，或点右上角新建。" icon="construct-outline" />
+          ) : (
+            <View style={{ gap: 10, marginTop: 14 }}>
+              {skills.map((skill) => (
+                <Card key={skill.id} style={{ gap: 7 }}>
+                  <Pressable onPress={() => openEdit(skill)} style={{ gap: 5 }}>
+                    <View style={styles.skillHead}>
+                      <Text style={[styles.skillName, { color: palette.text }]} numberOfLines={1}>
+                        {skill.name}
+                      </Text>
+                      <Ionicons name="chevron-forward" size={14} color={palette.faint} />
+                    </View>
+                    <Text style={[styles.desc, { color: palette.muted }]} numberOfLines={2}>
+                      {skill.description || '无描述'}
+                    </Text>
+                    {skill.triggers ? (
+                      <Text style={[styles.trigger, { color: palette.faint }]} numberOfLines={2}>
+                        触发：{skill.triggers}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                  <View style={styles.agentRow}>
+                    {skill.agents.length === 0 ? (
+                      <Text style={{ color: palette.faint, fontSize: 10.5 }}>未分配 Agent</Text>
+                    ) : (
+                      skill.agents.map((agentId) => (
+                        <Chip
+                          key={agentId}
+                          label={agents.find((agent) => agent.id === agentId)?.name || agentId}
+                          tone="violet"
+                        />
+                      ))
+                    )}
+                    <Pressable onPress={() => setAssignSkill(skill)} style={styles.assign}>
+                      <Ionicons name="people-outline" size={12} color={palette.muted} />
+                      <Text style={{ color: palette.muted, fontSize: 10.5, fontWeight: '600' }}>
+                        分配
+                      </Text>
+                    </Pressable>
+                  </View>
+                </Card>
+              ))}
+            </View>
+          )}
+
+          <View style={{ height: 40 }} />
+        </View>
+      </Screen>
+
+      <Sheet
+        visible={Boolean(draft)}
+        onClose={() => setDraft(null)}
+        title={draft?.original ? '编辑技能' : '新建技能'}
+      >
+        <ScrollView style={{ maxHeight: 520 }} keyboardShouldPersistTaps="handled">
+          <View style={{ gap: 11, paddingBottom: 12 }}>
+            <TextInput
+              value={draft?.name || ''}
+              onChangeText={(value) => setDraft((current) => (current ? { ...current, name: value } : current))}
+              placeholder="技能名称"
+              placeholderTextColor={palette.faint}
+              style={[styles.input, { backgroundColor: palette.surface2, borderColor: palette.border, color: palette.text }]}
+            />
+            <TextInput
+              value={draft?.description || ''}
+              onChangeText={(value) =>
+                setDraft((current) => (current ? { ...current, description: value } : current))
+              }
+              placeholder="一句话描述"
+              placeholderTextColor={palette.faint}
+              style={[styles.input, { backgroundColor: palette.surface2, borderColor: palette.border, color: palette.text }]}
+            />
+            <TextInput
+              value={draft?.triggers || ''}
+              onChangeText={(value) =>
+                setDraft((current) => (current ? { ...current, triggers: value } : current))
+              }
+              placeholder="触发词，用逗号分隔"
+              placeholderTextColor={palette.faint}
+              style={[styles.input, { backgroundColor: palette.surface2, borderColor: palette.border, color: palette.text }]}
+            />
+            <TextInput
+              value={draft?.content || ''}
+              onChangeText={(value) =>
+                setDraft((current) => (current ? { ...current, content: value } : current))
+              }
+              placeholder="SKILL.md 正文"
+              placeholderTextColor={palette.faint}
+              multiline
+              style={[styles.content, { backgroundColor: palette.surface2, borderColor: palette.border, color: palette.text }]}
+            />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <Btn
+                title={saving ? '保存中…' : '保存'}
+                onPress={save}
+                disabled={saving || !draft?.name.trim()}
+                style={{ flex: 1 }}
+              />
+              {draft?.original ? (
+                <Btn title="删除" variant="danger" onPress={() => remove(draft.original!)} />
+              ) : null}
+            </View>
+          </View>
+        </ScrollView>
+      </Sheet>
+
+      <Sheet
+        visible={Boolean(assignSkill)}
+        onClose={() => setAssignSkill(null)}
+        title={`分配技能 · ${assignSkill?.name || ''}`}
+      >
+        <ScrollView style={{ maxHeight: 440 }} contentContainerStyle={{ paddingBottom: 12 }}>
+          {installed.length === 0 ? (
+            <EmptyState title="没有检测到已安装的 Agent" />
+          ) : (
+            installed.map((agent, index) => {
+              const attached = Boolean(assignSkill?.agents.includes(agent.id));
+              return (
+                <Pressable
+                  key={agent.id}
+                  onPress={() => assignSkill && toggleAgent(assignSkill, agent)}
+                  style={[
+                    styles.agentOption,
+                    index > 0 && {
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: palette.border,
+                    },
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.agentName, { color: palette.text }]}>{agent.name}</Text>
+                  </View>
+                  <Ionicons
+                    name={attached ? 'checkmark-circle' : 'ellipse-outline'}
+                    size={20}
+                    color={attached ? palette.ok : palette.faint}
+                  />
+                </Pressable>
+              );
+            })
+          )}
+        </ScrollView>
+      </Sheet>
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  headRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  title: { fontSize: 24, fontWeight: '800', letterSpacing: -0.6 },
+  hint: { fontSize: 11.5, lineHeight: 17, marginTop: 5 },
+  skillHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  skillName: { flex: 1, fontSize: 14.5, fontWeight: '700' },
+  desc: { fontSize: 11.5, lineHeight: 17 },
+  trigger: { fontSize: 10.5, lineHeight: 15 },
+  agentRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  assign: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+  },
+  input: {
+    minHeight: 44,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    fontSize: 13.5,
+  },
+  content: {
+    minHeight: 200,
+    maxHeight: 320,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    fontSize: 12.5,
+    lineHeight: 19,
+    textAlignVertical: 'top',
+  },
+  agentOption: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 13 },
+  agentName: { fontSize: 13.5, fontWeight: '600' },
+});

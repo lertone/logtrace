@@ -932,6 +932,75 @@ pub fn gateway_restart() -> Result<crate::gateway::GatewayStatus, String> {
     Ok(crate::gateway::status())
 }
 
+#[tauri::command]
+pub fn relay_status() -> crate::relay::RelayStatus {
+    crate::relay::status()
+}
+
+#[tauri::command]
+pub fn relay_restart(
+    window: tauri::WebviewWindow,
+) -> Result<crate::relay::RelayStatus, String> {
+    require_main_window(&window)?;
+    crate::relay::stop();
+    let config = ledger::load_config();
+    if config.relay_enabled {
+        crate::relay::start(&config)?;
+    }
+    Ok(crate::relay::status())
+}
+
+const AUTOSTART_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_NAME: &str = "Log Trace";
+
+fn run_hidden(program: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command.output()
+}
+
+#[tauri::command]
+pub fn autostart_status() -> bool {
+    matches!(
+        run_hidden("reg", &["query", AUTOSTART_KEY, "/v", AUTOSTART_NAME]),
+        Ok(output) if output.status.success()
+    )
+}
+
+#[tauri::command]
+pub fn autostart_set(enabled: bool) -> Result<bool, String> {
+    if enabled {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let value = format!("\"{}\"", exe.display());
+        let output = run_hidden(
+            "reg",
+            &[
+                "add",
+                AUTOSTART_KEY,
+                "/v",
+                AUTOSTART_NAME,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &value,
+                "/f",
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+    } else {
+        let _ = run_hidden("reg", &["delete", AUTOSTART_KEY, "/v", AUTOSTART_NAME, "/f"]);
+    }
+    Ok(autostart_status())
+}
+
 struct RunTodoOutcome {
     message: String,
     agent: String,
@@ -1494,6 +1563,9 @@ fn run_todo_inner(
                 ("OPENAI_API_BASE", openai),
                 ("ANTHROPIC_BASE_URL", anthropic),
             ] {
+                if value.is_empty() {
+                    continue;
+                }
                 let already_set = std::env::var_os(key)
                     .map(|value| !value.is_empty())
                     .unwrap_or(false);
@@ -2774,6 +2846,7 @@ fn manager_execute(
             if pool_id.is_some() {
                 sync_agent_persona_projects(&agent_id, 5, true);
             }
+            crate::injector::refresh_agent_contexts(&[agent_id.clone()]);
             refresh_all_contracts();
             Ok(match pool_id {
                 Some(pool) => format!("已把 {agent_id} 分配到人设池 {pool}，并同步最近项目契约"),
@@ -3534,6 +3607,10 @@ pub fn assign_persona_pool(
         // opt-in via auto_register_session_projects.
         sync_agent_persona_projects(&agent_id, 5, true);
     }
+    // Drag-and-drop must take effect even when the Agent has no project yet:
+    // rewrite its global context and project persona rule now instead of
+    // waiting for a Log Trace task or the next snapshot.
+    crate::injector::refresh_agent_contexts(&[agent_id.clone()]);
     refresh_all_contracts();
     views
 }
@@ -3582,6 +3659,7 @@ pub fn assign_skill_agent(
     attached: bool,
 ) -> Result<SkillView, String> {
     let saved = crate::skills::assign(&id, &agent_id, attached)?;
+    crate::injector::refresh_agent_contexts(&[agent_id.clone()]);
     refresh_all_contracts();
     Ok(saved)
 }

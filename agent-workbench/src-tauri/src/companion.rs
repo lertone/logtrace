@@ -12,6 +12,7 @@ use crate::projects;
 use crate::todos;
 use serde::Serialize;
 use serde_json::json;
+use tauri::Manager;
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -96,7 +97,7 @@ pub fn status() -> CompanionStatus {
     if running && port > 0 {
         urls.push(format!("http://127.0.0.1:{port}"));
         if lan {
-            if let Some(ip) = lan_ipv4() {
+            for ip in lan_ipv4s() {
                 urls.push(format!("http://{ip}:{port}"));
             }
         }
@@ -110,17 +111,78 @@ pub fn status() -> CompanionStatus {
     }
 }
 
-/// Primary LAN IPv4 address. Connecting a UDP socket sends no packets; it only
-/// asks the OS which local interface would be used.
-fn lan_ipv4() -> Option<String> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:80").ok()?;
-    match socket.local_addr().ok()? {
-        std::net::SocketAddr::V4(addr) if !addr.ip().is_loopback() => {
-            Some(addr.ip().to_string())
+/// IPv4 addresses the phone can try, best first.
+///
+/// A single UDP probe is not enough: VPN/TUN adapters such as FlClash answer
+/// for most destinations, so the probe picked `198.18.0.1` and the pairing
+/// page handed the phone an address that only exists on this PC. Enumerate the
+/// real interfaces instead, skip virtual/benchmark ranges, and prefer ordinary
+/// private LAN ranges (192.168 > 10 > 172.16/12).
+fn lan_ipv4s() -> Vec<String> {
+    let mut scored: Vec<(u8, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    for interface in interfaces {
+        if interface.is_loopback() {
+            continue;
         }
-        _ => None,
+        let if_addrs::IfAddr::V4(v4) = interface.addr else {
+            continue;
+        };
+        let ip = v4.ip;
+        if let Some(score) = lan_score(&interface.name, ip) {
+            if seen.insert(ip) {
+                scored.push((score, ip.to_string()));
+            }
+        }
     }
+    scored.sort_by_key(|(score, _)| *score);
+    scored.into_iter().map(|(_, ip)| ip).collect()
+}
+
+/// Lower is better; `None` means the phone can never reach this address.
+fn lan_score(name: &str, ip: std::net::Ipv4Addr) -> Option<u8> {
+    let octets = ip.octets();
+    if ip.is_loopback() || ip.is_link_local() || octets[0] == 0 {
+        return None;
+    }
+    // 198.18.0.0/15 is the benchmark range FlClash uses for its fake TUN
+    // gateway; nothing outside this PC can route to it.
+    if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
+        return None;
+    }
+    let name = name.to_lowercase();
+    let virtual_adapter = [
+        "flclash",
+        "clash",
+        "tailscale",
+        "zerotier",
+        "vmware",
+        "virtualbox",
+        "vbox",
+        "vethernet",
+        "hyper-v",
+        "docker",
+        "wsl",
+        "loopback",
+        "tap",
+        "tun",
+    ]
+    .iter()
+    .any(|key| name.contains(key));
+    Some(if virtual_adapter {
+        9
+    } else if octets[0] == 192 && octets[1] == 168 {
+        0
+    } else if octets[0] == 10 {
+        1
+    } else if octets[0] == 172 && (16..=31).contains(&octets[1]) {
+        2
+    } else {
+        5
+    })
 }
 
 pub fn start(app: tauri::AppHandle, preferred: u16, lan: bool) -> Result<u16, String> {
@@ -403,6 +465,304 @@ fn handle(mut request: tiny_http::Request) {
                 Err(e) => respond_json(request, 500, json!({ "error": e })),
             }
         }
+        ("POST", "/companion/v1/todo/status") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let todo_id = value
+                .get("todo_id")
+                .or_else(|| value.get("todoId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let status = value.get("status").and_then(|v| v.as_str()).unwrap_or("");
+            if todo_id.trim().is_empty() {
+                respond_json(request, 400, json!({ "error": "todo_id is required" }));
+                return;
+            }
+            if !matches!(status, "open" | "doing" | "done" | "failed") {
+                respond_json(request, 400, json!({ "error": "invalid status" }));
+                return;
+            }
+            match todos::update(todo_id, status, None) {
+                Ok(()) => {
+                    let view = todos::build(&ledger::load_entries());
+                    let _ = todos::sync_all(&projects::load_projects(), &view);
+                    respond_json(
+                        request,
+                        200,
+                        json!({ "ok": true, "message": format!("待办已改为 {status}") }),
+                    )
+                }
+                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/proposal") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let proposal_id = value
+                .get("proposal_id")
+                .or_else(|| value.get("proposalId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let action = value
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("approve");
+            if proposal_id.trim().is_empty() {
+                respond_json(request, 400, json!({ "error": "proposal_id is required" }));
+                return;
+            }
+            if !matches!(action, "approve" | "reject" | "split") {
+                respond_json(request, 400, json!({ "error": "invalid action" }));
+                return;
+            }
+            let Some(app) = app_slot().get().cloned() else {
+                respond_json(request, 503, json!({ "error": "desktop is not ready" }));
+                return;
+            };
+            let Some(window) = app.get_webview_window("main") else {
+                respond_json(request, 503, json!({ "error": "main window is not ready" }));
+                return;
+            };
+            let message = value
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            match commands::decide_proposal(
+                window,
+                proposal_id.to_string(),
+                action.to_string(),
+                message,
+            ) {
+                Ok(result) => respond_json(
+                    request,
+                    200,
+                    serde_json::to_value(result).unwrap_or_else(|_| json!({ "ok": true })),
+                ),
+                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/persona/pool/create") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            match commands::create_persona_pool(name.to_string()) {
+                Ok(pool) => respond_json(
+                    request,
+                    200,
+                    serde_json::to_value(pool).unwrap_or_else(|_| json!({ "ok": true })),
+                ),
+                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/persona/pool/rename") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let pool_id = value
+                .get("pool_id")
+                .or_else(|| value.get("poolId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            match commands::rename_persona_pool(pool_id.to_string(), name.to_string()) {
+                Ok(pool) => respond_json(
+                    request,
+                    200,
+                    serde_json::to_value(pool).unwrap_or_else(|_| json!({ "ok": true })),
+                ),
+                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/persona/pool/delete") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let pool_id = value
+                .get("pool_id")
+                .or_else(|| value.get("poolId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            match commands::delete_persona_pool(pool_id.to_string()) {
+                Ok(()) => respond_json(request, 200, json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            }
+        }
+        ("GET", "/companion/v1/personas") => {
+            let agents: Vec<serde_json::Value> = crate::detection::detect_all_cached()
+                .into_iter()
+                .map(|agent| {
+                    json!({
+                        "id": agent.id,
+                        "name": agent.name,
+                        "installed": agent.installed,
+                        "category": agent.category,
+                    })
+                })
+                .collect();
+            respond_json(
+                request,
+                200,
+                json!({ "pools": commands::list_persona_pools(), "agents": agents }),
+            )
+        }
+        ("POST", "/companion/v1/persona/assign") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let agent_id = value
+                .get("agent_id")
+                .or_else(|| value.get("agentId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let pool_id = value
+                .get("pool_id")
+                .or_else(|| value.get("poolId"))
+                .and_then(|v| v.as_str());
+            if agent_id.trim().is_empty() {
+                respond_json(request, 400, json!({ "error": "agent_id is required" }));
+                return;
+            }
+            let pools = commands::assign_persona_pool(
+                agent_id.to_string(),
+                pool_id.map(|s| s.to_string()),
+            );
+            respond_json(request, 200, json!({ "pools": pools }))
+        }
+        ("POST", "/companion/v1/persona/read") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let pool_id = value
+                .get("pool_id")
+                .or_else(|| value.get("poolId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            match commands::read_pool_persona(pool_id.to_string(), name.to_string()) {
+                Ok(content) => respond_json(request, 200, json!({ "content": content })),
+                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/persona/save") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let pool_id = value
+                .get("pool_id")
+                .or_else(|| value.get("poolId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let content = value.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let base = value.get("base").and_then(|v| v.as_str());
+            match commands::save_pool_persona(
+                pool_id.to_string(),
+                name.to_string(),
+                content.to_string(),
+                base.map(|s| s.to_string()),
+            ) {
+                Ok(file) => respond_json(
+                    request,
+                    200,
+                    serde_json::to_value(file).unwrap_or_else(|_| json!({ "ok": true })),
+                ),
+                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/persona/delete") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let pool_id = value
+                .get("pool_id")
+                .or_else(|| value.get("poolId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            match commands::delete_pool_persona(pool_id.to_string(), name.to_string()) {
+                Ok(()) => respond_json(request, 200, json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            }
+        }
+        ("GET", "/companion/v1/skills") => {
+            respond_json(request, 200, json!({ "skills": commands::list_skills() }))
+        }
+        ("POST", "/companion/v1/skill/save") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            match serde_json::from_value::<crate::models::SkillView>(value) {
+                Ok(skill) => match commands::save_skill(skill) {
+                    Ok(saved) => respond_json(
+                        request,
+                        200,
+                        serde_json::to_value(saved).unwrap_or_else(|_| json!({ "ok": true })),
+                    ),
+                    Err(e) => respond_json(request, 500, json!({ "error": e })),
+                },
+                Err(e) => respond_json(request, 400, json!({ "error": e.to_string() })),
+            }
+        }
+        ("POST", "/companion/v1/skill/assign") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let skill_id = value
+                .get("skill_id")
+                .or_else(|| value.get("skillId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let agent_id = value
+                .get("agent_id")
+                .or_else(|| value.get("agentId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let attached = value
+                .get("attached")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            match commands::assign_skill_agent(
+                skill_id.to_string(),
+                agent_id.to_string(),
+                attached,
+            ) {
+                Ok(saved) => respond_json(
+                    request,
+                    200,
+                    serde_json::to_value(saved).unwrap_or_else(|_| json!({ "ok": true })),
+                ),
+                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/skill/delete") => {
+            let value = serde_json::from_slice::<serde_json::Value>(&body)
+                .unwrap_or_else(|_| json!({}));
+            let skill_id = value
+                .get("skill_id")
+                .or_else(|| value.get("skillId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            match commands::delete_skill(skill_id.to_string()) {
+                Ok(()) => respond_json(request, 200, json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            }
+        }
         _ => respond_json(request, 404, json!({ "error": "not found", "path": path })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lan_score;
+
+    fn ip(text: &str) -> std::net::Ipv4Addr {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn flclash_fake_gateway_is_never_offered() {
+        assert!(lan_score("FlClash", ip("198.18.0.1")).is_none());
+        assert!(lan_score("本地连接* 2", ip("169.254.109.68")).is_none());
+    }
+
+    #[test]
+    fn real_lan_outranks_virtual_adapters() {
+        let lan = lan_score("WLAN", ip("10.253.68.45")).unwrap();
+        let ethernet = lan_score("以太网", ip("192.168.1.20")).unwrap();
+        let tailscale = lan_score("Tailscale", ip("100.100.1.2")).unwrap();
+        assert!(ethernet < lan);
+        assert!(lan < tailscale);
     }
 }

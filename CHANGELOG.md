@@ -2,6 +2,39 @@
 
 本文件记录 Log Trace 的功能与界面变更。当前工作区基于 **v0.6.5**（HEAD `3c8efa2`），以下为本轮界面重构的未发版内容。
 
+## [0.7.1] — 2026-12-06
+
+### 变更
+
+- 注入器改为「能力档案」驱动：`agent_profiles.rs` 内置已知 Agent 的全局 instructions、项目 rules、原生 skills 目录；用户可在 `~/.agent-ledger/agent-profiles.json` 添加或覆盖任意 Agent，不必等 App 发版。
+- Trae / Trae CN 接入用户级原生技能目录（`~/.trae-cn/skills`）：技能以原始 `SKILL.md`（frontmatter 开头）写入，附加 `.logtrace-managed` 侧标，交给平台生成 `<available_skills>`；不再在项目规则里重复技能索引。
+- 人设改为直接内联到原生 instructions（不再只放“请读文件”指针）；完整记忆仍保留扩展文件。Cursor 项目规则使用 `.mdc` frontmatter，Trae/Qoder/灵码使用 `.md`。
+- 原生技能存在时，项目人设规则不再列技能清单，减少 always-on token。
+- 未识别的 Agent 不会被猜测写入；使用内置档案或用户自定义档案，避免发明目录。
+
+## [0.7.0] — 2026-12-06
+
+### 新增
+
+- 以朋友版 0.6.9 界面（`022f29c`：浅色主题、自适应滚动条、工作台打磨）为基线。
+- 人设、记忆和技能「拖拽即常驻」：分配后立刻重写 `~/.agent-ledger/agents/*.md` 与全局指针；Trae / Trae CN / Qoder / 通义灵码额外写入独立项目人设规则，与记账契约分开。
+- WorkBuddy 用户级 `MEMORY.md` 纳入全局指针目标。
+- 手机配对地址修复：过滤 FlClash 等虚拟网卡，优先真实局域网地址。
+- **React Native + Expo Android App**：配对、概览、项目/详情、待办（速记/启动/停止/完成/重开）、审批（批准/拒绝）、我的、人设与记忆（新建池/分配 Agent/编辑文件）、技能（新建/编辑/分配）、账本；与 PC 共用暗色/浅色 token。
+- companion API 扩展：`/todo/status`、`/proposal`、`/personas`、`/persona/pool/create|rename|delete`、`/persona/assign|read|save|delete`、`/skills`、`/skill/save|assign|delete`。
+- 服务器中转：openresty `8443` + 自签 CA/证书 + Android network-security-config（CA 信任 + SPKI pin）；Cloudflare quick tunnel 作为开发期备用。
+
+### 验证
+
+- `cargo test --lib` 21 项通过；`npm run build` 通过；Expo Android bundle 通过。
+- Huawei DNN-AN00（Android 16）真机：配对、概览、项目、待办创建/完成/重开、审批、人设、技能、浅色主题全部跑通。
+- 公网 Cloudflare tunnel：手机在移除 USB reverse 后仍保持「桌面在线」，snapshot 真实数据同步。
+- Android release APK（arm64，测试签名）已安装到真机。
+
+### 变更
+
+- 契约文案明确人设与技能是常驻注入，与是否执行 Log Trace 任务无关。
+
 ## [0.6.9] — 2026-12-06
 
 ### 新增

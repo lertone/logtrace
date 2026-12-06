@@ -190,6 +190,12 @@ export interface Config {
   companionEnabled: boolean;
   companionPort: number;
   companionLan: boolean;
+  relayEnabled: boolean;
+  relayHost: string;
+  relayUser: string;
+  relayKey: string;
+  relayRemotePort: number;
+  relayPublicUrl: string;
   widgetMini: boolean;
 }
 
@@ -199,6 +205,17 @@ export interface CompanionStatus {
   lan: boolean;
   token: string;
   urls: string[];
+}
+
+export interface RelayStatus {
+  enabled: boolean;
+  running: boolean;
+  host: string;
+  user: string;
+  remotePort: number;
+  localPort: number;
+  publicUrl: string;
+  detail: string;
 }
 
 export interface GatewayStatus {

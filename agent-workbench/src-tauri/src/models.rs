@@ -284,6 +284,20 @@ pub struct Config {
     pub companion_port: u16,
     #[serde(default)]
     pub companion_lan: bool,
+    /// Optional SSH reverse tunnel so the phone can reach this desktop through
+    /// a shared relay server. Off by default.
+    #[serde(default)]
+    pub relay_enabled: bool,
+    #[serde(default)]
+    pub relay_host: String,
+    #[serde(default)]
+    pub relay_user: String,
+    #[serde(default)]
+    pub relay_key: String,
+    #[serde(default = "default_relay_remote_port")]
+    pub relay_remote_port: u16,
+    #[serde(default)]
+    pub relay_public_url: String,
     /// 桌面组件上次是否处于迷你模式；显示/启动时沿用。
     #[serde(default)]
     pub widget_mini: bool,
@@ -291,6 +305,10 @@ pub struct Config {
 
 fn default_companion_port() -> u16 {
     8789
+}
+
+fn default_relay_remote_port() -> u16 {
+    18789
 }
 
 fn default_gateway_port() -> u16 {
@@ -340,6 +358,12 @@ impl Default for Config {
             companion_enabled: true,
             companion_port: 8789,
             companion_lan: false,
+            relay_enabled: false,
+            relay_host: String::new(),
+            relay_user: String::new(),
+            relay_key: String::new(),
+            relay_remote_port: 18789,
+            relay_public_url: String::new(),
             widget_mini: false,
         }
     }

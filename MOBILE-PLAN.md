@@ -1,6 +1,6 @@
 # Log Trace 手机端方案（PWA + 局域网 + relay）
 
-- 状态：**PWA 配对页 + 真实数据已接上（0.6.8）**；桌面 companion v1 已验证；审批在手机端只读；relay/SSE 未做
+- 状态：**0.7.0 React Native + Expo Android App 已在真机跑通**；审批/待办/人设/技能可在 App 内操作；服务器 8443 relay 已配置，等待腾讯云安全组放行 TCP 8443；开发期公网走 Cloudflare quick tunnel；SSE 未做
 - 日期：2026-12-05
 - 目标：手机远程查看项目、记录待办、审批提交、启动/停止 Agent
 - 原则：桌面是执行端，手机是遥控器；Agent、账本、密钥都留在电脑
@@ -11,7 +11,16 @@
   - 动作：速记/待办、发送并执行、启动、停止
   - 桌面设置 →「手机与配对」：开关、端口、局域网监听、地址与令牌复制
 - 已验证：release 版 health 200、静态 PWA 200、带 token 的 snapshot 返回 10 个项目；headless Edge 配对后显示真实项目列表。
-- 未验证：真机 iOS 主屏幕、Tailscale 地址、防火墙放行、手机端速记端到端写入。
+- 未验证：真机 iOS 主屏幕、Tailscale 地址、手机端速记端到端写入。
+
+## 0.7.0 移动 App（React Native + Expo）
+
+- 技术栈：Expo SDK 58 + React Native + Expo Router；Android 优先，PC 同色 token（暗色 `#0d0d0d/#1b1b1b/#ededed`，浅色 `#f3f5f8/#ffffff/#20242b`）。
+- 页面：配对、概览、项目、项目详情、待办（速记/启动/停止/完成）、审批（批准/拒绝）、我的、人设与记忆（池/Agent 分配/文件编辑）、技能（新建/编辑/分配）、账本。
+- 数据：`/companion/v1/snapshot` 8 秒轮询 + 下拉刷新；动作走 companion API，桌面端仍是唯一数据源。
+- companion API 扩展：`/todo/status`、`/proposal`、`/personas`、`/persona/pool/*`、`/persona/assign|read|save|delete`、`/skills`、`/skill/save|assign|delete`。
+- 公网：服务器 `8443` + 自签 CA/证书 + Android network-security-config（CA 信任 + SPKI pin）；开发期可先用 Cloudflare quick tunnel。
+- 状态：Expo Web 端和 Huawei DNN-AN00（Android 16）真机均已跑通全部页面与核心操作；Android release APK（arm64，测试签名）已安装；公网 Cloudflare tunnel 验证通过；腾讯云安全组尚未放行 TCP 8443。
 
 ## 一、先回答：relay 会不会看到内容
 
