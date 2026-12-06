@@ -120,7 +120,10 @@ fn builtin() -> Vec<AgentProfile> {
             "minimax-code",
             "MiniMax Code",
             &["~/.minimax", "~/.minimax-code"],
-            &["~/.minimax/memory/user.md"],
+            &[
+                "~/.minimax/memory/user.md",
+                "~/.minimax/agents/mavis/memory/MEMORY.md",
+            ],
             &[],
             &["~/.minimax/skills"],
             "md",
@@ -190,11 +193,17 @@ fn builtin() -> Vec<AgentProfile> {
             "qoder-cn",
             "Qoder CN",
             &["~/.qoder-cn", "~/.qoder"],
-            &["~/.qoder-cn/memory/MEMORY.md", "~/.qoder-cn/AGENTS.md"],
+            &[
+                "~/.qoder-cn/rules/logtrace-persona.md",
+                "~/.qoder/rules/logtrace-persona.md",
+                "~/.lingma/rules/logtrace-persona.md",
+                "~/.qoder-cn/memory/MEMORY.md",
+                "~/.qoder-cn/AGENTS.md",
+            ],
             &[".qoder/rules"],
             &[],
             "md",
-            "全局记忆 / AGENTS.md + 项目规则；未确认原生 skills 目录",
+            "用户级 rules + 全局记忆 / AGENTS.md + 项目规则；未确认原生 skills 目录",
         ),
         profile(
             "tongyi-lingma",
@@ -292,7 +301,22 @@ pub fn global_instruction_paths(id: &str) -> Vec<PathBuf> {
         .global_instructions
         .iter()
         .filter_map(|raw| expand(raw))
-        .filter(|path| path.parent().map(|dir| dir.is_dir()).unwrap_or(false))
+        .filter(|path| {
+            let Some(parent) = path.parent() else {
+                return false;
+            };
+            if parent.is_dir() {
+                return true;
+            }
+            // A documented user-level rules directory (e.g. ~/.qoder-cn/rules)
+            // may not exist yet. Create that single level when the vendor root
+            // itself exists; never invent a whole config tree for an Agent
+            // that is not installed.
+            parent
+                .parent()
+                .map(|root| root.is_dir())
+                .unwrap_or(false)
+        })
         .collect()
 }
 

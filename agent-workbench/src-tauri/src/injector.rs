@@ -635,6 +635,9 @@ fn sync_instruction_file(file: &Path, id: &str, block: &str) -> bool {
     let result = if updated.trim().is_empty() {
         fs::remove_file(file)
     } else {
+        if let Some(parent) = file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
         fs::write(file, updated)
     };
     result.is_ok()
@@ -686,6 +689,12 @@ fn project_rule_dirs(agent_id: &str) -> Vec<String> {
 fn resident_persona(agent_id: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     for link in personas::links_for(agent_id) {
+        // Name the assigned role explicitly. A one-line persona (e.g. a
+        // decision rule) was previously indistinguishable from background
+        // notes, so agents answered as their default assistant identity.
+        if !link.pool_name.trim().is_empty() {
+            parts.push(format!("**你的身份：{}**", link.pool_name));
+        }
         for file in &link.shared_files {
             if let Some(text) = persona_excerpt(file) {
                 parts.push(text);
