@@ -118,6 +118,15 @@ export interface ProjectTiming {
   sessionMinutes: number;
   sessionCount: number;
   lastSessionAt: string;
+  ledgerMinutes?: number;
+}
+
+export interface ProjectFileHit {
+  projectId: string;
+  projectName: string;
+  path: string;
+  relative: string;
+  name: string;
 }
 
 export interface DiscoveredProject {
@@ -167,6 +176,7 @@ export interface Stats {
   pendingProposals: number;
   securityEvents: number;
   installedAgents: number;
+  todayMinutes?: number;
 }
 
 export interface Config {
@@ -196,6 +206,7 @@ export interface Config {
   relayKey: string;
   relayRemotePort: number;
   relayPublicUrl: string;
+  meshUrl: string;
   widgetMini: boolean;
 }
 
@@ -203,8 +214,29 @@ export interface CompanionStatus {
   running: boolean;
   port: number;
   lan: boolean;
-  token: string;
   urls: string[];
+}
+
+export interface CompanionDevice {
+  id: string;
+  name: string;
+  createdAt: number;
+  expiresAt: number;
+  lastSeenAt: number;
+  revoked: boolean;
+  paired: boolean;
+  scopes: string[];
+  lastPeer?: string;
+}
+
+export interface PairingInfo {
+  deviceId: string;
+  deviceName: string;
+  secret: string;
+  expiresAt: number;
+  urls: string[];
+  qrPayload: string;
+  qrSvg: string;
 }
 
 export interface RelayStatus {
@@ -437,6 +469,33 @@ export interface Snapshot {
   usage: ProjectUsage[];
   timing: ProjectTiming[];
   gatewayHijack: GatewayHijackStatus;
+  taskUsage?: TaskUsage[];
+  gatewayCalls?: GatewayCall[];
+}
+
+export interface GatewayCall {
+  callId: string;
+  timestamp: string;
+  project: string;
+  agent: string;
+  provider: string;
+  model: string;
+  stream: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  observed: boolean;
+  estimated: boolean;
+  status: number;
+  latencyMs: number;
+  todoId: string;
+}
+
+export interface TaskUsage {
+  todoId: string;
+  tokens: number;
+  calls: number;
+  lastAt: string;
 }
 
 export interface ScanHit {

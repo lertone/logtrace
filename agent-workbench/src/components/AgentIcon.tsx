@@ -99,6 +99,16 @@ function colorFor(id: string): string {
   return PALETTE[hash % PALETTE.length];
 }
 
+/** Logos authored in near-white need a dark substitute on light backgrounds. */
+function isLightColor(hex: string): boolean {
+  const value = hex.replace("#", "");
+  if (value.length !== 6) return false;
+  const r = parseInt(value.slice(0, 2), 16);
+  const g = parseInt(value.slice(2, 4), 16);
+  const b = parseInt(value.slice(4, 6), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.72;
+}
+
 export function AgentIcon({
   id,
   name,
@@ -129,7 +139,7 @@ export function AgentIcon({
   if (logo?.svg) {
     return (
       <span
-        className="agent-avatar has-logo"
+        className={`agent-avatar has-logo${isLightColor(logo.color) ? " logo-invert" : ""}`}
         style={
           {
             width: size,

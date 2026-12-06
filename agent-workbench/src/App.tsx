@@ -19,11 +19,12 @@ import { Assistant } from "./pages/Assistant";
 import { useDialog } from "./components/Dialog";
 import { api, errText } from "./lib/api";
 import { readTheme } from "./lib/theme";
+import { markProjectOpened } from "./lib/recent-projects";
 import type { ProjectView, Snapshot } from "./lib/types";
 
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
   overview: { title: "总览", subtitle: "项目、待办与今天的进展" },
-  progress: { title: "进度", subtitle: "改动强度与 Git 版本节点" },
+  progress: { title: "进度", subtitle: "项目变更记录与 Git 提交节点" },
   todos: { title: "待办", subtitle: "执行、派发与任务级人设" },
   usage: { title: "用量与耗时", subtitle: "按项目累计 Token、Agent 拆分与待办周期" },
   approvals: { title: "审批", subtitle: "提交建议与受控执行" },
@@ -45,7 +46,8 @@ export default function App() {
     { kind: "quick_note" | "todo"; projectId?: string } | null
   >(null);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
-    const [selectedProject, setSelectedProject] = useState("");
+  const [selectedProject, setSelectedProject] = useState("");
+  const [focusProjectId, setFocusProjectId] = useState("");
   const [personaStats, setPersonaStats] = useState<{
     pools: number;
     personas: number;
@@ -163,6 +165,7 @@ export default function App() {
       });
       if (typeof picked !== "string") return;
       const project = await api.addProject(picked);
+      markProjectOpened(project.id);
       notify("ok", `已登记项目 ${project.name}`);
       setSelectedProject(project.id);
       await refresh();
@@ -181,6 +184,51 @@ export default function App() {
       }
     },
     [notify],
+  );
+
+  const openProjectInProjects = useCallback((projectId: string) => {
+    markProjectOpened(projectId);
+    setSelectedProject(projectId);
+    setFocusProjectId("");
+    setPage("projects");
+    window.setTimeout(() => setFocusProjectId(projectId), 0);
+  }, []);
+
+  const openProjectProgress = useCallback((projectId: string) => {
+    markProjectOpened(projectId);
+    setSelectedProject(projectId);
+    setPage("progress");
+  }, []);
+
+  const renameProject = useCallback(
+    async (project: ProjectView) => {
+      const alias = await dialog.prompt({
+        title: "项目显示名称",
+        message: "只改界面显示，不改磁盘目录，也不会断开账本/待办关联。留空恢复文件夹名。",
+        defaultValue: project.alias ?? "",
+        placeholder: project.name,
+        confirmText: "下一步",
+        allowEmpty: true,
+      });
+      if (alias === null) return;
+      const note = await dialog.prompt({
+        title: "项目备注",
+        message: "例如：客户、版本、用途。留空可清除。",
+        defaultValue: project.note ?? "",
+        placeholder: "这个项目是做什么的",
+        confirmText: "保存",
+        allowEmpty: true,
+      });
+      if (note === null) return;
+      try {
+        await api.updateProjectLabel(project.id, alias.trim(), note.trim());
+        notify("ok", "项目名称/备注已更新");
+        await refresh();
+      } catch (e) {
+        notify("error", errText(e));
+      }
+    },
+    [dialog, notify, refresh],
   );
 
   const deleteEntry = useCallback(
@@ -209,7 +257,7 @@ export default function App() {
         title: "移除项目面板",
         message:
           `从 Log Trace 移除「${project.alias || project.name}」？\n\n` +
-          "只移除登记和面板，不删除磁盘文件；账本历史会先备份再清理。",
+          "只移除登记和面板，不删除磁盘文件；会同步移除注入的契约段落和人设规则文件；账本历史会先备份再清理。",
         confirmText: "移除面板",
       });
       if (!ok) return;
@@ -326,13 +374,20 @@ export default function App() {
               onOpenPath={openPath}
               onRemoveProject={removeProjectFlow}
               onAddTodo={(projectId) => setQuickOpen({ kind: "todo", projectId })}
+              onRefresh={refresh}
+              onNotify={notify}
+              onOpenProject={openProjectInProjects}
+              onRenameProject={renameProject}
             />
           )}
           {page === "progress" && (
             <Progress
               snapshot={snapshot}
               selectedProjectId={selectedProject}
-              onSelectProject={setSelectedProject}
+              onSelectProject={(id) => {
+                markProjectOpened(id);
+                setSelectedProject(id);
+              }}
               onOpenPath={openPath}
               notify={notify}
             />
@@ -394,6 +449,9 @@ export default function App() {
               onDiscover={() => setDiscoveryOpen(true)}
               onOpenPath={openPath}
               onAddTodo={(projectId) => setQuickOpen({ kind: "todo", projectId })}
+              onOpenProgress={openProjectProgress}
+              onRenameProject={renameProject}
+              focusProjectId={focusProjectId}
             />
           )}
           {page === "settings" && (

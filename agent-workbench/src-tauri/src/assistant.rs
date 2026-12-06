@@ -153,7 +153,7 @@ pub async fn suggest_commit_message(
         return Err(format!(
             "API 助理返回 {}：{}",
             status.as_u16(),
-            text.chars().take(240).collect::<String>()
+            clean_upstream_body(&text)
         ));
     }
     let value: serde_json::Value =
@@ -184,6 +184,25 @@ pub async fn chat(
         "你是 Log Trace 工作台内的本地 AI 助理。你了解用户本地的项目、账本、待办与 Agent 会话摘要。回答要简洁、具体、可执行，不要编造账本里没有的事实。\n\n本地上下文：\n{context}"
     );
     chat_with_system(messages, config, &system).await
+}
+
+/// Upstream errors are often HTML pages from a gateway/proxy. Never paste them
+/// into the chat transcript; reduce them to one short, human-readable line.
+fn clean_upstream_body(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "（空响应）".into();
+    }
+    if trimmed.starts_with('<') || trimmed.to_lowercase().contains("<html") {
+        return "上游返回了 HTML 错误页（通常是网关、代理或模型地址配置错误）".into();
+    }
+    trimmed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(240)
+        .collect()
 }
 
 /// Turn attachments into model-visible content. Images are inlined as data
@@ -317,7 +336,7 @@ pub async fn chat_with_system(
         return Err(format!(
             "API 助理返回 {}：{}",
             status.as_u16(),
-            text.chars().take(300).collect::<String>()
+            clean_upstream_body(&text)
         ));
     }
     let value: serde_json::Value =
@@ -335,6 +354,15 @@ pub async fn chat_with_system(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upstream_html_errors_are_not_shown_verbatim() {
+        let html = "<html><body><h1>502 Bad Gateway</h1><p>nginx</p></body></html>";
+        let cleaned = super::clean_upstream_body(html);
+        assert!(cleaned.contains("HTML"));
+        assert!(!cleaned.contains("<h1>"));
+        assert_eq!(super::clean_upstream_body("  rate\n limited  "), "rate limited");
+    }
+
     #[test]
     fn chat_roundtrip_against_local_mock() {
         use std::io::{Read, Write};

@@ -17,6 +17,7 @@ import {
 } from '../../components/ui';
 import { fmtDuration, fmtTokens, shortPath, statusLabel, timeAgo } from '../../lib/format';
 import { useApp } from '../../lib/store';
+import type { LedgerEntry } from '../../lib/types';
 
 export default function OverviewScreen() {
   const router = useRouter();
@@ -27,6 +28,8 @@ export default function OverviewScreen() {
   const [noteProjectId, setNoteProjectId] = useState('');
   const [noteSheet, setNoteSheet] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
+  const [deletedNote, setDeletedNote] = useState<LedgerEntry | null>(null);
+  const [noteBusy, setNoteBusy] = useState('');
 
   if (!snapshot) {
     return (
@@ -87,6 +90,36 @@ export default function OverviewScreen() {
       show(e instanceof Error ? e.message : String(e), 'error');
     } finally {
       setSavingNote(false);
+    }
+  };
+
+  const removeNote = async (note: LedgerEntry) => {
+    if (!api) return;
+    setNoteBusy(note.id);
+    try {
+      await api.deleteEntry(note.id);
+      setDeletedNote(note);
+      await refresh(true);
+      show('速记已删除，可撤销', 'ok');
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setNoteBusy('');
+    }
+  };
+
+  const undoRemoveNote = async () => {
+    if (!api || !deletedNote) return;
+    setNoteBusy(deletedNote.id);
+    try {
+      await api.restoreEntry(deletedNote);
+      setDeletedNote(null);
+      await refresh(true);
+      show('速记已恢复', 'ok');
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setNoteBusy('');
     }
   };
 
@@ -214,8 +247,37 @@ export default function OverviewScreen() {
                   <Text style={[styles.noteTime, { color: palette.faint }]}>
                     {timeAgo(note.timestamp)}
                   </Text>
+                  <Pressable
+                    onPress={() => removeNote(note)}
+                    disabled={noteBusy === note.id}
+                    hitSlop={8}
+                    style={{ opacity: noteBusy === note.id ? 0.4 : 1 }}
+                  >
+                    <Ionicons name="trash-outline" size={14} color={palette.faint} />
+                  </Pressable>
                 </View>
               ))}
+            </View>
+          ) : null}
+          {deletedNote ? (
+            <View
+              style={[
+                styles.noteItem,
+                { borderTopColor: palette.border, justifyContent: 'space-between' },
+              ]}
+            >
+              <Text style={[styles.noteText, { color: palette.muted }]}>
+                已删除一条速记
+              </Text>
+              <Pressable
+                onPress={undoRemoveNote}
+                disabled={noteBusy === deletedNote.id}
+                hitSlop={8}
+              >
+                <Text style={{ color: palette.accent, fontSize: 11.5, fontWeight: '700' }}>
+                  撤销
+                </Text>
+              </Pressable>
             </View>
           ) : null}
         </Card>

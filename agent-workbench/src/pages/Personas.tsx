@@ -708,6 +708,22 @@ export function Personas({
                   </button>
                 ) : (
                   <>
+                    <button
+                      className="btn ghost sm"
+                      onClick={() =>
+                        api
+                          .openPath(
+                            current?.kind === "persona"
+                              ? current.path.replace(/[\\/][^\\/]+$/, "")
+                              : pool?.dir ?? "",
+                          )
+                          .catch((e) => notify("error", errText(e)))
+                      }
+                      disabled={!pool}
+                      title="在文件管理器中打开人设文件所在目录"
+                    >
+                      <FolderOpen size={12} /> 打开位置
+                    </button>
                     {current?.kind === "persona" && (
                       <button className="btn ghost sm" onClick={() => remove(current)}>
                         <Trash2 size={12} /> 删除

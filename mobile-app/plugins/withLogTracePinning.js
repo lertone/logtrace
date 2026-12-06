@@ -26,6 +26,17 @@ function withLogTracePinning(config) {
       const xml = path.join(res, 'xml');
       fs.mkdirSync(raw, { recursive: true });
       fs.mkdirSync(xml, { recursive: true });
+      // `expo prebuild` regenerates a random debug keystore, which makes the
+      // next APK un-installable over the previous one (signature mismatch).
+      // Restore a stable local signing key so version updates install cleanly.
+      const stableKey = path.join(
+        config.modRequest.projectRoot,
+        'certs',
+        'logtrace-debug.keystore',
+      );
+      if (fs.existsSync(stableKey)) {
+        fs.copyFileSync(stableKey, path.join(root, 'app', 'debug.keystore'));
+      }
       fs.copyFileSync(
         path.join(config.modRequest.projectRoot, 'certs', 'logtrace-ca.crt'),
         path.join(raw, 'logtrace_ca.pem'),

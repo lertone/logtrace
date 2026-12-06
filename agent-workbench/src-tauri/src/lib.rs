@@ -100,6 +100,11 @@ pub fn run() {
             }
             let startup_handle = app.handle().clone();
             std::thread::spawn(move || {
+                // Warm the two slow caches before the first snapshot request:
+                // Agent detection walks shortcuts/registry and session scanning
+                // walks local transcripts. Both are cached afterwards.
+                let _ = detection::detect_all_cached();
+                let _ = sessions::scan_fast();
                 // Existing Git projects: make sure the two deterministic checks
                 // are installed before any Agent commits. Hooks back up and
                 // chain existing hooks, so this is non-destructive.
@@ -115,11 +120,22 @@ pub fn run() {
                 // registered yet (Qoder/OpenCode create new folders often).
                 // Sync recent session cwds so the persona contract really exists.
                 commands::sync_persona_projects();
+                // Rewrite generated Agent contexts/native skills at startup so
+                // persona and skill fixes take effect without waiting for the
+                // one-minute background tick.
+                commands::background_sync();
                 let _ = startup_handle.emit("ledger-changed", ());
             });
             std::thread::spawn(|| loop {
                 std::thread::sleep(std::time::Duration::from_secs(30));
                 commands::auto_commit_tick();
+            });
+            // Agent context refresh and todo inbox sync used to run inside
+            // every snapshot read (the phone polls every few seconds). Keep
+            // snapshots read-only and do the writes on a slow tick.
+            std::thread::spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                commands::background_sync();
             });
             Ok(())
         })
@@ -132,6 +148,7 @@ pub fn run() {
             commands::set_container_policy,
             commands::rescan_agents,
             commands::discover_projects,
+            commands::search_project_files,
             commands::remove_contract,
             commands::remove_all_contracts,
             commands::get_contract_template,
@@ -145,6 +162,7 @@ pub fn run() {
             commands::set_project_executor,
             commands::update_project_label,
             commands::delete_entry,
+            commands::restore_entry,
             commands::update_note,
             commands::delete_todo,
             commands::cleanup_todos,
@@ -159,6 +177,10 @@ pub fn run() {
             commands::open_companion_firewall,
             commands::companion_status,
             commands::companion_restart,
+            commands::companion_devices,
+            commands::companion_pair_device,
+            commands::companion_revoke_device,
+            commands::companion_rotate_device,
             commands::relay_status,
             commands::relay_restart,
             commands::autostart_status,

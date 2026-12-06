@@ -24,6 +24,7 @@ import {
   AttachmentPreview,
 } from "../components/Attachments";
 import { fmtDateTime, projectLabel, timeAgo } from "../lib/format";
+import { markProjectOpened } from "../lib/recent-projects";
 
 const STATUS_LABEL: Record<string, string> = {
   open: "未开始",
@@ -171,6 +172,10 @@ export function Todos({
 
   const run = async (todo: TodoView) => {
     setBusy(todo.id);
+    const project = snapshot.projects.find(
+      (item) => item.name === todo.project || item.alias === todo.project,
+    );
+    if (project) markProjectOpened(project.id);
     try {
       const message = await api.runTodo(todo.id);
       notify("ok", message);
@@ -184,6 +189,10 @@ export function Todos({
 
   const dispatch = async (todo: TodoView) => {
     setBusy(todo.id);
+    const project = snapshot.projects.find(
+      (item) => item.name === todo.project || item.alias === todo.project,
+    );
+    if (project) markProjectOpened(project.id);
     try {
       const message = await api.assistantDispatchTodo(todo.id);
       notify("ok", message);

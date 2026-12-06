@@ -107,14 +107,44 @@ fn builtin() -> Vec<AgentProfile> {
             "全局 instructions；未确认原生 skills 目录",
         ),
         profile(
+            "copilot-cli",
+            "GitHub Copilot CLI",
+            &["~/.copilot"],
+            &["~/.copilot/copilot-instructions.md"],
+            &[],
+            &["~/.copilot/skills"],
+            "md",
+            "用户级 copilot-instructions.md + 原生 skills；项目契约走 .github/copilot-instructions.md",
+        ),
+        profile(
+            "minimax-code",
+            "MiniMax Code",
+            &["~/.minimax", "~/.minimax-code"],
+            &["~/.minimax/memory/user.md"],
+            &[],
+            &["~/.minimax/skills"],
+            "md",
+            "全局记忆 + 用户级原生 skills",
+        ),
+        profile(
+            "doubao",
+            "豆包",
+            &["%LOCALAPPDATA%/Doubao", "%APPDATA%/Doubao", "~/Doubao", "~/.doubao"],
+            &[],
+            &[],
+            &[],
+            "md",
+            "桌面助手无公开文件注入面；人设随 Log Trace 任务提示下发",
+        ),
+        profile(
             "workbuddy",
             "WorkBuddy",
             &["~/.workbuddy", "~/.workbuddy-ai"],
             &["~/.workbuddy/MEMORY.md", "~/.workbuddy-ai/MEMORY.md"],
             &[],
-            &[],
+            &["~/.workbuddy/skills", "~/.workbuddy-ai/skills"],
             "md",
-            "全局 memory；未确认原生 skills 目录",
+            "全局 memory + 用户级原生 skills",
         ),
         profile(
             "codebuddy",
@@ -130,41 +160,41 @@ fn builtin() -> Vec<AgentProfile> {
             "trae",
             "Trae",
             &["~/.trae"],
-            &[],
+            &["~/.trae/memory/user_profile.md"],
             &[".trae/rules"],
             &["~/.trae/skills"],
             "md",
-            "项目规则 + 用户级原生 skills",
+            "全局用户记忆 + 项目规则 + 用户级原生 skills",
         ),
         profile(
             "trae-cn",
             "Trae CN",
             &["~/.trae-cn"],
-            &[],
+            &["~/.trae-cn/memory/user_profile.md"],
             &[".trae/rules"],
             &["~/.trae-cn/skills"],
             "md",
-            "项目规则 + 用户级原生 skills（会进 <available_skills>）",
+            "全局用户记忆 + 项目规则 + 用户级原生 skills（会进 <available_skills>）",
         ),
         profile(
             "qoder",
             "Qoder",
             &["~/.qoder"],
-            &[],
+            &["~/.qoder/memory/MEMORY.md"],
             &[".qoder/rules"],
             &[],
             "md",
-            "项目规则；未确认原生 skills 目录",
+            "全局记忆 + 项目规则；未确认原生 skills 目录",
         ),
         profile(
             "qoder-cn",
             "Qoder CN",
-            &["~/.qoder"],
-            &[],
+            &["~/.qoder-cn", "~/.qoder"],
+            &["~/.qoder-cn/memory/MEMORY.md", "~/.qoder-cn/AGENTS.md"],
             &[".qoder/rules"],
             &[],
             "md",
-            "项目规则；未确认原生 skills 目录",
+            "全局记忆 / AGENTS.md + 项目规则；未确认原生 skills 目录",
         ),
         profile(
             "tongyi-lingma",
@@ -310,6 +340,26 @@ mod tests {
             .global_instructions
             .iter()
             .any(|path| path.ends_with("MEMORY.md")));
+        assert!(workbuddy
+            .skills_dirs
+            .iter()
+            .any(|path| path.ends_with(".workbuddy/skills")));
+    }
+
+    #[test]
+    fn cli_and_ide_agents_have_global_persona_surfaces() {
+        for (id, needle) in [
+            ("copilot-cli", "copilot-instructions.md"),
+            ("minimax-code", "memory/user.md"),
+            ("trae-cn", "memory/user_profile.md"),
+            ("qoder-cn", "MEMORY.md"),
+        ] {
+            let p = profile(id).unwrap_or_else(|| panic!("missing profile {id}"));
+            assert!(
+                p.global_instructions.iter().any(|path| path.contains(needle)),
+                "{id} has no global instruction surface"
+            );
+        }
     }
 
     #[test]

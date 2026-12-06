@@ -19,6 +19,7 @@ import {
 import {
   ChevronDown,
   Copy,
+  FileText,
   History,
   LineChart as LineIcon,
   MoveHorizontal,
@@ -162,6 +163,7 @@ export function Progress({
   embedded?: boolean;
 }) {
   const [commits, setCommits] = useState<GitCommit[]>([]);
+  const [viewMode, setViewMode] = useState<TrendMode | null>(null);
   const [loadingCommits, setLoadingCommits] = useState(false);
   const [expandedCommits, setExpandedCommits] = useState<Set<string>>(new Set());
   const commitSeq = useRef(0);
@@ -220,6 +222,10 @@ export function Progress({
       projectEntries.filter(
         (e) => e.versionTag && e.versionTag !== "unversioned" && e.versionTag !== "",
       ),
+    [projectEntries],
+  );
+  const changeEntries = useMemo(
+    () => [...projectEntries].reverse().slice(0, 40),
     [projectEntries],
   );
 
@@ -340,12 +346,13 @@ export function Progress({
   const taskQuantityCount = projectEntries.filter(
     (entry) => entry.changeScale != null || (entry.filesTouched?.length ?? 0) > 0,
   ).length;
-  const mode: TrendMode | "empty" =
+  const autoMode: TrendMode | "empty" =
     taskQuantityCount >= 2 || (projectEntries.length > 0 && commits.length === 0)
       ? "task"
       : commits.length > 0
         ? "commits"
         : "empty";
+  const mode = viewMode ?? autoMode;
   const series = mode === "task" ? taskSeries : mode === "commits" ? commitDaySeries : [];
   const total = series.length;
 
@@ -746,6 +753,20 @@ export function Progress({
                   }`}
             </span>
           </div>
+          <div className="progress-mode-switch">
+            <button
+              className={mode === "task" ? "active" : ""}
+              onClick={() => setViewMode("task")}
+            >
+              变更记录
+            </button>
+            <button
+              className={mode === "commits" ? "active" : ""}
+              onClick={() => setViewMode("commits")}
+            >
+              Git 提交
+            </button>
+          </div>
           <div className="chart-zoom">
             <button
               className="chart-icon-btn"
@@ -948,6 +969,38 @@ export function Progress({
             </span>
           </div>
           </>
+        )}
+      </div>
+
+      <div className="section-head">
+        <h2>
+          <FileText size={15} /> 变更记录
+          <span className="count">{projectEntries.length}</span>
+        </h2>
+        <span className="hint">来自账本，不依赖 Git 提交</span>
+      </div>
+      <div className="panel">
+        {changeEntries.length === 0 ? (
+          <div className="panel-body muted small">
+            还没有账本变更记录。注入契约并完成一次任务后，这里会出现 Agent 的摘要。
+          </div>
+        ) : (
+          <div className="change-list">
+            {changeEntries.map((entry, index) => (
+              <div className="change-row" key={entry.id || `${entry.timestamp}-${index}`}>
+                <span className="change-time mono">{fmtDateTime(entry.timestamp)}</span>
+                <div className="change-main">
+                  <strong>{entry.summary || entry.message || "（无摘要）"}</strong>
+                  <span>
+                    {entry.agent || "未知 Agent"} · {kindMeta(entry.kind).label}
+                    {entry.changeScale
+                      ? ` · +${entry.changeScale.lines} 行 / ${entry.changeScale.files} 文件`
+                      : ""}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
         )}
       </div>
 

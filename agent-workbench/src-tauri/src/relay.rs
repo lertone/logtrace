@@ -53,18 +53,31 @@ pub fn status() -> RelayStatus {
             None => false,
         }
     };
+    let local_port = companion_local_port(&config);
     RelayStatus {
         enabled: config.relay_enabled,
         running,
         host: config.relay_host,
         user: config.relay_user,
         remote_port: config.relay_remote_port,
-        local_port: config.companion_port,
+        local_port,
         public_url: config.relay_public_url,
         detail: detail_slot()
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default(),
+    }
+}
+
+/// The companion may fall back to 8790/8791/8792 when another process already
+/// owns the configured port. The tunnel must forward to the port it actually
+/// bound, otherwise the relay points at a different service.
+fn companion_local_port(config: &Config) -> u16 {
+    let status = crate::companion::status();
+    if status.running && status.port > 0 {
+        status.port
+    } else {
+        config.companion_port
     }
 }
 
@@ -74,12 +87,29 @@ pub fn start(config: &Config) -> Result<(), String> {
     let key_path = paths::expand(config.relay_key.trim());
     let key = key_path.to_string_lossy().into_owned();
     let remote_port = config.relay_remote_port;
-    let local_port = config.companion_port;
+    let local_port = companion_local_port(config);
     if host.is_empty() {
         return Err("请先填写中转服务器地址".into());
     }
     if user.is_empty() {
         return Err("请先填写 SSH 用户名".into());
+    }
+    // The host and user are interpolated into an ssh argument. Reject leading
+    // dashes and whitespace so a typo can never turn into an ssh option such
+    // as -oProxyCommand=...
+    let valid_host = !host.starts_with('-')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_'));
+    if !valid_host {
+        return Err("服务器地址只能包含字母、数字、点、横线、下划线和端口冒号".into());
+    }
+    let valid_user = !user.starts_with('-')
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !valid_user {
+        return Err("SSH 用户名只能包含字母、数字、点、横线和下划线".into());
     }
     if key.is_empty() || !key_path.is_file() {
         return Err("SSH 私钥不存在，请检查路径".into());
@@ -113,6 +143,7 @@ pub fn start(config: &Config) -> Result<(), String> {
                 &key,
                 "-R",
                 &format!("127.0.0.1:{remote_port}:127.0.0.1:{local_port}"),
+                "--",
                 &format!("{user}@{host}"),
             ]);
             command.stdout(Stdio::null()).stderr(Stdio::null());

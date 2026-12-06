@@ -196,7 +196,7 @@ fn skills_section(agent_id: &str) -> String {
         };
     }
     let mut out = String::from(
-        "**技能索引（只列分配给你的技能；触发匹配时再打开对应文件，不要全量加载）**\n\n",
+        "**技能索引（只列分配给你的技能。任务描述命中下面的触发词时，必须先打开对应 SKILL.md 读取流程再执行；未命中时不要全量加载）**\n\n",
     );
     for skill in list {
         out.push_str(&format!(
@@ -240,9 +240,9 @@ pub fn runtime_persona(agent_id: &str) -> String {
     if parts.is_empty() {
         return String::new();
     }
-    let body = crate::skills::excerpt(&parts.join("\n\n"), 1000);
+    let body = crate::skills::excerpt(&parts.join("\n\n"), 1600);
     redact_secrets(&format!(
-        "\n本次任务人设（来自 Log Trace，优先于项目通用偏好）：\n{body}\n"
+        "\n本次任务人设（来自 Log Trace；说话方式、决策方式和工作习惯必须遵循，优先于项目通用偏好）：\n{body}\n"
     ))
 }
 
@@ -253,7 +253,7 @@ pub fn runtime_skill_index(agent_id: &str) -> String {
     if list.is_empty() {
         return String::new();
     }
-    let mut out = String::from("\n已分配技能（按需使用；完整内容在文件里，不要一次加载全部）：\n");
+    let mut out = String::from("\n已分配技能（任务命中触发词时先读取对应 SKILL.md 再执行；完整内容在文件里，不要一次加载全部）：\n");
     for skill in list {
         out.push_str(&format!(
             "- {}：{}（{}）\n",
@@ -286,7 +286,8 @@ fn split_frontmatter(text: &str) -> (Vec<String>, String) {
 }
 
 fn yaml_field(block: &str, key: &str) -> Option<String> {
-    for line in block.lines() {
+    let lines: Vec<&str> = block.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         let Some(rest) = trimmed.strip_prefix(key) else {
             continue;
@@ -294,7 +295,37 @@ fn yaml_field(block: &str, key: &str) -> Option<String> {
         let Some(value) = rest.trim_start().strip_prefix(':') else {
             continue;
         };
-        let value = value.trim().trim_matches('"').trim_matches('\'').trim();
+        let value = value.trim();
+        // YAML block scalars (`description: >-` plus indented lines) are common
+        // in imported skills. Treating the indicator as the description would
+        // leave native skill loaders with a one-character description and no
+        // trigger text, so fold/collect the indented block here.
+        if value.is_empty()
+            || matches!(value, ">" | ">-" | ">+" | "|" | "|-" | "|+")
+        {
+            let folded = !value.starts_with('|');
+            let mut collected: Vec<String> = Vec::new();
+            for next in lines.iter().skip(index + 1) {
+                if !next.trim().is_empty()
+                    && !next.starts_with(' ')
+                    && !next.starts_with('\t')
+                {
+                    break;
+                }
+                collected.push(next.trim().to_string());
+            }
+            let text = if folded {
+                collected.join(" ")
+            } else {
+                collected.join("\n")
+            };
+            let text = text.trim();
+            if !text.is_empty() {
+                return Some(text.to_string());
+            }
+            continue;
+        }
+        let value = value.trim_matches('"').trim_matches('\'').trim();
         if !value.is_empty() {
             return Some(value.to_string());
         }
@@ -319,11 +350,11 @@ fn native_skill_content(skill: &crate::models::SkillView) -> String {
     let normalized = raw.replace("\r\n", "\n");
     let (blocks, body) = split_frontmatter(&normalized);
     let native = blocks.last();
-    let name = native
-        .and_then(|block| yaml_field(block, "name"))
-        .or_else(|| blocks.first().and_then(|block| yaml_field(block, "name")))
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| skill.id.clone());
+    // Native loaders key the skill by its folder/name and reject punctuation
+    // such as `stitch::...` or full-width parentheses. The Log Trace skill id
+    // is already a safe folder name, so use it instead of re-exporting an
+    // imported display name.
+    let name = paths::safe_name(&skill.id);
     let description = native
         .and_then(|block| yaml_field(block, "description"))
         .or_else(|| blocks.first().and_then(|block| yaml_field(block, "description")))
@@ -346,13 +377,27 @@ fn native_skill_content(skill: &crate::models::SkillView) -> String {
         one_line(&description)
     );
     // Preserve extra native fields (license, allowed-tools, ...), but never
-    // re-export Log Trace's own bookkeeping keys.
+    // re-export Log Trace's own bookkeeping keys or the indented continuation
+    // lines that belonged to the flattened description block.
     if let Some(block) = blocks.last() {
+        let mut skipping_description = false;
         for line in block.lines() {
+            if skipping_description {
+                if line.trim().is_empty()
+                    || line.starts_with(' ')
+                    || line.starts_with('\t')
+                {
+                    continue;
+                }
+                skipping_description = false;
+            }
             let key = line.split(':').next().unwrap_or("").trim();
             if key.is_empty()
                 || matches!(key, "name" | "description" | "triggers" | "agents")
             {
+                if key == "description" {
+                    skipping_description = true;
+                }
                 continue;
             }
             out.push_str(line.trim_end());
@@ -425,6 +470,16 @@ pub fn sync_global_skills(agent_ids: &[String]) -> usize {
         }
         let assigned = crate::skills::for_agent(id);
         for root in roots {
+            // Never create an Agent's config tree just because it is listed in
+            // our profile: only write where the vendor directory already exists.
+            let installed = root.exists()
+                || root
+                    .parent()
+                    .map(|parent| parent.exists())
+                    .unwrap_or(false);
+            if !installed {
+                continue;
+            }
             written += sync_skills_to_root(&root, id, &assigned);
         }
     }
@@ -472,7 +527,9 @@ fn skill_index_markdown(agent_id: &str) -> String {
     if skills.is_empty() {
         return String::new();
     }
-    let mut out = String::from("**已分配技能（按需打开，不要全量加载）**\n\n");
+    let mut out = String::from(
+        "**已分配技能（优先使用原生技能入口；如果技能列表里没有，任务命中触发词时直接打开下面的 SKILL.md，按其流程执行，不要全量加载）**\n\n",
+    );
     for skill in skills {
         out.push_str(&format!(
             "- **{}**：{}（触发：{}）\n  - `{}`\n",
@@ -499,12 +556,10 @@ fn skill_index_markdown(agent_id: &str) -> String {
 /// volatile to inline.
 fn global_persona_block(agent_id: &str) -> String {
     let persona = resident_persona(agent_id);
-    let native_skills = !crate::agent_profiles::skills_dirs(agent_id).is_empty();
-    let skills = if native_skills {
-        String::new()
-    } else {
-        skill_index_markdown(agent_id)
-    };
+    // Keep a compact index even when the Agent has a native skills directory:
+    // some loaders only index their own marketplace, so the instruction file
+    // must still point at the assigned SKILL.md files.
+    let skills = skill_index_markdown(agent_id);
     if persona.trim().is_empty() && skills.trim().is_empty() {
         return String::new();
     }
@@ -513,6 +568,9 @@ fn global_persona_block(agent_id: &str) -> String {
         "{GLOBAL_MARKER_START}\n## Log Trace 常驻人设与技能（自动生成）\n\n> 由 Log Trace 维护，拖拽分配后立即生效；不要编辑或提交本段。人设已直接内联，与是否执行 Log Trace 任务无关。\n\n"
     );
     if !persona.trim().is_empty() {
+        out.push_str(
+            "**以下人设是你的常驻身份与行为准则：说话方式、决策方式和工作习惯都必须遵循；与项目通用偏好冲突时，以人设为准。**\n\n",
+        );
         out.push_str(&persona);
         out.push_str("\n\n");
     }
@@ -534,19 +592,26 @@ fn sync_instruction_file(file: &Path, id: &str, block: &str) -> bool {
             .find(GLOBAL_MARKER_END)
             .map(|rel| start + rel + GLOBAL_MARKER_END.len())
             .unwrap_or(existing.len());
-        let mut text = existing[..start].trim_end().to_string();
+        let before = existing[..start].trim();
+        let after = existing[end..].trim_start();
+        // The managed block always sits first: global instruction files such as
+        // MEMORY.md are long, and a persona at the end was easy to truncate or
+        // ignore. Everything else keeps its original order below.
+        let mut text = String::new();
         if !block.is_empty() {
-            if !text.is_empty() {
-                text.push_str("\n\n");
-            }
             text.push_str(block);
         }
-        let suffix = existing[end..].trim_start();
-        if !suffix.is_empty() {
+        if !before.is_empty() {
             if !text.is_empty() {
                 text.push_str("\n\n");
             }
-            text.push_str(suffix);
+            text.push_str(before);
+        }
+        if !after.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(after);
         }
         text
     } else if block.is_empty() {
@@ -554,7 +619,7 @@ fn sync_instruction_file(file: &Path, id: &str, block: &str) -> bool {
     } else if existing.trim().is_empty() {
         block.to_string()
     } else {
-        format!("{}\n\n{}", existing.trim_end(), block)
+        format!("{block}\n\n{}", existing.trim_start())
     };
     if updated == existing {
         return false;
@@ -640,11 +705,7 @@ const PERSONA_RULE_END: &str = "<!-- /logtrace:persona-rule -->";
 
 fn persona_rule_block(agent_id: &str, agent_name: &str) -> String {
     let persona = resident_persona(agent_id);
-    let skills = if crate::agent_profiles::skills_dirs(agent_id).is_empty() {
-        skill_index_markdown(agent_id)
-    } else {
-        String::new()
-    };
+    let skills = skill_index_markdown(agent_id);
     if persona.trim().is_empty() && skills.trim().is_empty() {
         return String::new();
     }
@@ -653,6 +714,9 @@ fn persona_rule_block(agent_id: &str, agent_name: &str) -> String {
         "{PERSONA_RULE_MARKER}\n# Log Trace 常驻人设 · {agent_name}\n\n> 由 Log Trace 在拖拽分配时自动写入；与是否执行 Log Trace 任务无关。修改分配后会自动重写，不要提交到项目仓库。\n\n"
     );
     if !persona.trim().is_empty() {
+        out.push_str(
+            "**以下人设是你的常驻身份与行为准则：说话方式、决策方式和工作习惯都必须遵循；与项目通用偏好冲突时，以人设为准。**\n\n",
+        );
         out.push_str(&persona);
         out.push_str("\n\n");
     }
@@ -697,10 +761,23 @@ pub fn sync_project_persona_rules(agent_id: &str) -> usize {
         block.clone()
     };
     let mut written = 0;
+    let records = load_records();
     for project in crate::projects::load_projects() {
-        if crate::projects::is_container_blocked(&project)
-            || !project.agents.iter().any(|a| a == agent_id)
-        {
+        let prefix = project
+            .path
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+        let has_contract = project.agents.iter().any(|a| a == agent_id)
+            || records.iter().any(|record| {
+                record.agent_id == agent_id
+                    && record
+                        .file
+                        .replace('/', "\\")
+                        .to_lowercase()
+                        .starts_with(&format!("{prefix}\\"))
+            });
+        if crate::projects::is_container_blocked(&project) || !has_contract {
             continue;
         }
         for rules_rel in &dirs {
@@ -733,6 +810,29 @@ fn sync_global_surfaces(ids: &[String]) -> usize {
     for id in ids {
         written += sync_project_persona_rules(id);
     }
+    written
+}
+
+/// Fast path for drag-and-drop persona/skill edits: rewrite only the affected
+/// Agent's context file, native skills, global instruction block and project
+/// persona rules. The full refresh still runs in the background to clean stale
+/// files from Agents that were not touched.
+pub fn refresh_agent_context_fast(agent_id: &str) -> usize {
+    if agent_id.trim().is_empty() {
+        return 0;
+    }
+    let dir = paths::agents_dir();
+    let mut written = 0;
+    if fs::create_dir_all(&dir).is_ok() {
+        let path = dir.join(format!("{}.md", paths::safe_name(agent_id)));
+        let content = agent_context(agent_id);
+        if fs::read_to_string(&path).unwrap_or_default() != content && fs::write(&path, content).is_ok() {
+            written += 1;
+        }
+    }
+    written += sync_global_skills(&[agent_id.to_string()]);
+    written += sync_global_instructions(&[agent_id.to_string()]);
+    written += sync_project_persona_rules(agent_id);
     written
 }
 
@@ -1351,5 +1451,30 @@ mod tests {
         assert!(project_rule_dirs("qoder-cn").iter().any(|dir| dir == ".qoder/rules"));
         assert!(project_rule_dirs("claude-code").is_empty());
         assert!(persona_rule_block("__universal__", "通用").is_empty());
+    }
+
+    #[test]
+    fn native_skill_frontmatter_flattens_block_scalars_and_safe_names() {
+        let path = std::env::temp_dir().join(format!(
+            "logtrace-skill-test-{}.md",
+            std::process::id()
+        ));
+        fs::write(
+            &path,
+            "---\nname: stitch::react-components\ndescription: >-\n  Converts Stitch designs\n  into React components.\n---\n\n# Body\n",
+        )
+        .unwrap();
+        let skill = crate::models::SkillView {
+            id: "stitch-react-components".into(),
+            name: "stitch::react-components".into(),
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let out = native_skill_content(&skill);
+        let _ = fs::remove_file(&path);
+        assert!(out.starts_with("---\nname: stitch-react-components\n"));
+        assert!(out.contains("description: \"Converts Stitch designs into React components.\""));
+        assert!(out.contains("# Body"));
+        assert!(!out.contains("  into React components."));
     }
 }

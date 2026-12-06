@@ -90,22 +90,15 @@ pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
     let proposals = ledger::build_proposals(&projects_list, &entries_all, &config);
     let project_views = projects::project_views(&entries_visible, &proposals);
     let agents = detection::detect_all_cached();
-    let mut context_ids: Vec<String> = agents
-        .iter()
-        .filter(|agent| agent.installed)
-        .map(|agent| agent.id.clone())
-        .collect();
-    context_ids.push("__universal__".to_string());
-    crate::injector::refresh_agent_contexts(&context_ids);
     let mut todos = todos::build(&entries_all);
     for todo in &mut todos {
         if let Some(project) = projects_list.iter().find(|p| p.name == todo.project) {
             todo.executor_agent = project.executor_agent.clone();
         }
     }
-    todos::sync_all(&projects_list, &todos);
     let usage = crate::usage::project_summaries();
-    let timing = build_timings(&projects_list, &todos);
+    let timing = build_timings(&projects_list, &todos, &entries_all);
+    let today_minutes = today_active_minutes(&entries_all);
 
     let start = entries_visible.len().saturating_sub(800);
     let entries = entries_visible[start..].to_vec();
@@ -123,6 +116,7 @@ pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
             .filter(|e| e.kind == "security_event")
             .count(),
         installed_agents: agents.iter().filter(|a| a.installed).count(),
+        today_minutes,
     };
 
     Ok(Snapshot {
@@ -136,8 +130,28 @@ pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
         ledger_path: paths::ledger_file().to_string_lossy().into_owned(),
         usage,
         timing,
+        task_usage: crate::usage::task_summaries(),
+        gateway_calls: crate::usage::recent_calls(30),
         gateway_hijack: crate::gateway_hijack::status(),
     })
+}
+
+/// Side effects that used to run inside `build_snapshot`. Snapshot reads (the
+/// phone polls them every few seconds) must stay pure: writing Agent context
+/// files and syncing todo inboxes now happen on a slow background tick and
+/// after explicit mutations instead.
+pub fn background_sync() {
+    let agents = detection::detect_all_cached();
+    let mut context_ids: Vec<String> = agents
+        .iter()
+        .filter(|agent| agent.installed)
+        .map(|agent| agent.id.clone())
+        .collect();
+    context_ids.push("__universal__".to_string());
+    crate::injector::refresh_agent_contexts(&context_ids);
+    let projects_list = projects::load_projects();
+    let view = todos::build(&ledger::load_entries());
+    todos::sync_all(&projects_list, &view);
 }
 
 /// Todo cycle time per project: created_at -> done. This is derivable from the
@@ -147,6 +161,7 @@ pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
 fn build_timings(
     projects: &[Project],
     todos: &[crate::models::TodoView],
+    entries: &[LedgerEntry],
 ) -> Vec<crate::models::ProjectTiming> {
     let work = crate::sessions::work_spans_fast();
     let mut out = Vec::new();
@@ -202,7 +217,14 @@ fn build_timings(
                 last_session_at = span.updated_at.clone();
             }
         }
-        if open + doing + done == 0 && session_count == 0 {
+        let ledger_minutes = ledger_active_minutes(
+            &entries
+                .iter()
+                .filter(|entry| entry.project == project.name)
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        if open + doing + done == 0 && session_count == 0 && ledger_minutes == 0 {
             continue;
         }
         out.push(crate::models::ProjectTiming {
@@ -217,6 +239,7 @@ fn build_timings(
             session_minutes,
             session_count,
             last_session_at,
+            ledger_minutes,
         });
     }
     out.sort_by(|a, b| {
@@ -229,13 +252,105 @@ fn build_timings(
     out
 }
 
+/// Estimated active time from ledger rhythm: consecutive records within
+/// 30 minutes count as work; longer gaps are away time. This is the fallback
+/// for Agents whose local session logs cannot be parsed (Trae, Cursor chats).
+/// Kinds that describe work the Agent actually did. Imported Git history,
+/// watcher noise, pushes and contract injection are bookkeeping, not active
+/// time; counting them would make an old repository look like it was worked on
+/// for hundreds of hours.
+fn counts_as_active_time(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "injection" | "git_commit" | "push_result" | "workspace_change"
+    )
+}
+
+fn ledger_active_minutes(entries: &[LedgerEntry]) -> i64 {
+    let mut times: Vec<i64> = entries
+        .iter()
+        .filter(|entry| counts_as_active_time(&entry.kind))
+        .filter_map(|entry| {
+            chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
+                .ok()
+                .map(|time| time.timestamp())
+        })
+        .collect();
+    if times.is_empty() {
+        return 0;
+    }
+    times.sort_unstable();
+    let mut seconds = 0i64;
+    // A gap shorter than 30 minutes is real active time. Wider gaps start a new
+    // work cluster; each cluster gets one minute of credit so a project with a
+    // single completion record still shows a conservative, non-zero duration.
+    let mut clusters = 1i64;
+    for pair in times.windows(2) {
+        let gap = pair[1] - pair[0];
+        if gap > 0 && gap <= 30 * 60 {
+            seconds += gap;
+        } else if gap > 30 * 60 {
+            clusters += 1;
+        }
+    }
+    (seconds / 60 + clusters).max(1)
+}
+
+fn today_active_minutes(entries: &[LedgerEntry]) -> i64 {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let today_entries: Vec<LedgerEntry> = entries
+        .iter()
+        .filter(|entry| counts_as_active_time(&entry.kind))
+        .filter(|entry| {
+            chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
+                .map(|time| {
+                    time.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d")
+                        .to_string()
+                        == today
+                })
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    let minutes = ledger_active_minutes(&today_entries);
+    if minutes == 0 && !today_entries.is_empty() {
+        1
+    } else {
+        minutes
+    }
+}
+
 #[tauri::command]
 pub fn add_project(path: String) -> Result<Project, String> {
-    let project = projects::add_project(&path)?;
+    let mut project = projects::add_project(&path)?;
     // 自动把两层检查装进 Git：Agent 执行 git commit 时 pre-commit 钩子会自动扫描，
     // 不需要 Agent 或用户记得手动点“扫描”。
     if git_guard::is_git(&project.path) && !projects::is_container_blocked(&project) {
         let _ = security::install_precommit_hook(&project);
+    }
+    // 新项目默认就带记账契约，省掉用户再点一次「注入」。优先使用项目里已经
+    // 出现过的 Agent，无法判断时写入通用 AGENTS.md；失败不阻塞登记。
+    if !projects::is_container_blocked(&project) {
+        let mut ids = detection::project_hints(&project.path);
+        if ids.is_empty() {
+            ids.push("__universal__".to_string());
+        }
+        if let Ok(records) = injector::inject(&project, &ids, true) {
+            let injected: Vec<String> = records
+                .iter()
+                .filter(|record| record.action != "skipped")
+                .map(|record| record.agent_id.clone())
+                .collect();
+            if !injected.is_empty() {
+                project.agents = injected.clone();
+                let mut all = projects::load_projects();
+                if let Some(item) = all.iter_mut().find(|item| item.id == project.id) {
+                    item.agents = injected;
+                }
+                let _ = projects::save_projects(&all);
+            }
+        }
     }
     Ok(project)
 }
@@ -379,8 +494,57 @@ pub fn push_project_cli(path: &str) -> Result<String, String> {
     Ok(result.message)
 }
 
+/// Remove every Log Trace contract section from a project before the project
+/// disappears from the workbench. Injection records are included so contracts
+/// written for Agents that are no longer listed in `project.agents` are also
+/// cleaned instead of lingering in AGENTS.md / CLAUDE.md.
+fn purge_project_contracts(project: &Project) {
+    let prefix = project.path.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let mut ids = project.agents.clone();
+    for record in injector::load_records() {
+        let file = record.file.replace('/', "\\").to_lowercase();
+        if file.starts_with(&format!("{prefix}\\")) && !ids.contains(&record.agent_id) {
+            ids.push(record.agent_id);
+        }
+    }
+    for id in ids {
+        let _ = injector::remove_contract(project, &id);
+    }
+    // Resident persona rule files are also Log Trace-owned. Remove both
+    // plain-markdown and Cursor `.mdc` variants so an unregistered project
+    // stops receiving persona text on the next Agent session.
+    for id in project
+        .agents
+        .iter()
+        .chain(
+            injector::load_records()
+                .iter()
+                .filter(|record| {
+                    record
+                        .file
+                        .replace('/', "\\")
+                        .to_lowercase()
+                        .starts_with(&format!("{prefix}\\"))
+                })
+                .map(|record| &record.agent_id),
+        )
+    {
+        for rel in crate::agent_profiles::project_rule_dirs(id) {
+            for ext in ["md", "mdc"] {
+                let file = Path::new(&project.path)
+                    .join(&rel)
+                    .join(format!("logtrace-persona-{}.{ext}", paths::safe_name(id)));
+                let _ = fs::remove_file(file);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub fn remove_project(id: String) -> Result<(), String> {
+    if let Some(project) = projects::get_project(&id) {
+        purge_project_contracts(&project);
+    }
     projects::remove_project(&id)
 }
 
@@ -390,6 +554,10 @@ pub fn remove_project(id: String) -> Result<(), String> {
 #[tauri::command]
 pub fn trash_project(id: String, delete_files: bool) -> Result<String, String> {
     let project = projects::get_project(&id).ok_or("项目不存在")?;
+    // Always remove our contract sections first. When delete_files is false the
+    // repository stays on disk, so leaving AGENTS.md/CLAUDE.md behind would keep
+    // instructing Agents to write into a project that is no longer monitored.
+    purge_project_contracts(&project);
     let mut moved = false;
     if delete_files {
         let raw = project.path.trim();
@@ -457,14 +625,125 @@ pub fn set_container_policy(project_id: String, allow: bool) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub fn rescan_agents() -> Vec<crate::models::DetectedAgent> {
-    detection::invalidate_detection_cache();
-    detection::detect_all_cached()
+pub async fn rescan_agents() -> Vec<crate::models::DetectedAgent> {
+    tauri::async_runtime::spawn_blocking(|| {
+        detection::invalidate_detection_cache();
+        detection::detect_all_cached()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn discover_projects() -> Vec<DiscoveredProject> {
-    discovery::discover()
+pub async fn discover_projects() -> Vec<DiscoveredProject> {
+    tauri::async_runtime::spawn_blocking(discovery::discover)
+        .await
+        .unwrap_or_default()
+}
+
+fn skip_search_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | "out"
+            | ".next"
+            | ".vite"
+            | ".cache"
+            | ".gradle"
+            | ".expo"
+            | ".idea"
+            | "__pycache__"
+            | ".venv"
+            | "venv"
+            | "coverage"
+    ) || name.starts_with('.')
+}
+
+/// Search file names inside every registered project. Bounded by depth,
+/// visited entries and result count so typing in the search box can never turn
+/// into a full-disk scan.
+#[tauri::command]
+pub async fn search_project_files(
+    query: String,
+    limit: Option<usize>,
+) -> Vec<crate::models::ProjectFileHit> {
+    // Directory walking happens on the blocking pool so typing in the search
+    // box never competes with the IPC/UI thread.
+    tauri::async_runtime::spawn_blocking(move || search_project_files_blocking(&query, limit))
+        .await
+        .unwrap_or_default()
+}
+
+fn search_project_files_blocking(
+    query: &str,
+    limit: Option<usize>,
+) -> Vec<crate::models::ProjectFileHit> {
+    let needle = query.trim().to_lowercase();
+    if needle.chars().count() < 2 {
+        return Vec::new();
+    }
+    let limit = limit.unwrap_or(80).clamp(1, 200);
+    let mut hits = Vec::new();
+    let mut visited = 0usize;
+    for project in projects::load_projects() {
+        if hits.len() >= limit || projects::is_container_blocked(&project) {
+            continue;
+        }
+        let root = Path::new(&project.path);
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+        let mut per_project = 0usize;
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > 8 || visited > 30_000 || hits.len() >= limit || per_project >= 20 {
+                break;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                visited += 1;
+                if visited > 30_000 || hits.len() >= limit || per_project >= 20 {
+                    break;
+                }
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let lower = name.to_lowercase();
+                if file_type.is_dir() {
+                    if !skip_search_dir(&lower) {
+                        stack.push((entry.path(), depth + 1));
+                    }
+                } else if lower.contains(&needle) {
+                    let path = entry.path();
+                    let relative = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned();
+                    hits.push(crate::models::ProjectFileHit {
+                        project_id: project.id.clone(),
+                        project_name: if project.alias.is_empty() {
+                            project.name.clone()
+                        } else {
+                            project.alias.clone()
+                        },
+                        path: path.to_string_lossy().into_owned(),
+                        relative,
+                        name,
+                    });
+                    per_project += 1;
+                }
+            }
+        }
+    }
+    hits
 }
 
 #[tauri::command]
@@ -617,6 +896,16 @@ pub fn delete_entry(entry_id: String) -> Result<(), String> {
     let view = todos::build(&all);
     let projects_list = projects::load_projects();
     todos::sync_all(&projects_list, &view);
+    Ok(())
+}
+
+/// Undo a quick-note/todo deletion: append the exact entry again, preserving
+/// its id and timestamp so every view treats it as the same record.
+#[tauri::command]
+pub fn restore_entry(entry: LedgerEntry) -> Result<(), String> {
+    ledger::append_entry(&entry)?;
+    let view = todos::build(&ledger::load_entries());
+    todos::sync_all(&projects::load_projects(), &view);
     Ok(())
 }
 
@@ -877,7 +1166,14 @@ pub fn gateway_hijack_disable(
 #[tauri::command]
 pub fn open_companion_firewall(window: tauri::WebviewWindow) -> Result<String, String> {
     require_main_window(&window)?;
-    let port = ledger::load_config().companion_port;
+    // The companion can fall back to the next free port when another process
+    // owns the configured one; open the port it actually bound.
+    let status = crate::companion::status();
+    let port = if status.running && status.port > 0 {
+        status.port
+    } else {
+        ledger::load_config().companion_port
+    };
     let scripts = paths::ledger_home().join("scripts");
     fs::create_dir_all(&scripts).map_err(|e| format!("创建脚本目录失败：{e}"))?;
     let script_path = scripts.join("allow-companion-firewall.ps1");
@@ -920,6 +1216,41 @@ pub fn companion_restart(
         crate::companion::start(app, config.companion_port, config.companion_lan)?;
     }
     Ok(crate::companion::status())
+}
+
+#[tauri::command]
+pub fn companion_devices(
+    window: tauri::WebviewWindow,
+) -> Result<Vec<crate::companion::DeviceView>, String> {
+    require_main_window(&window)?;
+    Ok(crate::companion::devices())
+}
+
+/// Generate a short-lived pairing QR. The secret lives only in the QR payload
+/// and in the device record; nothing is copied into URLs or global tokens.
+#[tauri::command]
+pub fn companion_pair_device(
+    window: tauri::WebviewWindow,
+    name: Option<String>,
+    scopes: Option<Vec<String>>,
+) -> Result<crate::companion::PairingInfo, String> {
+    require_main_window(&window)?;
+    crate::companion::create_pairing(name, scopes)
+}
+
+#[tauri::command]
+pub fn companion_revoke_device(window: tauri::WebviewWindow, id: String) -> Result<(), String> {
+    require_main_window(&window)?;
+    crate::companion::revoke_device(&id)
+}
+
+#[tauri::command]
+pub fn companion_rotate_device(
+    window: tauri::WebviewWindow,
+    id: String,
+) -> Result<crate::companion::PairingInfo, String> {
+    require_main_window(&window)?;
+    crate::companion::rotate_device(&id)
 }
 
 #[tauri::command]
@@ -1088,6 +1419,14 @@ fn interactive_invocation(agent_id: &str, task_file: &str) -> Option<Vec<String>
         ]),
         "codex" => Some(vec!["--add-dir".into(), ledger, pointer]),
         "opencode" => Some(vec!["--auto".into(), "--prompt".into(), pointer]),
+        // Copilot CLI discovers personal skills in ~/.copilot/skills; the
+        // ledger dir must be trusted so the task can read persona/skill files.
+        "copilot-cli" => Some(vec![
+            "-i".into(),
+            pointer,
+            "--add-dir".into(),
+            ledger,
+        ]),
         _ => None,
     }
 }
@@ -1177,6 +1516,7 @@ fn last_ledger_agent_id(project: &Project) -> Option<String> {
 fn choose_todo_agent(
     project: &Project,
     agent_id: Option<String>,
+    prefer_cli: bool,
 ) -> Option<crate::models::DetectedAgent> {
     fn push_candidate(candidates: &mut Vec<String>, id: String) {
         if !id.is_empty() && id != "__universal__" && !candidates.contains(&id) {
@@ -1184,35 +1524,39 @@ fn choose_todo_agent(
         }
     }
     let agents = detection::detect_all_cached();
-    let mut candidates: Vec<String> = Vec::new();
+    // An agent id passed by the caller is absolute, even when it is a GUI
+    // agent. The project executor is only a preference: phone-triggered runs
+    // may move a GUI executor behind installed CLIs so work actually starts.
+    let mut explicit: Vec<String> = Vec::new();
     if let Some(id) = agent_id {
-        push_candidate(&mut candidates, id);
+        push_candidate(&mut explicit, id);
     }
-    // The user's explicit executor always comes before inferred candidates.
-    push_candidate(&mut candidates, project.executor_agent.clone());
+
+    let mut fallback: Vec<String> = Vec::new();
+    push_candidate(&mut fallback, project.executor_agent.clone());
     // Without an explicit executor, keep handing the project to the Agent that
     // worked on it last instead of guessing from unrelated sessions.
     if let Some(id) = last_ledger_agent_id(project) {
-        push_candidate(&mut candidates, id);
+        push_candidate(&mut fallback, id);
     }
     for id in &project.agents {
-        push_candidate(&mut candidates, id.clone());
+        push_candidate(&mut fallback, id.clone());
     }
     // Fallbacks are appended, not gated on "project has an agent": a declared
     // executor can be installed-but-not-launchable (Doubao before its shortcut
     // was detected), and that must not dead-end the todo.
     let lower_path = project.path.to_lowercase();
     if lower_path.contains("\\doubao\\chats\\") || lower_path.contains("/doubao/chats/") {
-        push_candidate(&mut candidates, "doubao".to_string());
+        push_candidate(&mut fallback, "doubao".to_string());
     }
     if let Some(id) = recent_project_agent(&project.path) {
-        push_candidate(&mut candidates, id);
+        push_candidate(&mut fallback, id);
     }
     for id in detection::project_hints(&project.path) {
-        push_candidate(&mut candidates, id);
+        push_candidate(&mut fallback, id);
     }
     for id in detection::running_agent_ids() {
-        push_candidate(&mut candidates, id);
+        push_candidate(&mut fallback, id);
     }
     for id in [
         "doubao",
@@ -1229,8 +1573,27 @@ fn choose_todo_agent(
         "opencode",
         "aider",
     ] {
-        push_candidate(&mut candidates, id.to_string());
+        push_candidate(&mut fallback, id.to_string());
     }
+    fallback.retain(|id| !explicit.contains(id));
+
+    let mut candidates = explicit;
+    if prefer_cli {
+        // Phone-triggered runs should really start work. GUI agents can only
+        // receive a clipboard prompt, so try every installed CLI first.
+        let (cli, gui): (Vec<String>, Vec<String>) = fallback
+            .into_iter()
+            .partition(|id| {
+                agents
+                    .iter()
+                    .any(|agent| &agent.id == id && agent.installed && agent.command.is_some())
+            });
+        candidates.extend(cli);
+        candidates.extend(gui);
+    } else {
+        candidates.extend(fallback);
+    }
+
     candidates.iter().find_map(|id| {
         let agent = agents.iter().find(|a| &a.id == id && a.installed)?;
         let can_cli = agent.command.is_some();
@@ -1254,7 +1617,7 @@ pub fn preview_todo_agent(todo_id: String) -> Result<String, String> {
         .into_iter()
         .find(|p| p.name == todo.project)
         .ok_or("待办对应的项目未登记")?;
-    Ok(match choose_todo_agent(&project, None) {
+    Ok(match choose_todo_agent(&project, None, false) {
         Some(agent) => format!(
             "{}（{}）",
             agent.name,
@@ -1283,7 +1646,7 @@ pub(crate) fn run_todo_remote_agent(
     agent_id: Option<String>,
 ) -> Result<String, String> {
     let watch_id = todo_id.clone();
-    let outcome = run_todo_inner(todo_id, agent_id, None)?;
+    let outcome = run_todo_inner(todo_id, agent_id, None, true)?;
     watch_project_result(
         app.clone(),
         watch_id.clone(),
@@ -1382,6 +1745,7 @@ fn run_todo_inner(
     todo_id: String,
     agent_id: Option<String>,
     ai_brief: Option<String>,
+    prefer_cli: bool,
 ) -> Result<RunTodoOutcome, String> {
     let entries = ledger::load_entries();
     let todo = todos::build(&entries)
@@ -1399,17 +1763,19 @@ fn run_todo_inner(
 
     // The project's declared Agent always wins; a stray recent Claude Code
     // session must never hijack another project.
-    let chosen = choose_todo_agent(&project, agent_id);
+    let chosen = choose_todo_agent(&project, agent_id, prefer_cli);
     // GUI agents cannot read files, so they get a short persona and a skill
-    // index. CLI agents read the project contract and global context; their
-    // task file stays a pointer to keep the prompt small.
+    // index. CLI agents may read global instructions, but most only have a
+    // project AGENTS.md and no persona surface at all — omitting the persona
+    // here meant every CLI task ran without the assigned identity. Include the
+    // resident persona and skill index for both modes; the CLI block is small
+    // and points at absolute SKILL.md paths.
     let is_gui = chosen
         .as_ref()
         .map(|agent| agent.command.is_none())
         .unwrap_or(false);
     let runtime_persona = chosen
         .as_ref()
-        .filter(|_| is_gui)
         .map(|agent| injector::runtime_persona(&agent.id))
         .unwrap_or_default();
 
@@ -1495,9 +1861,10 @@ fn run_todo_inner(
 
     // GUI agents never read AGENTS.md. Give them a compact persona and a skill
     // index only; full SKILL.md files are no longer pasted into the clipboard.
+    // CLI agents get the same index in the task prompt: their native skill
+    // loaders are not guaranteed to know Log Trace's library.
     let agent_skills = chosen
         .as_ref()
-        .filter(|_| is_gui)
         .map(|agent| injector::runtime_skill_index(&agent.id))
         .unwrap_or_default();
     let gui_extra = format!(
@@ -1726,7 +2093,7 @@ fn spawn_assistant_dispatch(app: tauri::AppHandle, todo_id: String) -> Result<St
             None,
             "正在选择项目原 Agent…",
         );
-        match run_todo_inner(todo_id_bg.clone(), None, Some(brief)) {
+        match run_todo_inner(todo_id_bg.clone(), None, Some(brief), false) {
             Ok(outcome) => {
                 let stage = if outcome.mode == "cli" { "running" } else { "waiting" };
                 assistant_task_update(
@@ -2629,6 +2996,54 @@ fn manager_context() -> String {
     out
 }
 
+fn extract_json_objects(text: &str) -> Vec<serde_json::Value> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start: Option<usize> = None;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, byte) in bytes.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if *byte == b'\\' {
+                escaped = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => {
+                if depth == 0 {
+                    start = Some(index);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(begin) = start.take() {
+                            if let Ok(value) = serde_json::from_str(&text[begin..=index]) {
+                                out.push(value);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Models sometimes emit two JSON objects in one reply (one with thinking,
+/// one with actions) or wrap them in prose. Parsing only the outermost braces
+/// used to fail and dump the raw JSON into the chat. Merge every valid object
+/// instead, and never show an unparsed action blob to the user.
 fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>) {
     let cleaned = text
         .trim()
@@ -2636,34 +3051,60 @@ fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>) {
         .trim_start_matches("```")
         .trim_end_matches("```")
         .trim();
-    if let (Some(start), Some(end)) = (cleaned.find('{'), cleaned.rfind('}')) {
-        if start < end {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned[start..=end]) {
-                let reply = value
-                    .get("reply")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let thinking = value
-                    .get("thinking")
-                    .and_then(|v| v.as_array())
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-                            .filter(|s| !s.is_empty())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let actions = value
-                    .get("actions")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                return (reply, thinking, actions);
+    let values = if let Ok(value) = serde_json::from_str::<serde_json::Value>(cleaned) {
+        vec![value]
+    } else {
+        extract_json_objects(cleaned)
+    };
+    let mut reply = String::new();
+    let mut thinking: Vec<String> = Vec::new();
+    let mut actions: Vec<serde_json::Value> = Vec::new();
+    for value in &values {
+        if let Some(next) = value.get("reply").and_then(|v| v.as_str()) {
+            if !next.trim().is_empty() {
+                reply = next.trim().to_string();
             }
         }
+        if let Some(list) = value.get("thinking").and_then(|v| v.as_array()) {
+            for step in list {
+                if let Some(step) = step.as_str() {
+                    let step = step.trim();
+                    if !step.is_empty() && !thinking.iter().any(|existing| existing == step) {
+                        thinking.push(step.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(list) = value.get("actions").and_then(|v| v.as_array()) {
+            actions.extend(list.iter().cloned());
+        }
     }
-    (text.trim().to_string(), Vec::new(), Vec::new())
+    // Only objects with a real tool name can be executed. A malformed or
+    // hallucinated action must never be shown to the user as raw JSON.
+    actions.retain(|action| {
+        action
+            .get("tool")
+            .and_then(|v| v.as_str())
+            .map(|tool| !tool.trim().is_empty())
+            .unwrap_or(false)
+    });
+    actions.truncate(24);
+    if !values.is_empty() && (!reply.trim().is_empty() || !actions.is_empty()) {
+        return (reply, thinking, actions);
+    }
+    let looks_like_action_json = cleaned.starts_with('{')
+        || cleaned.starts_with('[')
+        || cleaned.contains("\"thinking\"")
+        || cleaned.contains("\"actions\"")
+        || cleaned.contains("\"tool\"");
+    if looks_like_action_json {
+        return (
+            "模型返回的动作格式不完整，本轮已安全停止；没有执行任何未识别的操作。请再发一次更明确的指令。".into(),
+            Vec::new(),
+            Vec::new(),
+        );
+    }
+    (cleaned.to_string(), Vec::new(), Vec::new())
 }
 
 fn manager_arg(args: &serde_json::Value, key: &str) -> Option<String> {
@@ -2679,7 +3120,7 @@ fn manager_project(args: &serde_json::Value) -> Result<Project, String> {
         .ok_or("缺少 project/project_id；请先调用 list_projects")?;
     let list = projects::load_projects();
     list.iter()
-        .find(|p| p.id == key || p.name == key)
+        .find(|p| p.id == key || p.name == key || (!p.alias.is_empty() && p.alias == key))
         .cloned()
         .ok_or_else(|| format!("找不到项目「{key}」；请先调用 list_projects 获取准确 id"))
 }
@@ -2701,6 +3142,7 @@ fn manager_is_read_tool(tool: &str) -> bool {
             | "search_skills"
             | "search_files"
             | "read_file"
+            | "list_commits"
     )
 }
 
@@ -2846,8 +3288,7 @@ fn manager_execute(
             if pool_id.is_some() {
                 sync_agent_persona_projects(&agent_id, 5, true);
             }
-            crate::injector::refresh_agent_contexts(&[agent_id.clone()]);
-            refresh_all_contracts();
+            crate::injector::refresh_agent_context_fast(&agent_id);
             Ok(match pool_id {
                 Some(pool) => format!("已把 {agent_id} 分配到人设池 {pool}，并同步最近项目契约"),
                 None => format!("已把 {agent_id} 移出人设池，并同步项目契约"),
@@ -2862,12 +3303,18 @@ fn manager_execute(
             let pool_id = manager_arg(args, "pool_id").ok_or("缺少 pool_id")?;
             let name = manager_arg(args, "name").ok_or("缺少 name")?;
             let pool = personas::rename_pool(&pool_id, &name)?;
+            refresh_pool_agents(&pool_id);
             Ok(format!("人设池已改名为「{}」", pool.name))
         }
         "delete_persona_pool" => {
             let pool_id = manager_arg(args, "pool_id").ok_or("缺少 pool_id")?;
+            let agents: Vec<String> = personas::list_pools()
+                .into_iter()
+                .find(|pool| pool.id == pool_id)
+                .map(|pool| pool.agents)
+                .unwrap_or_default();
             personas::delete_pool(&pool_id)?;
-            refresh_all_contracts();
+            refresh_agents(&agents);
             Ok(format!("已删除人设池 {pool_id}（文件已移到备份目录）"))
         }
         "read_persona_file" => {
@@ -2880,14 +3327,14 @@ fn manager_execute(
             let name = manager_arg(args, "name").ok_or("缺少 name")?;
             let content = manager_arg(args, "content").ok_or("缺少 content")?;
             let file = personas::save_pool_file(&pool_id, &name, &content, None)?;
-            refresh_all_contracts();
+            refresh_pool_agents(&pool_id);
             Ok(format!("已保存人设文件 {}（{}）", file.name, pool_id))
         }
         "delete_persona_file" => {
             let pool_id = manager_arg(args, "pool_id").ok_or("缺少 pool_id")?;
             let name = manager_arg(args, "name").ok_or("缺少 name")?;
             personas::delete_pool_file(&pool_id, &name)?;
-            refresh_all_contracts();
+            refresh_pool_agents(&pool_id);
             Ok(format!("已删除人设文件 {name}（已移到备份目录）"))
         }
         "create_skill" => {
@@ -2914,10 +3361,14 @@ fn manager_execute(
                 updated_at: String::new(),
             };
             let saved = crate::skills::save(skill)?;
+            refresh_agents(&saved.agents);
             Ok(format!("已创建技能「{}」（{}）", saved.name, saved.id))
         }
         "update_skill" => {
             let skill_id = manager_arg(args, "skill_id").ok_or("缺少 skill_id")?;
+            let previous_agents = crate::skills::get(&skill_id)
+                .map(|skill| skill.agents)
+                .unwrap_or_default();
             let mut skill = crate::skills::get(&skill_id).ok_or("技能不存在")?;
             if let Some(name) = manager_arg(args, "name") {
                 skill.name = name;
@@ -2939,11 +3390,22 @@ fn manager_execute(
                     .collect();
             }
             let saved = crate::skills::save(skill)?;
+            let mut affected = saved.agents.clone();
+            for agent in previous_agents {
+                if !affected.contains(&agent) {
+                    affected.push(agent);
+                }
+            }
+            refresh_agents(&affected);
             Ok(format!("已更新技能「{}」", saved.name))
         }
         "delete_skill" => {
             let skill_id = manager_arg(args, "skill_id").ok_or("缺少 skill_id")?;
+            let agents = crate::skills::get(&skill_id)
+                .map(|skill| skill.agents)
+                .unwrap_or_default();
             crate::skills::delete(&skill_id)?;
+            refresh_agents(&agents);
             Ok(format!("已删除技能 {skill_id}（目录已移到备份）"))
         }
         "assign_skill" => {
@@ -2954,6 +3416,7 @@ fn manager_execute(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
             let saved = crate::skills::assign(&skill_id, &agent_id, attached)?;
+            crate::injector::refresh_agent_context_fast(&agent_id);
             Ok(if attached {
                 format!("已把技能「{}」分配给 {agent_id}", saved.name)
             } else {
@@ -3021,6 +3484,42 @@ fn manager_execute(
         "search_files" => {
             let query = manager_arg(args, "query").ok_or("缺少 query")?;
             search_local_files(&query, manager_arg(args, "root"))
+        }
+        "search_project_files" => {
+            let query = manager_arg(args, "query").ok_or("缺少 query")?;
+            let hits = search_project_files_blocking(&query, Some(40));
+            if hits.is_empty() {
+                Ok("没有匹配的项目内文件".into())
+            } else {
+                Ok(hits
+                    .iter()
+                    .map(|hit| format!("{} :: {}", hit.project_name, hit.relative))
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
+        }
+        "list_commits" => {
+            let project = manager_project(args)?;
+            if !git_guard::is_git(&project.path) {
+                return Ok(format!("「{}」不是 Git 仓库", project.name));
+            }
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(10)
+                .clamp(1, 50) as usize;
+            let list = git_guard::recent_commits(&project.path, limit);
+            if list.is_empty() {
+                Ok("没有 Git 提交记录".into())
+            } else {
+                Ok(list
+                    .iter()
+                    .map(|c| {
+                        format!("{} | {} | {} | {}", c.short, c.date, c.author, c.subject)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
         }
         "read_file" => {
             let path = manager_arg(args, "path").ok_or("缺少 path")?;
@@ -3143,6 +3642,7 @@ fn manager_execute(
                 todo_id.clone(),
                 agent_id,
                 Some("由 AI 管理者直接执行；完成后必须回写 todo_update done。".into()),
+                true,
             )?;
             Ok(outcome.message)
         }
@@ -3160,9 +3660,13 @@ fn manager_execute(
         }
         "create_project" => {
             let path = manager_arg(args, "path").ok_or("缺少项目目录 path")?;
-            let project = projects::add_project(&path)?;
-            let _ = injector::inject(&project, &project.agents, false);
-            Ok(format!("已登记项目「{}」（{}）", project.name, project.id))
+            // Reuse the desktop command so the AI-created project also gets the
+            // default contract and pre-commit guard.
+            let project = add_project(path)?;
+            Ok(format!(
+                "已登记项目「{}」（{}），并已自动注入默认契约",
+                project.name, project.id
+            ))
         }
         "set_project_agent" => {
             let project = manager_project(args)?;
@@ -3176,6 +3680,100 @@ fn manager_execute(
                     project.name
                 )
             })
+        }
+        "rename_project" => {
+            let project = manager_project(args)?;
+            let alias = manager_arg(args, "alias")
+                .or_else(|| manager_arg(args, "name"))
+                .ok_or("缺少 alias（新的显示名）")?;
+            let note = manager_arg(args, "note").unwrap_or_else(|| project.note.clone());
+            projects::set_label(&project.id, &alias, &note)?;
+            Ok(format!(
+                "已把项目「{}」的显示名改为「{}」（磁盘目录未变）",
+                project.name, alias
+            ))
+        }
+        "usage_report" => {
+            let projects_list = projects::load_projects();
+            let entries = ledger::load_entries();
+            let todos = todos::build(&entries);
+            let timings = build_timings(&projects_list, &todos, &entries);
+            let usage = crate::usage::project_summaries();
+            let task_usage = crate::usage::task_summaries();
+            let filter = manager_arg(args, "project").map(|value| value.to_lowercase());
+            let today = today_active_minutes(&entries);
+            let mut lines = vec![format!("今日活动估算：{} 分钟", today)];
+            for project in &projects_list {
+                if let Some(key) = &filter {
+                    let hit = project.name.to_lowercase().contains(key)
+                        || project.alias.to_lowercase().contains(key)
+                        || project.id.to_lowercase() == *key;
+                    if !hit {
+                        continue;
+                    }
+                }
+                let gateway = usage
+                    .iter()
+                    .find(|item| item.project_id == project.id || item.project == project.name);
+                let timing = timings
+                    .iter()
+                    .find(|item| item.project_id == project.id || item.project == project.name);
+                let tokens = gateway.map(|item| item.total_tokens).unwrap_or(0);
+                let calls = gateway.map(|item| item.calls).unwrap_or(0);
+                let minutes = timing
+                    .map(|item| {
+                        if item.session_minutes > 0 {
+                            item.session_minutes
+                        } else {
+                            item.ledger_minutes
+                        }
+                    })
+                    .unwrap_or(0);
+                lines.push(format!(
+                    "{} | {} tok | {} 次调用 | {} 分钟 | 待办 {} 完成/{} 进行中/{} 待开始",
+                    project.alias.is_empty().then(|| project.name.clone()).unwrap_or_else(|| project.alias.clone()),
+                    tokens,
+                    calls,
+                    minutes,
+                    timing.map(|item| item.done_todos).unwrap_or(0),
+                    timing.map(|item| item.doing_todos).unwrap_or(0),
+                    timing.map(|item| item.open_todos).unwrap_or(0),
+                ));
+            }
+            let mut done: Vec<&crate::models::TodoView> =
+                todos.iter().filter(|todo| todo.status == "done").collect();
+            done.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            lines.push("任务级成本（最近 5 条已完成）：".into());
+            let mut task_lines = 0;
+            for todo in done {
+                if let Some(key) = &filter {
+                    if !todo.project.to_lowercase().contains(key) {
+                        continue;
+                    }
+                }
+                let actual = task_usage.iter().find(|item| item.todo_id == todo.id);
+                let minutes = match (
+                    chrono::DateTime::parse_from_rfc3339(&todo.created_at),
+                    chrono::DateTime::parse_from_rfc3339(&todo.updated_at),
+                ) {
+                    (Ok(created), Ok(updated)) => (updated - created).num_minutes().max(0),
+                    _ => 0,
+                };
+                lines.push(format!(
+                    "- {} | {} | {} 分钟 | {}",
+                    todo.project,
+                    todo.content.chars().take(42).collect::<String>(),
+                    minutes,
+                    actual
+                        .map(|item| format!("{} tok / {} 次调用（实测）", item.tokens, item.calls))
+                        .unwrap_or_else(|| "无网关 todo 归属，Token 不可测".into())
+                ));
+                task_lines += 1;
+                if task_lines >= 5 {
+                    break;
+                }
+            }
+            Ok(lines.join("\n"))
         }
         "preview_todo_agent" => {
             let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id")?;
@@ -3230,6 +3828,8 @@ pub async fn assistant_manage(
 - assign_skill {{"skill_id":"...","agent_id":"...","attached":true}}
 - search_skills {{"query":"可选关键词"}}（搜索本机 Agent 与项目的 skills / SKILL.md）
 - search_files {{"query":"文件名关键词","root":"可选，用户目录或项目路径"}}
+- search_project_files {{"query":"文件名关键词"}}（只在已登记项目目录内搜索，用于定位项目文件）
+- list_commits {{"project":"项目名或 id","limit":10}}（读取 Git 提交节点，用于解释进度）
 - read_file {{"path":"绝对路径"}}（只读，拒绝凭据文件）
 - run_shell {{"command":"PowerShell 命令","cwd":"可选目录"}}（执行权限；120 秒超时）
 - write_file {{"path":"绝对路径","content":"文本"}}（执行权限；用户目录或项目内）
@@ -3246,6 +3846,8 @@ pub async fn assistant_manage(
 - assign_persona {{"agent_id":"...","pool_id":"..."}}（pool_id 传 null 表示移出）
 - update_project_brief {{"project":"项目名或 id","content":"..."}}
 - create_project {{"path":"绝对目录"}}
+- rename_project {{"project":"项目名/ID/显示名","alias":"新的显示名","note":"可选备注"}}（只改显示名，不移动磁盘目录）
+- usage_report {{"project":"可选项目名"}}（返回今日活动估算、项目 Token、调用次数、用时与待办统计）
 - cleanup_backups {{"keep":5}}
 - dispatch_todo {{"todo_id":"..."}}（后台派发并监督）
 - run_todo {{"todo_id":"...","agent_id":"可选"}}（直接启动项目 Agent）
@@ -3254,6 +3856,7 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
 执行权限下 run_shell 就是你的手：可以用 git clone、npm、python、curl 等完成任务。不要反复向用户确认常规步骤，也不要因为一次命令失败就停下，先读错误再换办法。
 凭据文件（.env、.ssh、id_rsa、token 等）禁止读取或写入；git push 由项目守卫强制人工审批，不要尝试绕过。
 技能库是 SKILL.md 指令包；任务人设只作用于指定待办，不要写进项目通用契约。
+当前 Log Trace 能力：新增项目会自动注入记账契约，移除项目会同步移除契约与人设规则；项目页支持按名称/路径/目录内文件检索和 Agent 筛选；进度页展示账本变更与 Git 提交；用量页提供 Token 方阵、每日 Token 与任务成本（网关带 todo 归属头时为实测，否则标注估算）。
 
 本地上下文：
 {context}"#
@@ -3262,20 +3865,32 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
     let mut actions: Vec<ManagerAction> = Vec::new();
     let mut thinking: Vec<String> = Vec::new();
     let mut reply = String::new();
-    let max_rounds = if mode == "execute" { 200 } else if mode == "manage" { 12 } else { 6 };
+    let max_rounds = if mode == "execute" { 60 } else if mode == "manage" { 12 } else { 6 };
     let max_actions = if mode == "execute" { 10 } else { 6 };
     let started = std::time::Instant::now();
+    let mut seen_calls: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut stalled = false;
     for _round in 0..max_rounds {
-        // Execute mode is intentionally not step-limited in practice; only a
-        // 15-minute wall clock guard prevents a runaway model.
-        if mode == "execute" && started.elapsed() > std::time::Duration::from_secs(900) {
-            reply = "执行已超过 15 分钟，先停在这里；可以继续对话让我接着做。".into();
+        // Ten minutes is enough for directory discovery / builds; a runaway
+        // model is stopped with a resumable message instead of blocking the UI.
+        if mode == "execute" && started.elapsed() > std::time::Duration::from_secs(600) {
+            reply = "执行已超过 10 分钟，先停在这里；可以继续对话让我接着做。".into();
             break;
         }
         let text = crate::assistant::chat_with_system(&working, &config, &system).await?;
         let (next_reply, next_thinking, planned) = manager_parse(&text);
         if !next_reply.trim().is_empty() {
             reply = next_reply;
+        }
+        // Keep the assistant's own plan in the transcript. Without it, local
+        // models tend to repeat the same tool call because they cannot see what
+        // they just decided.
+        if !planned.is_empty() {
+            working.push(crate::models::AssistantMessage {
+                role: "assistant".into(),
+                content: text.clone(),
+                attachments: Vec::new(),
+            });
         }
         for step in next_thinking {
             if !thinking.contains(&step) && thinking.len() < 10 {
@@ -3295,6 +3910,16 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
                 .get("args")
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!({}));
+            let call_key = format!("{tool}|{args}");
+            let count = seen_calls.entry(call_key).or_insert(0);
+            *count += 1;
+            if *count >= 3 {
+                reply = format!(
+                    "检测到重复调用 `{tool}` 且没有进展，已停止本轮。请补充更具体的信息，或让我换一种方式。"
+                );
+                stalled = true;
+                break;
+            }
             let (ok, summary) = match manager_execute(&app, mode, &tool, &args) {
                 Ok(summary) => (true, summary),
                 Err(err) => (false, err),
@@ -3304,14 +3929,20 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
                 summary: summary.chars().take(80).collect(),
                 ok,
             });
+            // Feeding megabytes of shell output back into the model makes the
+            // next round slow and often causes it to lose the JSON contract.
+            let fed: String = summary.chars().take(6000).collect();
             working.push(crate::models::AssistantMessage {
                 role: "user".into(),
                 content: format!(
-                    "工具 {tool} 执行结果（{}）：{summary}",
+                    "工具 {tool} 执行结果（{}）：{fed}",
                     if ok { "成功" } else { "失败" }
                 ),
                 attachments: Vec::new(),
             });
+        }
+        if stalled {
+            break;
         }
     }
     if !actions.is_empty() {
@@ -3503,6 +4134,26 @@ pub fn list_persona_pools() -> Vec<crate::models::PersonaPoolView> {
     personas::list_pools()
 }
 
+/// Refresh the generated context for every Agent assigned to a pool after a
+/// persona file change. Contracts are static, so there is no need to rewrite
+/// every project's contract file here.
+fn refresh_pool_agents(pool_id: &str) {
+    let agents: Vec<String> = personas::list_pools()
+        .into_iter()
+        .find(|pool| pool.id == pool_id)
+        .map(|pool| pool.agents)
+        .unwrap_or_default();
+    for agent in agents {
+        crate::injector::refresh_agent_context_fast(&agent);
+    }
+}
+
+fn refresh_agents(agents: &[String]) {
+    for agent in agents {
+        crate::injector::refresh_agent_context_fast(agent);
+    }
+}
+
 fn refresh_all_contracts() {
     for project in projects::load_projects() {
         if !projects::is_container_blocked(&project) {
@@ -3511,11 +4162,17 @@ fn refresh_all_contracts() {
     }
 }
 
+/// Persona/skill edits used to block the UI while every project contract was
+/// rewritten. The targeted Agent context and native skills are written
+/// synchronously before this returns; project rules catch up in the
+/// background.
+fn refresh_all_contracts_async() {
+    std::thread::spawn(refresh_all_contracts);
+}
+
 #[tauri::command]
 pub fn create_persona_pool(name: String) -> Result<crate::models::PersonaPoolView, String> {
-    let view = personas::create_pool(&name)?;
-    refresh_all_contracts();
-    Ok(view)
+    personas::create_pool(&name)
 }
 
 #[tauri::command]
@@ -3524,19 +4181,28 @@ pub fn rename_persona_pool(
     name: String,
 ) -> Result<crate::models::PersonaPoolView, String> {
     let view = personas::rename_pool(&pool_id, &name)?;
-    refresh_all_contracts();
+    refresh_pool_agents(&pool_id);
     Ok(view)
 }
 
 #[tauri::command]
 pub fn delete_persona_pool(pool_id: String) -> Result<(), String> {
+    let agents: Vec<String> = personas::list_pools()
+        .into_iter()
+        .find(|pool| pool.id == pool_id)
+        .map(|pool| pool.agents)
+        .unwrap_or_default();
     personas::delete_pool(&pool_id)?;
-    refresh_all_contracts();
+    for agent in agents {
+        crate::injector::refresh_agent_context_fast(&agent);
+    }
     Ok(())
 }
 
 fn sync_agent_persona_projects(agent_id: &str, limit: usize, allow_create: bool) -> Vec<String> {
-    let sessions = sessions::scan();
+    // scan_fast returns the cached list immediately and refreshes in the
+    // background; a drag must not block on walking every Agent transcript.
+    let sessions = sessions::scan_fast();
     let mut seen: Vec<String> = Vec::new();
     let mut added: Vec<String> = Vec::new();
     for session in sessions.iter().filter(|s| s.agent_id == agent_id) {
@@ -3605,13 +4271,20 @@ pub fn assign_persona_pool(
         // Explicit drag-to-pool is a user action, so registering the agent's
         // recent session directories here is expected; startup sync stays
         // opt-in via auto_register_session_projects.
-        sync_agent_persona_projects(&agent_id, 5, true);
+        // Contract injection walks five project directories, so keep the drag
+        // responsive and let it finish in the background.
+        let scan_agent = agent_id.clone();
+        std::thread::spawn(move || {
+            sync_agent_persona_projects(&scan_agent, 5, true);
+            // Projects discovered by the scan need the resident persona rule
+            // too; this only writes the marker block for that Agent.
+            let _ = crate::injector::sync_project_persona_rules(&scan_agent);
+        });
     }
     // Drag-and-drop must take effect even when the Agent has no project yet:
     // rewrite its global context and project persona rule now instead of
     // waiting for a Log Trace task or the next snapshot.
-    crate::injector::refresh_agent_contexts(&[agent_id.clone()]);
-    refresh_all_contracts();
+    crate::injector::refresh_agent_context_fast(&agent_id);
     views
 }
 
@@ -3624,7 +4297,7 @@ pub fn sync_persona_projects() -> usize {
     for agent_id in personas::assigned_agents() {
         added += sync_agent_persona_projects(&agent_id, 5, auto_register).len();
     }
-    refresh_all_contracts();
+    refresh_all_contracts_async();
     added
 }
 
@@ -3640,15 +4313,31 @@ pub fn read_skill(id: String) -> Result<SkillView, String> {
 
 #[tauri::command]
 pub fn save_skill(skill: SkillView) -> Result<SkillView, String> {
+    let previous = crate::skills::get(&skill.id)
+        .map(|old| old.agents)
+        .unwrap_or_default();
     let saved = crate::skills::save(skill)?;
-    refresh_all_contracts();
+    let mut agents = saved.agents.clone();
+    for agent in previous {
+        if !agents.contains(&agent) {
+            agents.push(agent);
+        }
+    }
+    for agent in agents {
+        crate::injector::refresh_agent_context_fast(&agent);
+    }
     Ok(saved)
 }
 
 #[tauri::command]
 pub fn delete_skill(id: String) -> Result<(), String> {
+    let agents = crate::skills::get(&id)
+        .map(|skill| skill.agents)
+        .unwrap_or_default();
     crate::skills::delete(&id)?;
-    refresh_all_contracts();
+    for agent in agents {
+        crate::injector::refresh_agent_context_fast(&agent);
+    }
     Ok(())
 }
 
@@ -3659,8 +4348,7 @@ pub fn assign_skill_agent(
     attached: bool,
 ) -> Result<SkillView, String> {
     let saved = crate::skills::assign(&id, &agent_id, attached)?;
-    crate::injector::refresh_agent_contexts(&[agent_id.clone()]);
-    refresh_all_contracts();
+    crate::injector::refresh_agent_context_fast(&agent_id);
     Ok(saved)
 }
 
@@ -3690,21 +4378,21 @@ pub fn save_pool_persona(
     base: Option<String>,
 ) -> Result<PersonaFile, String> {
     let file = personas::save_pool_file(&pool_id, &name, &content, base.as_deref())?;
-    refresh_all_contracts();
+    refresh_pool_agents(&pool_id);
     Ok(file)
 }
 
 #[tauri::command]
 pub fn delete_pool_persona(pool_id: String, name: String) -> Result<(), String> {
     personas::delete_pool_file(&pool_id, &name)?;
-    refresh_all_contracts();
+    refresh_pool_agents(&pool_id);
     Ok(())
 }
 
 #[tauri::command]
 pub fn attach_pool_persona(pool_id: String, source: String) -> Result<PersonaFile, String> {
     let file = personas::attach_pool_file(&pool_id, &source)?;
-    refresh_all_contracts();
+    refresh_pool_agents(&pool_id);
     Ok(file)
 }
 
@@ -3925,7 +4613,7 @@ pub fn send_proposal_to_agent(
     )?;
 
     let todo_id = todo_entry.id.clone();
-    let outcome = run_todo_inner(todo_id.clone(), None, Some(requirement_text))?;
+    let outcome = run_todo_inner(todo_id.clone(), None, Some(requirement_text), false)?;
     watch_project_result(
         app.clone(),
         todo_id.clone(),
@@ -4267,11 +4955,76 @@ mod tests {
             todo("done", "2026-12-04T11:00:00+08:00", "2026-12-04T12:30:00+08:00"),
             todo("doing", "2026-12-04T09:00:00+08:00", "2026-12-04T09:00:00+08:00"),
         ];
-        let timing = build_timings(&[project], &todos);
+        let timing = build_timings(&[project], &todos, &[]);
         assert_eq!(timing.len(), 1);
         assert_eq!(timing[0].avg_minutes, 60);
         assert_eq!(timing[0].last_minutes, 90);
         assert_eq!(timing[0].doing_todos, 1);
         assert_eq!(timing[0].done_todos, 2);
+    }
+
+    #[test]
+    fn malformed_actions_never_leak_raw_json() {
+        let (reply, _, actions) =
+            manager_parse(r#"{"thinking":["x"],"actions":[{"args":{"path":"C:\\a"}}]}"#);
+        assert!(actions.is_empty());
+        assert!(!reply.contains("thinking"));
+        assert!(!reply.contains("actions"));
+        assert!(reply.contains("安全停止"));
+    }
+
+    #[test]
+    fn cli_agents_get_task_pointer_and_ledger_access() {
+        let file = "C:/tmp/task.md";
+        for agent in ["claude-code", "codex", "opencode", "copilot-cli"] {
+            let args = interactive_invocation(agent, file)
+                .unwrap_or_else(|| panic!("{agent} has no invocation"));
+            assert!(
+                args.iter().any(|arg| arg.contains("读取并执行任务文件")),
+                "{agent} does not receive the task pointer"
+            );
+        }
+        for agent in ["claude-code", "codex", "copilot-cli"] {
+            let args = interactive_invocation(agent, file).unwrap();
+            assert!(
+                args.iter()
+                    .any(|arg| arg == &paths::ledger_home().to_string_lossy()),
+                "{agent} cannot read persona/skill files outside the project"
+            );
+        }
+        assert!(interactive_invocation("unknown-agent", file).is_none());
+    }
+
+    #[test]
+    fn ledger_time_ignores_imported_git_history() {
+        let entry = |kind: &str, timestamp: &str| LedgerEntry {
+            kind: kind.into(),
+            timestamp: timestamp.into(),
+            ..Default::default()
+        };
+        assert_eq!(ledger_active_minutes(&[]), 0);
+        assert_eq!(
+            ledger_active_minutes(&[entry("agent_record", "2026-12-06T10:00:00+08:00")]),
+            1
+        );
+        // 10 active minutes between the first two records, plus one minute for
+        // the second work cluster.
+        assert_eq!(
+            ledger_active_minutes(&[
+                entry("agent_record", "2026-12-06T10:00:00+08:00"),
+                entry("agent_record", "2026-12-06T10:10:00+08:00"),
+                entry("agent_record", "2026-12-06T11:00:00+08:00"),
+            ]),
+            12
+        );
+        assert_eq!(
+            ledger_active_minutes(&[
+                entry("git_commit", "2026-12-01T10:00:00+08:00"),
+                entry("git_commit", "2026-12-02T10:00:00+08:00"),
+                entry("workspace_change", "2026-12-03T10:00:00+08:00"),
+                entry("injection", "2026-12-03T11:00:00+08:00"),
+            ]),
+            0
+        );
     }
 }

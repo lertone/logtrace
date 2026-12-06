@@ -1,30 +1,54 @@
-//! Mobile companion HTTP service.
+//! Mobile companion HTTP service (protocol v2).
 //!
-//! The phone is a remote control: it can read a snapshot, capture a todo/note,
-//! run a todo and mark it failed. It never gets arbitrary shell access, and the
-//! service only listens on localhost unless LAN mode is explicitly enabled.
-//! Every request needs the pairing token from `~/.agent-ledger/companion.json`.
+//! Each paired phone owns a random 32-byte secret. Requests are signed with
+//! HMAC-SHA256 and bodies are AES-256-GCM encrypted with a key derived from
+//! that secret, so a Wi-Fi sniffer or a relay operator only sees opaque bytes.
+//! Devices expire, can be revoked individually, and can be rotated from the
+//! desktop settings page. There is no global token any more.
 
 use crate::commands;
 use crate::ledger;
 use crate::paths;
 use crate::projects;
 use crate::todos;
-use serde::Serialize;
-use serde_json::json;
-use tauri::Manager;
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
+use qrcode::{render::svg, EcLevel, QrCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Manager;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static PORT: AtomicU16 = AtomicU16::new(0);
+static ACTIVE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
-const PWA_INDEX: &str = include_str!("../../../mobile/index.html");
-const PWA_MANIFEST: &str = include_str!("../../../mobile/manifest.webmanifest");
-const PWA_SW: &str = include_str!("../../../mobile/sw.js");
-const PWA_ICON: &[u8] = include_bytes!("../../../mobile/icons/icon-128.png");
-const PWA_FAVICON: &[u8] = include_bytes!("../../../mobile/favicon.ico");
+const MAX_BODY: usize = 2 * 1024 * 1024;
+const MAX_ACTIVE_REQUESTS: usize = 24;
+const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
+/// A newly generated QR code can be scanned for thirty minutes. The secret is
+/// one-time and only becomes a 30-day session after the phone proves it.
+const PAIR_TTL_MS: i64 = 30 * 60 * 1000;
+/// A paired device stays valid for 30 days and renews while it is used.
+const SESSION_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const RENEW_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const FAIL_WINDOW_MS: i64 = 60 * 1000;
+const MAX_FAILS_PER_WINDOW: u32 = 20;
+/// Relay traffic reaches the desktop through a local SSH tunnel, so every
+/// remote device shares 127.0.0.1. Keep that bucket much looser or one revoked
+/// phone would lock out all the others.
+const MAX_FAILS_LOOPBACK: u32 = 120;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,9 +56,98 @@ pub struct CompanionStatus {
     pub running: bool,
     pub port: u16,
     pub lan: bool,
-    pub token: String,
     /// Reachable base URLs for the phone. Empty when the service is stopped.
     pub urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceView {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub last_seen_at: i64,
+    pub revoked: bool,
+    pub paired: bool,
+    pub scopes: Vec<String>,
+    /// Last remote address seen for this device, used by Settings to show
+    /// whether the current link is LAN or a loopback tunnel (USB/relay).
+    #[serde(default)]
+    pub last_peer: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingInfo {
+    pub device_id: String,
+    pub device_name: String,
+    pub secret: String,
+    pub expires_at: i64,
+    pub urls: Vec<String>,
+    /// JSON payload encoded in the QR code. It contains the one-time secret.
+    pub qr_payload: String,
+    pub qr_svg: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Device {
+    id: String,
+    #[serde(default)]
+    name: String,
+    secret: String,
+    #[serde(default)]
+    created_at: i64,
+    #[serde(default)]
+    expires_at: i64,
+    #[serde(default)]
+    last_seen_at: i64,
+    #[serde(default)]
+    revoked: bool,
+    #[serde(default)]
+    paired: bool,
+    #[serde(default = "default_scopes")]
+    scopes: Vec<String>,
+    /// Last address that authenticated as this device. Loopback means the
+    /// request came through USB (`adb reverse`) or the SSH relay.
+    #[serde(default)]
+    last_peer: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct DeviceStore {
+    #[serde(default)]
+    devices: Vec<Device>,
+    #[serde(default)]
+    port: u16,
+    #[serde(default)]
+    lan: bool,
+}
+
+fn default_scopes() -> Vec<String> {
+    ["read", "capture", "run", "manage"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+struct Auth {
+    secret: Vec<u8>,
+    nonce: String,
+    scopes: Vec<String>,
+    device_id: String,
+}
+
+impl Auth {
+    fn allows(&self, scope: &str) -> bool {
+        self.scopes.is_empty()
+            || self
+                .scopes
+                .iter()
+                .any(|item| item == "all" || item == scope)
+    }
 }
 
 fn server_slot() -> &'static Mutex<Option<std::sync::Arc<tiny_http::Server>>> {
@@ -47,46 +160,255 @@ fn app_slot() -> &'static OnceLock<tauri::AppHandle> {
     &APP
 }
 
-fn new_token() -> String {
-    use std::hash::{BuildHasher, Hash, Hasher};
-    let mut token = String::with_capacity(64);
-    for round in 0..4u64 {
-        let state = std::collections::hash_map::RandomState::new();
-        let mut hasher = state.build_hasher();
-        round.hash(&mut hasher);
-        token.push_str(&format!("{:016x}", hasher.finish()));
-    }
-    token
+fn store_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
-/// Stable pairing token. It survives restarts so an already paired phone keeps
-/// working; deleting `companion.json` revokes every device.
-pub fn token() -> &'static str {
-    static TOKEN: OnceLock<String> = OnceLock::new();
-    TOKEN.get_or_init(|| {
-        if let Ok(raw) = fs::read_to_string(paths::companion_file()) {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(existing) = value.get("token").and_then(|v| v.as_str()) {
-                    if !existing.trim().is_empty() {
-                        return existing.to_string();
-                    }
-                }
-            }
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+    let mut buffer = [0u8; N];
+    getrandom::getrandom(&mut buffer).map_err(|e| format!("生成随机数失败：{e}"))?;
+    Ok(buffer)
+}
+
+fn random_secret() -> Result<String, String> {
+    Ok(B64.encode(random_bytes::<32>()?))
+}
+
+fn load_store_unlocked() -> DeviceStore {
+    let Ok(raw) = fs::read_to_string(paths::companion_file()) else {
+        return DeviceStore::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_store_unlocked(store: &DeviceStore) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    let target = paths::companion_file();
+    let tmp = target.with_extension("json.tmp");
+    fs::write(&tmp, text).map_err(|e| format!("写入配对信息失败：{e}"))?;
+    fs::rename(&tmp, &target).map_err(|e| format!("保存配对信息失败：{e}"))
+}
+
+fn remember_endpoint(port: u16, lan: bool) {
+    let Ok(_guard) = store_lock().lock() else {
+        return;
+    };
+    let mut store = load_store_unlocked();
+    store.port = port;
+    store.lan = lan;
+    let _ = save_store_unlocked(&store);
+}
+
+fn device_views(store: DeviceStore) -> Vec<DeviceView> {
+    let mut list: Vec<DeviceView> = store
+        .devices
+        .into_iter()
+        .map(|device| DeviceView {
+            id: device.id,
+            name: device.name,
+            created_at: device.created_at,
+            expires_at: device.expires_at,
+            last_seen_at: device.last_seen_at,
+            revoked: device.revoked,
+            paired: device.paired,
+            scopes: device.scopes,
+            last_peer: device.last_peer,
+        })
+        .collect();
+    list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    list
+}
+
+/// Every device currently stored on this desktop. Revoked entries from older
+/// versions are pruned on read so the settings page never shows a graveyard.
+pub fn devices() -> Vec<DeviceView> {
+    let Ok(_guard) = store_lock().lock() else {
+        return device_views(load_store_unlocked());
+    };
+    let mut store = load_store_unlocked();
+    let before = store.devices.len();
+    let now = now_ms();
+    // Revoked entries are deleted; expired "pending scan" QRs disappear too so
+    // the list never accumulates stale codes.
+    store
+        .devices
+        .retain(|device| !device.revoked && (device.paired || now <= device.expires_at));
+    if store.devices.len() != before {
+        let _ = save_store_unlocked(&store);
+    }
+    device_views(store)
+}
+
+fn pairing_urls() -> Vec<String> {
+    let config = ledger::load_config();
+    let mut urls = Vec::new();
+    // LAN first: on the same Wi-Fi it is the fastest and never touches a relay.
+    for url in status().urls {
+        let local = url.contains("127.0.0.1") || url.contains("localhost");
+        if !local && !urls.contains(&url) {
+            urls.push(url);
         }
-        new_token()
+    }
+    // Private mesh (Tailscale/WireGuard) works remotely without a relay.
+    let mesh = config.mesh_url.trim().trim_end_matches('/');
+    if !mesh.is_empty() && !urls.contains(&mesh.to_string()) {
+        urls.push(mesh.to_string());
+    }
+    let relay = config.relay_public_url.trim().trim_end_matches('/');
+    if config.relay_enabled && !relay.is_empty() && !urls.contains(&relay.to_string()) {
+        urls.push(relay.to_string());
+    }
+    urls
+}
+
+fn qr_svg(text: &str) -> Result<String, String> {
+    // The payload contains two URLs and a 32-byte secret; low error correction
+    // keeps the module count (and therefore the on-screen density) down. The
+    // SVG is scaled to the white box by `.pairing-qr svg` in the web UI.
+    let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L)
+        .map_err(|e| format!("生成二维码失败：{e}"))?;
+    Ok(code
+        .render::<svg::Color>()
+        .min_dimensions(320, 320)
+        .quiet_zone(true)
+        .build())
+}
+
+fn build_pairing_info(
+    device_id: String,
+    device_name: String,
+    secret: String,
+    expires_at: i64,
+    urls: Vec<String>,
+) -> Result<PairingInfo, String> {
+    let payload = json!({
+        "v": 2,
+        "urls": urls,
+        "deviceId": device_id,
+        "secret": secret,
+        "name": device_name,
+        "expiresAt": expires_at,
+    });
+    let qr_payload = payload.to_string();
+    let qr_svg = qr_svg(&qr_payload)?;
+    Ok(PairingInfo {
+        device_id,
+        device_name,
+        secret,
+        expires_at,
+        urls,
+        qr_payload,
+        qr_svg,
     })
 }
 
-fn publish_pairing(port: u16, lan: bool) {
-    let payload = json!({
-        "token": token(),
-        "port": port,
-        "lan": lan,
-        "version": env!("CARGO_PKG_VERSION"),
-    });
-    if let Ok(text) = serde_json::to_string_pretty(&payload) {
-        let _ = fs::write(paths::companion_file(), text);
+/// Create (or re-create) a phone pairing and return the QR payload. The secret
+/// is only valid for ten minutes until the phone proves possession, after
+/// which the device credential lives for 30 sliding days.
+pub fn create_pairing(name: Option<String>, scopes: Option<Vec<String>>) -> Result<PairingInfo, String> {
+    if !RUNNING.load(Ordering::Relaxed) {
+        return Err("手机伴侣没有运行：请先启用伴侣并保存（或点击保存并重启伴侣）".into());
     }
+    let urls = pairing_urls();
+    if urls.is_empty() {
+        return Err("伴侣没有可供手机访问的地址：请开启局域网访问，或先配置公网中转".into());
+    }
+    let secret = random_secret()?;
+    let id = hex(&random_bytes::<8>()?);
+    let now = now_ms();
+    let name = name
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "我的手机".into());
+    let scopes = scopes
+        .filter(|list| !list.is_empty())
+        .unwrap_or_else(default_scopes);
+    let device = Device {
+        id: id.clone(),
+        name: name.clone(),
+        secret: secret.clone(),
+        created_at: now,
+        expires_at: now + PAIR_TTL_MS,
+        last_seen_at: 0,
+        revoked: false,
+        paired: false,
+        scopes,
+        last_peer: String::new(),
+    };
+    let _guard = store_lock()
+        .lock()
+        .map_err(|_| "配对信息锁不可用".to_string())?;
+    let mut store = load_store_unlocked();
+    // Only one pairing QR may be live at a time: drop every unpaired device
+    // (expired or not) before adding the new one. Paired phones stay.
+    store.devices.retain(|item| item.paired);
+    store.devices.retain(|item| item.id != id);
+    store.devices.push(device);
+    save_store_unlocked(&store)?;
+    build_pairing_info(id, name, secret, now + PAIR_TTL_MS, urls)
+}
+
+/// Immediately invalidate and remove one device. The old secret can never
+/// authenticate again; the device disappears from the list instead of piling
+/// up as a revoked audit row.
+pub fn revoke_device(id: &str) -> Result<(), String> {
+    let _guard = store_lock()
+        .lock()
+        .map_err(|_| "配对信息锁不可用".to_string())?;
+    let mut store = load_store_unlocked();
+    let before = store.devices.len();
+    store.devices.retain(|item| item.id != id);
+    if store.devices.len() == before {
+        return Err("设备不存在".into());
+    }
+    save_store_unlocked(&store)
+}
+
+/// Issue a new secret for an existing phone. The phone must scan the returned
+/// QR code again before it can talk to this desktop.
+pub fn rotate_device(id: &str) -> Result<PairingInfo, String> {
+    if !RUNNING.load(Ordering::Relaxed) {
+        return Err("手机伴侣没有运行：请先启用伴侣并保存（或点击保存并重启伴侣）".into());
+    }
+    let urls = pairing_urls();
+    if urls.is_empty() {
+        return Err("伴侣没有可供手机访问的地址：请开启局域网访问，或先配置公网中转".into());
+    }
+    let secret = random_secret()?;
+    let now = now_ms();
+    let _guard = store_lock()
+        .lock()
+        .map_err(|_| "配对信息锁不可用".to_string())?;
+    let mut store = load_store_unlocked();
+    let Some(device) = store.devices.iter_mut().find(|item| item.id == id) else {
+        return Err("设备不存在".into());
+    };
+    device.secret = secret.clone();
+    device.paired = false;
+    device.revoked = false;
+    device.last_seen_at = 0;
+    device.expires_at = now + PAIR_TTL_MS;
+    let device_id = device.id.clone();
+    let device_name = device.name.clone();
+    let expires_at = device.expires_at;
+    save_store_unlocked(&store)?;
+    build_pairing_info(device_id, device_name, secret, expires_at, urls)
 }
 
 pub fn status() -> CompanionStatus {
@@ -106,7 +428,6 @@ pub fn status() -> CompanionStatus {
         running,
         port,
         lan,
-        token: token().to_string(),
         urls,
     }
 }
@@ -197,14 +518,26 @@ pub fn start(app: tauri::AppHandle, preferred: u16, lan: bool) -> Result<u16, St
             Ok(server) => {
                 PORT.store(port, Ordering::Relaxed);
                 RUNNING.store(true, Ordering::Relaxed);
-                publish_pairing(port, lan);
+                remember_endpoint(port, lan);
                 let server = std::sync::Arc::new(server);
                 if let Ok(mut slot) = server_slot().lock() {
                     *slot = Some(server.clone());
                 }
                 std::thread::spawn(move || {
                     for request in server.incoming_requests() {
-                        std::thread::spawn(move || handle(request));
+                        let Some(guard) = ActiveGuard::enter() else {
+                            respond_json(
+                                request,
+                                503,
+                                None,
+                                json!({ "error": "companion is busy, retry shortly" }),
+                            );
+                            continue;
+                        };
+                        std::thread::spawn(move || {
+                            let _guard = guard;
+                            handle(request);
+                        });
                     }
                     RUNNING.store(false, Ordering::Relaxed);
                 });
@@ -225,6 +558,26 @@ pub fn stop() {
     }
 }
 
+struct ActiveGuard;
+
+impl ActiveGuard {
+    fn enter() -> Option<Self> {
+        let previous = ACTIVE_REQUESTS.fetch_add(1, Ordering::SeqCst);
+        if previous >= MAX_ACTIVE_REQUESTS {
+            ACTIVE_REQUESTS.fetch_sub(1, Ordering::SeqCst);
+            None
+        } else {
+            Some(Self)
+        }
+    }
+}
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        ACTIVE_REQUESTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn header(request: &tiny_http::Request, name: &str) -> Option<String> {
     request
         .headers()
@@ -233,137 +586,249 @@ fn header(request: &tiny_http::Request, name: &str) -> Option<String> {
         .map(|h| h.value.as_str().to_string())
 }
 
-fn query_param(url: &str, key: &str) -> Option<String> {
-    let query = url.split_once('?')?.1;
-    for pair in query.split('&') {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if name == key {
-            return Some(value.to_string());
-        }
-    }
-    None
-}
-
-fn authorized(request: &tiny_http::Request, url: &str) -> bool {
-    let expected = token();
-    let bearer = header(request, "authorization")
-        .map(|v| v.trim_start_matches("Bearer ").trim() == expected)
-        .unwrap_or(false);
-    let direct = header(request, "x-logtrace-token")
-        .map(|v| v.trim() == expected)
-        .unwrap_or(false);
-    // EventSource cannot set headers, so pairing URLs may carry ?token=.
-    let query = query_param(url, "token")
-        .map(|v| v == expected)
-        .unwrap_or(false);
-    bearer || direct || query
-}
-
-fn add_cors<R>(response: &mut tiny_http::Response<R>)
+fn add_header<R>(response: &mut tiny_http::Response<R>, name: &str, value: &str)
 where
     R: std::io::Read,
 {
-    for (name, value) in [
-        ("access-control-allow-origin", "*"),
-        ("access-control-allow-methods", "GET, POST, OPTIONS"),
-        (
-            "access-control-allow-headers",
-            "authorization, content-type, x-logtrace-token",
-        ),
-    ] {
-        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
-            let _ = response.add_header(header);
-        }
+    if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+        let _ = response.add_header(header);
     }
 }
 
-fn respond_json(request: tiny_http::Request, code: u16, value: serde_json::Value) {
-    let body = value.to_string().into_bytes();
-    let mut response = tiny_http::Response::from_data(body);
-    response = response.with_status_code(tiny_http::StatusCode(code));
-    if let Ok(header) = tiny_http::Header::from_bytes(&b"content-type"[..], &b"application/json"[..]) {
-        let _ = response.add_header(header);
+fn respond_json(request: tiny_http::Request, code: u16, auth: Option<&Auth>, value: Value) {
+    let plain = value.to_string().into_bytes();
+    let (body, nonce) = match auth {
+        Some(auth) => match encrypt_response(&auth.secret, &plain) {
+            Some((nonce, data)) => (data.into_bytes(), Some(nonce)),
+            None => (
+                br#"{"error":"response encryption failed"}"#.to_vec(),
+                None,
+            ),
+        },
+        None => (plain, None),
+    };
+    let mut response =
+        tiny_http::Response::from_data(body).with_status_code(tiny_http::StatusCode(code));
+    add_header(&mut response, "content-type", "application/json; charset=utf-8");
+    add_header(&mut response, "cache-control", "no-store");
+    if let Some(nonce) = nonce {
+        add_header(&mut response, "x-lt-res-nonce", &nonce);
+        add_header(&mut response, "x-lt-res-enc", "aes-gcm-256");
     }
-    add_cors(&mut response);
     let _ = request.respond(response);
 }
 
-fn respond_empty(request: tiny_http::Request, code: u16) {
-    let mut response = tiny_http::Response::empty(tiny_http::StatusCode(code));
-    add_cors(&mut response);
-    let _ = request.respond(response);
+fn derive_key(secret: &[u8], salt: &[u8], info: &[u8]) -> Option<[u8; 32]> {
+    let hkdf = Hkdf::<Sha256>::new(Some(salt), secret);
+    let mut key = [0u8; 32];
+    hkdf.expand(info, &mut key).ok()?;
+    Some(key)
 }
 
-fn respond_bytes(request: tiny_http::Request, content_type: &str, body: Vec<u8>) {
-    let mut response = tiny_http::Response::from_data(body);
-    if let Ok(header) = tiny_http::Header::from_bytes(
-        &b"content-type"[..],
-        content_type.as_bytes(),
-    ) {
-        let _ = response.add_header(header);
+fn encrypt_response(secret: &[u8], plaintext: &[u8]) -> Option<(String, String)> {
+    let nonce = B64.encode(random_bytes::<16>().ok()?);
+    let key = derive_key(secret, nonce.as_bytes(), b"logtrace-response-v1")?;
+    let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+    let iv = random_bytes::<12>().ok()?;
+    let ciphertext = cipher.encrypt(Nonce::from_slice(&iv), plaintext).ok()?;
+    let mut packed = Vec::with_capacity(12 + ciphertext.len());
+    packed.extend_from_slice(&iv);
+    packed.extend_from_slice(&ciphertext);
+    Some((nonce, B64.encode(packed)))
+}
+
+fn decrypt_request(secret: &[u8], nonce: &str, body: &[u8]) -> Option<Vec<u8>> {
+    let packed = B64.decode(String::from_utf8_lossy(body).trim()).ok()?;
+    if packed.len() < 12 + 16 {
+        return None;
     }
-    if let Ok(header) = tiny_http::Header::from_bytes(
-        &b"cache-control"[..],
-        &b"no-cache"[..],
-    ) {
-        let _ = response.add_header(header);
+    let (iv, ciphertext) = packed.split_at(12);
+    let key = derive_key(secret, nonce.as_bytes(), b"logtrace-request-v1")?;
+    let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+    cipher.decrypt(Nonce::from_slice(iv), ciphertext).ok()
+}
+
+fn body_hash(body: &[u8]) -> String {
+    hex(&Sha256::digest(body))
+}
+
+fn verify_signature(
+    secret: &[u8],
+    method: &str,
+    path: &str,
+    ts: &str,
+    nonce: &str,
+    body: &[u8],
+    signature: &str,
+) -> bool {
+    let Ok(mut mac) = <Hmac<Sha256> as Mac>::new_from_slice(secret) else {
+        return false;
+    };
+    let message = format!("{method}\n{path}\n{ts}\n{nonce}\n{}", body_hash(body));
+    mac.update(message.as_bytes());
+    let Ok(expected) = B64.decode(signature) else {
+        return false;
+    };
+    mac.verify_slice(&expected).is_ok()
+}
+
+fn failures() -> &'static Mutex<HashMap<String, (u32, i64)>> {
+    static FAILS: OnceLock<Mutex<HashMap<String, (u32, i64)>>> = OnceLock::new();
+    FAILS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn fail_cap(peer: &str) -> u32 {
+    if peer == "127.0.0.1" || peer == "::1" || peer == "local" {
+        MAX_FAILS_LOOPBACK
+    } else {
+        MAX_FAILS_PER_WINDOW
     }
-    let _ = request.respond(response);
+}
+
+fn limited(peer: &str) -> bool {
+    let now = now_ms();
+    let Ok(mut map) = failures().lock() else {
+        return false;
+    };
+    map.retain(|_, (_, started)| now - *started < FAIL_WINDOW_MS);
+    map.get(peer)
+        .map(|(count, _)| *count >= fail_cap(peer))
+        .unwrap_or(false)
+}
+
+fn record_failure(peer: &str) {
+    let now = now_ms();
+    let Ok(mut map) = failures().lock() else {
+        return;
+    };
+    let entry = map.entry(peer.to_string()).or_insert((0, now));
+    if now - entry.1 >= FAIL_WINDOW_MS {
+        *entry = (1, now);
+    } else {
+        entry.0 += 1;
+        entry.1 = now;
+    }
+}
+
+fn clear_failures(peer: &str) {
+    if let Ok(mut map) = failures().lock() {
+        map.remove(peer);
+    }
+}
+
+fn nonce_seen(device_id: &str, nonce: &str) -> bool {
+    static NONCES: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    let map = NONCES.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = now_ms();
+    let Ok(mut guard) = map.lock() else {
+        return true;
+    };
+    guard.retain(|_, seen| now - *seen < CLOCK_SKEW_MS);
+    let key = format!("{device_id}:{nonce}");
+    if guard.contains_key(&key) {
+        return true;
+    }
+    guard.insert(key, now);
+    false
+}
+
+fn touch_device(id: &str, peer: &str) {
+    let now = now_ms();
+    let Ok(_guard) = store_lock().lock() else {
+        return;
+    };
+    let mut store = load_store_unlocked();
+    let Some(device) = store.devices.iter_mut().find(|item| item.id == id) else {
+        return;
+    };
+    let mut changed = false;
+    if !device.paired {
+        device.paired = true;
+        device.expires_at = now + SESSION_TTL_MS;
+        changed = true;
+    } else if device.expires_at - now < RENEW_WINDOW_MS {
+        device.expires_at = now + SESSION_TTL_MS;
+        changed = true;
+    }
+    if now - device.last_seen_at > 60_000 {
+        device.last_seen_at = now;
+        changed = true;
+    }
+    if device.last_peer != peer {
+        device.last_peer = peer.to_string();
+        changed = true;
+    }
+    if changed {
+        let _ = save_store_unlocked(&store);
+    }
+}
+
+fn authenticate(
+    request: &tiny_http::Request,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    peer: &str,
+) -> Result<Auth, u16> {
+    let device_id = header(request, "x-lt-device").ok_or(401u16)?;
+    let ts = header(request, "x-lt-ts").ok_or(401u16)?;
+    let nonce = header(request, "x-lt-nonce").ok_or(401u16)?;
+    let signature = header(request, "x-lt-sig").ok_or(401u16)?;
+    let now = now_ms();
+    let Ok(sent_at) = ts.parse::<i64>() else {
+        record_failure(peer);
+        return Err(401);
+    };
+    if (now - sent_at).abs() > CLOCK_SKEW_MS {
+        record_failure(peer);
+        return Err(401);
+    }
+    let store = load_store_unlocked();
+    let Some(device) = store.devices.into_iter().find(|item| item.id == device_id) else {
+        record_failure(peer);
+        return Err(401);
+    };
+    if device.revoked || now > device.expires_at {
+        record_failure(peer);
+        return Err(401);
+    }
+    let Ok(secret) = B64.decode(&device.secret) else {
+        record_failure(peer);
+        return Err(401);
+    };
+    if !verify_signature(&secret, method, path, &ts, &nonce, body, &signature) {
+        record_failure(peer);
+        return Err(401);
+    }
+    if nonce_seen(&device_id, &nonce) {
+        record_failure(peer);
+        return Err(401);
+    }
+    touch_device(&device_id, peer);
+    clear_failures(peer);
+    Ok(Auth {
+        secret,
+        nonce,
+        scopes: device.scopes,
+        device_id,
+    })
 }
 
 fn handle(mut request: tiny_http::Request) {
     let url = request.url().to_string();
     let path = url.split('?').next().unwrap_or(&url).to_string();
+    let method = request.method().as_str().to_uppercase();
 
-    // Browser preflight for the PWA.
-    if request.method() == &tiny_http::Method::Options {
-        respond_empty(request, 204);
+    if method == "OPTIONS" {
+        let _ = request.respond(tiny_http::Response::empty(tiny_http::StatusCode(204)));
         return;
     }
 
-    // The PWA shell is public; every data endpoint still requires the token.
-    if request.method() == &tiny_http::Method::Get {
-        match path.as_str() {
-            "/" | "/index.html" | "/pair" => {
-                respond_bytes(
-                    request,
-                    "text/html; charset=utf-8",
-                    PWA_INDEX.as_bytes().to_vec(),
-                );
-                return;
-            }
-            "/manifest.webmanifest" => {
-                respond_bytes(
-                    request,
-                    "application/manifest+json",
-                    PWA_MANIFEST.as_bytes().to_vec(),
-                );
-                return;
-            }
-            "/sw.js" => {
-                respond_bytes(
-                    request,
-                    "application/javascript",
-                    PWA_SW.as_bytes().to_vec(),
-                );
-                return;
-            }
-            "/icons/icon-128.png" => {
-                respond_bytes(request, "image/png", PWA_ICON.to_vec());
-                return;
-            }
-            "/favicon.ico" => {
-                respond_bytes(request, "image/x-icon", PWA_FAVICON.to_vec());
-                return;
-            }
-            _ => {}
-        }
-    }
-
-    if path == "/companion/v1/health" {
+    if method == "GET" && path == "/companion/v1/health" {
         respond_json(
             request,
             200,
+            None,
             json!({
                 "ok": true,
                 "service": "logtrace-companion",
@@ -374,26 +839,115 @@ fn handle(mut request: tiny_http::Request) {
         return;
     }
 
-    if !authorized(&request, &url) {
-        respond_json(request, 401, json!({ "error": "missing or invalid pairing token" }));
+    let peer = request
+        .remote_addr()
+        .map(|addr| addr.ip().to_string())
+        .unwrap_or_else(|| "local".into());
+    if limited(&peer) {
+        respond_json(
+            request,
+            429,
+            None,
+            json!({ "error": "too many failed attempts, retry in a minute" }),
+        );
+        return;
+    }
+    if header(&request, "content-length")
+        .and_then(|value| value.parse::<usize>().ok())
+        .is_some_and(|length| length > MAX_BODY)
+    {
+        respond_json(request, 413, None, json!({ "error": "request body too large" }));
+        return;
+    }
+    let mut body = Vec::new();
+    {
+        let mut reader = request.as_reader().take((MAX_BODY + 1) as u64);
+        if reader.read_to_end(&mut body).is_err() {
+            respond_json(request, 400, None, json!({ "error": "cannot read body" }));
+            return;
+        }
+    }
+    if body.len() > MAX_BODY {
+        respond_json(request, 413, None, json!({ "error": "request body too large" }));
         return;
     }
 
-    let mut body = Vec::new();
-    let _ = request.as_reader().read_to_end(&mut body);
+    let auth = match authenticate(&request, &method, &path, &body, &peer) {
+        Ok(auth) => auth,
+        Err(status) => {
+            let message = if status == 429 {
+                "too many failed attempts"
+            } else {
+                "unauthorized"
+            };
+            respond_json(request, status, None, json!({ "error": message }));
+            return;
+        }
+    };
 
-    match (request.method().as_str(), path.as_str()) {
-        ("GET", "/companion/v1/snapshot") => match commands::build_snapshot() {
-            Ok(snapshot) => respond_json(
-                request,
-                200,
-                serde_json::to_value(snapshot).unwrap_or_else(|_| json!({})),
-            ),
-            Err(e) => respond_json(request, 500, json!({ "error": e })),
-        },
+    let value: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match decrypt_request(&auth.secret, &auth.nonce, &body) {
+            Some(plain) => serde_json::from_slice(&plain).unwrap_or_else(|_| json!({})),
+            None => {
+                respond_json(
+                    request,
+                    400,
+                    Some(&auth),
+                    json!({ "error": "cannot decrypt request body" }),
+                );
+                return;
+            }
+        }
+    };
+
+    dispatch(request, &method, &path, &auth, value);
+}
+
+fn dispatch(
+    request: tiny_http::Request,
+    method: &str,
+    path: &str,
+    auth: &Auth,
+    value: Value,
+) {
+    match (method, path) {
+        ("GET", "/companion/v1/snapshot") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            match commands::build_snapshot() {
+                Ok(snapshot) => respond_json(
+                    request,
+                    200,
+                    Some(auth),
+                    serde_json::to_value(snapshot).unwrap_or_else(|_| json!({})),
+                ),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/device/revoke") => {
+            if !auth.allows("manage") {
+                respond_json(
+                    request,
+                    403,
+                    Some(auth),
+                    json!({ "error": "device cannot manage itself" }),
+                );
+                return;
+            }
+            match revoke_device(&auth.device_id) {
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e })),
+            }
+        }
         ("POST", "/companion/v1/capture") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("capture") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot capture" }));
+                return;
+            }
             let project_key = value
                 .get("project_id")
                 .or_else(|| value.get("projectId"))
@@ -403,14 +957,14 @@ fn handle(mut request: tiny_http::Request) {
             let kind = value.get("kind").and_then(|v| v.as_str()).unwrap_or("todo");
             let content = value.get("content").and_then(|v| v.as_str()).unwrap_or("");
             if content.trim().is_empty() {
-                respond_json(request, 400, json!({ "error": "content is required" }));
+                respond_json(request, 400, Some(auth), json!({ "error": "content is required" }));
                 return;
             }
             let project = projects::load_projects()
                 .into_iter()
                 .find(|p| p.id == project_key || p.name == project_key || p.alias == project_key);
             let Some(project) = project else {
-                respond_json(request, 404, json!({ "error": "project not found" }));
+                respond_json(request, 404, Some(auth), json!({ "error": "project not found" }));
                 return;
             };
             let kind = if kind == "quick_note" { "quick_note" } else { "todo" };
@@ -418,56 +972,99 @@ fn handle(mut request: tiny_http::Request) {
                 Ok(entry) => respond_json(
                     request,
                     200,
+                    Some(auth),
                     serde_json::to_value(entry).unwrap_or_else(|_| json!({ "ok": true })),
                 ),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/entry/delete") => {
+            if !auth.allows("capture") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot edit entries" }));
+                return;
+            }
+            let entry_id = value
+                .get("entry_id")
+                .or_else(|| value.get("entryId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if entry_id.trim().is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "entry_id is required" }));
+                return;
+            }
+            match commands::delete_entry(entry_id.to_string()) {
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/entry/restore") => {
+            if !auth.allows("capture") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot edit entries" }));
+                return;
+            }
+            let raw = value.get("entry").cloned().unwrap_or(value.clone());
+            match serde_json::from_value::<crate::models::LedgerEntry>(raw) {
+                Ok(entry) => match commands::restore_entry(entry) {
+                    Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                    Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+                },
+                Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e.to_string() })),
             }
         }
         ("POST", "/companion/v1/run") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("run") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot run todos" }));
+                return;
+            }
             let todo_id = value
                 .get("todo_id")
                 .or_else(|| value.get("todoId"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if todo_id.trim().is_empty() {
-                respond_json(request, 400, json!({ "error": "todo_id is required" }));
+                respond_json(request, 400, Some(auth), json!({ "error": "todo_id is required" }));
                 return;
             }
             let Some(app) = app_slot().get().cloned() else {
-                respond_json(request, 503, json!({ "error": "desktop is not ready" }));
+                respond_json(request, 503, Some(auth), json!({ "error": "desktop is not ready" }));
                 return;
             };
             match commands::run_todo_remote_agent(app, todo_id.to_string(), None) {
-                Ok(message) => respond_json(request, 200, json!({ "ok": true, "message": message })),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Ok(message) => {
+                    respond_json(request, 200, Some(auth), json!({ "ok": true, "message": message }))
+                }
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("POST", "/companion/v1/stop") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("run") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot run todos" }));
+                return;
+            }
             let todo_id = value
                 .get("todo_id")
                 .or_else(|| value.get("todoId"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if todo_id.trim().is_empty() {
-                respond_json(request, 400, json!({ "error": "todo_id is required" }));
+                respond_json(request, 400, Some(auth), json!({ "error": "todo_id is required" }));
                 return;
             }
             match todos::update(todo_id, "failed", None) {
                 Ok(()) => respond_json(
                     request,
                     200,
+                    Some(auth),
                     json!({ "ok": true, "message": "待办已标记为失败；系统终端里的进程请手动关闭" }),
                 ),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("POST", "/companion/v1/todo/status") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("capture") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot edit todos" }));
+                return;
+            }
             let todo_id = value
                 .get("todo_id")
                 .or_else(|| value.get("todoId"))
@@ -475,29 +1072,28 @@ fn handle(mut request: tiny_http::Request) {
                 .unwrap_or("");
             let status = value.get("status").and_then(|v| v.as_str()).unwrap_or("");
             if todo_id.trim().is_empty() {
-                respond_json(request, 400, json!({ "error": "todo_id is required" }));
+                respond_json(request, 400, Some(auth), json!({ "error": "todo_id is required" }));
                 return;
             }
             if !matches!(status, "open" | "doing" | "done" | "failed") {
-                respond_json(request, 400, json!({ "error": "invalid status" }));
+                respond_json(request, 400, Some(auth), json!({ "error": "invalid status" }));
                 return;
             }
-            match todos::update(todo_id, status, None) {
-                Ok(()) => {
-                    let view = todos::build(&ledger::load_entries());
-                    let _ = todos::sync_all(&projects::load_projects(), &view);
-                    respond_json(
-                        request,
-                        200,
-                        json!({ "ok": true, "message": format!("待办已改为 {status}") }),
-                    )
-                }
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+            match commands::update_todo(todo_id.to_string(), status.to_string(), None) {
+                Ok(()) => respond_json(
+                    request,
+                    200,
+                    Some(auth),
+                    json!({ "ok": true, "message": format!("待办已改为 {status}") }),
+                ),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("POST", "/companion/v1/proposal") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot approve commits" }));
+                return;
+            }
             let proposal_id = value
                 .get("proposal_id")
                 .or_else(|| value.get("proposalId"))
@@ -508,19 +1104,19 @@ fn handle(mut request: tiny_http::Request) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("approve");
             if proposal_id.trim().is_empty() {
-                respond_json(request, 400, json!({ "error": "proposal_id is required" }));
+                respond_json(request, 400, Some(auth), json!({ "error": "proposal_id is required" }));
                 return;
             }
             if !matches!(action, "approve" | "reject" | "split") {
-                respond_json(request, 400, json!({ "error": "invalid action" }));
+                respond_json(request, 400, Some(auth), json!({ "error": "invalid action" }));
                 return;
             }
             let Some(app) = app_slot().get().cloned() else {
-                respond_json(request, 503, json!({ "error": "desktop is not ready" }));
+                respond_json(request, 503, Some(auth), json!({ "error": "desktop is not ready" }));
                 return;
             };
             let Some(window) = app.get_webview_window("main") else {
-                respond_json(request, 503, json!({ "error": "main window is not ready" }));
+                respond_json(request, 503, Some(auth), json!({ "error": "main window is not ready" }));
                 return;
             };
             let message = value
@@ -536,27 +1132,33 @@ fn handle(mut request: tiny_http::Request) {
                 Ok(result) => respond_json(
                     request,
                     200,
+                    Some(auth),
                     serde_json::to_value(result).unwrap_or_else(|_| json!({ "ok": true })),
                 ),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("POST", "/companion/v1/persona/pool/create") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage personas" }));
+                return;
+            }
             let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
             match commands::create_persona_pool(name.to_string()) {
                 Ok(pool) => respond_json(
                     request,
                     200,
+                    Some(auth),
                     serde_json::to_value(pool).unwrap_or_else(|_| json!({ "ok": true })),
                 ),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("POST", "/companion/v1/persona/pool/rename") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage personas" }));
+                return;
+            }
             let pool_id = value
                 .get("pool_id")
                 .or_else(|| value.get("poolId"))
@@ -567,25 +1169,32 @@ fn handle(mut request: tiny_http::Request) {
                 Ok(pool) => respond_json(
                     request,
                     200,
+                    Some(auth),
                     serde_json::to_value(pool).unwrap_or_else(|_| json!({ "ok": true })),
                 ),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("POST", "/companion/v1/persona/pool/delete") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage personas" }));
+                return;
+            }
             let pool_id = value
                 .get("pool_id")
                 .or_else(|| value.get("poolId"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             match commands::delete_persona_pool(pool_id.to_string()) {
-                Ok(()) => respond_json(request, 200, json!({ "ok": true })),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("GET", "/companion/v1/personas") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
             let agents: Vec<serde_json::Value> = crate::detection::detect_all_cached()
                 .into_iter()
                 .map(|agent| {
@@ -600,12 +1209,15 @@ fn handle(mut request: tiny_http::Request) {
             respond_json(
                 request,
                 200,
+                Some(auth),
                 json!({ "pools": commands::list_persona_pools(), "agents": agents }),
             )
         }
         ("POST", "/companion/v1/persona/assign") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage personas" }));
+                return;
+            }
             let agent_id = value
                 .get("agent_id")
                 .or_else(|| value.get("agentId"))
@@ -616,18 +1228,20 @@ fn handle(mut request: tiny_http::Request) {
                 .or_else(|| value.get("poolId"))
                 .and_then(|v| v.as_str());
             if agent_id.trim().is_empty() {
-                respond_json(request, 400, json!({ "error": "agent_id is required" }));
+                respond_json(request, 400, Some(auth), json!({ "error": "agent_id is required" }));
                 return;
             }
             let pools = commands::assign_persona_pool(
                 agent_id.to_string(),
                 pool_id.map(|s| s.to_string()),
             );
-            respond_json(request, 200, json!({ "pools": pools }))
+            respond_json(request, 200, Some(auth), json!({ "pools": pools }))
         }
         ("POST", "/companion/v1/persona/read") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
             let pool_id = value
                 .get("pool_id")
                 .or_else(|| value.get("poolId"))
@@ -635,13 +1249,15 @@ fn handle(mut request: tiny_http::Request) {
                 .unwrap_or("");
             let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
             match commands::read_pool_persona(pool_id.to_string(), name.to_string()) {
-                Ok(content) => respond_json(request, 200, json!({ "content": content })),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Ok(content) => respond_json(request, 200, Some(auth), json!({ "content": content })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("POST", "/companion/v1/persona/save") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage personas" }));
+                return;
+            }
             let pool_id = value
                 .get("pool_id")
                 .or_else(|| value.get("poolId"))
@@ -659,14 +1275,17 @@ fn handle(mut request: tiny_http::Request) {
                 Ok(file) => respond_json(
                     request,
                     200,
+                    Some(auth),
                     serde_json::to_value(file).unwrap_or_else(|_| json!({ "ok": true })),
                 ),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("POST", "/companion/v1/persona/delete") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage personas" }));
+                return;
+            }
             let pool_id = value
                 .get("pool_id")
                 .or_else(|| value.get("poolId"))
@@ -674,31 +1293,45 @@ fn handle(mut request: tiny_http::Request) {
                 .unwrap_or("");
             let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
             match commands::delete_pool_persona(pool_id.to_string(), name.to_string()) {
-                Ok(()) => respond_json(request, 200, json!({ "ok": true })),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("GET", "/companion/v1/skills") => {
-            respond_json(request, 200, json!({ "skills": commands::list_skills() }))
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            respond_json(
+                request,
+                200,
+                Some(auth),
+                json!({ "skills": commands::list_skills() }),
+            )
         }
         ("POST", "/companion/v1/skill/save") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage skills" }));
+                return;
+            }
             match serde_json::from_value::<crate::models::SkillView>(value) {
                 Ok(skill) => match commands::save_skill(skill) {
                     Ok(saved) => respond_json(
                         request,
                         200,
+                        Some(auth),
                         serde_json::to_value(saved).unwrap_or_else(|_| json!({ "ok": true })),
                     ),
-                    Err(e) => respond_json(request, 500, json!({ "error": e })),
+                    Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
                 },
-                Err(e) => respond_json(request, 400, json!({ "error": e.to_string() })),
+                Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e.to_string() })),
             }
         }
         ("POST", "/companion/v1/skill/assign") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage skills" }));
+                return;
+            }
             let skill_id = value
                 .get("skill_id")
                 .or_else(|| value.get("skillId"))
@@ -721,31 +1354,39 @@ fn handle(mut request: tiny_http::Request) {
                 Ok(saved) => respond_json(
                     request,
                     200,
+                    Some(auth),
                     serde_json::to_value(saved).unwrap_or_else(|_| json!({ "ok": true })),
                 ),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
         ("POST", "/companion/v1/skill/delete") => {
-            let value = serde_json::from_slice::<serde_json::Value>(&body)
-                .unwrap_or_else(|_| json!({}));
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage skills" }));
+                return;
+            }
             let skill_id = value
                 .get("skill_id")
                 .or_else(|| value.get("skillId"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             match commands::delete_skill(skill_id.to_string()) {
-                Ok(()) => respond_json(request, 200, json!({ "ok": true })),
-                Err(e) => respond_json(request, 500, json!({ "error": e })),
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
-        _ => respond_json(request, 404, json!({ "error": "not found", "path": path })),
+        _ => respond_json(
+            request,
+            404,
+            Some(auth),
+            json!({ "error": "not found", "path": path }),
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::lan_score;
+    use super::*;
 
     fn ip(text: &str) -> std::net::Ipv4Addr {
         text.parse().unwrap()
@@ -764,5 +1405,50 @@ mod tests {
         let tailscale = lan_score("Tailscale", ip("100.100.1.2")).unwrap();
         assert!(ethernet < lan);
         assert!(lan < tailscale);
+    }
+
+    /// Vectors generated with the exact @noble/ciphers + @noble/hashes code
+    /// that the phone runs. They pin HKDF info strings, AES-GCM packing and the
+    /// signature canonical string across languages.
+    #[test]
+    fn accepts_phone_encrypted_request_vector() {
+        let secret = B64
+            .decode("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA")
+            .unwrap();
+        let nonce = "abcdefghijklmnopqrstuv";
+        let body = b"AAECAwQFBgcICQoLSn-s3-FbF_n_Qp3PgUGYOIhpLjd9sU90txu99hVjYCfO";
+        assert!(verify_signature(
+            &secret,
+            "POST",
+            "/companion/v1/capture",
+            "1700000000000",
+            nonce,
+            body,
+            "LtRIORHrSR75PUHk44avvrijArPReUQM1aB1i4eK5ic"
+        ));
+        let plain = decrypt_request(&secret, nonce, body).unwrap();
+        assert_eq!(String::from_utf8(plain).unwrap(), r#"{"hello":"world"}"#);
+    }
+
+    #[test]
+    fn phone_decrypts_our_response_vector() {
+        let secret = B64
+            .decode("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA")
+            .unwrap();
+        let key = derive_key(
+            &secret,
+            b"ZmVlZGZlZWRmZWVkZmVlZA",
+            b"logtrace-response-v1",
+        )
+        .unwrap();
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+        let packed = B64
+            .decode("CwwNDg8QERITFBUWHqk-bllsJjnn1GBdUKwAHEj7uDOh-NlIp8Hp")
+            .unwrap();
+        let (iv, ciphertext) = packed.split_at(12);
+        let plain = cipher
+            .decrypt(Nonce::from_slice(iv), ciphertext)
+            .unwrap();
+        assert_eq!(plain, br#"{"ok":true}"#);
     }
 }

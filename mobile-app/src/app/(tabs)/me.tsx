@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import type { ComponentProps } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -22,15 +23,29 @@ export default function MeScreen() {
     lastSync,
     refresh,
     disconnect,
+    activeUrl,
   } = useApp();
+
+  const currentUrl = activeUrl || session?.baseUrl || '';
 
   const maskedToken = session ? '已保存在安全存储' : '未配对';
 
   const confirmDisconnect = () => {
-    Alert.alert('断开配对', '手机将删除本地保存的服务器地址和令牌。电脑端数据不受影响。', [
-      { text: '取消', style: 'cancel' },
-      { text: '断开', style: 'destructive', onPress: () => disconnect() },
-    ]);
+    Alert.alert(
+      '退回登录界面',
+      '手机将删除本地保存的服务器地址和配对密钥，并返回连接页面。电脑端数据不受影响，已配对设备可在桌面单独移除。',
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '退回登录',
+          style: 'destructive',
+          onPress: async () => {
+            await disconnect();
+            router.replace('/pair');
+          },
+        },
+      ],
+    );
   };
 
   return (
@@ -47,7 +62,7 @@ export default function MeScreen() {
             <View style={{ flex: 1, gap: 3 }}>
               <Text style={[styles.cardTitle, { color: palette.text }]}>桌面工作台</Text>
               <Text style={[styles.mono, { color: palette.muted }]} numberOfLines={1}>
-                {session?.baseUrl || '未连接'}
+                {currentUrl || '未连接'}
               </Text>
             </View>
             <Chip
@@ -60,6 +75,16 @@ export default function MeScreen() {
           <View style={styles.kv}>
             <Text style={[styles.k, { color: palette.muted }]}>配对令牌</Text>
             <Text style={[styles.v, { color: palette.text }]}>{maskedToken}</Text>
+          </View>
+          <View style={styles.kv}>
+            <Text style={[styles.k, { color: palette.muted }]}>连接方式</Text>
+            <Text style={[styles.v, { color: palette.text }]}>{linkKind(currentUrl)}</Text>
+          </View>
+          <View style={styles.kv}>
+            <Text style={[styles.k, { color: palette.muted }]}>备用地址</Text>
+            <Text style={[styles.v, { color: palette.text }]}>
+              {session?.altUrls?.length ? `${session.altUrls.length} 个（组网/中转）` : '无'}
+            </Text>
           </View>
           <View style={styles.kv}>
             <Text style={[styles.k, { color: palette.muted }]}>上次同步</Text>
@@ -160,19 +185,37 @@ export default function MeScreen() {
         </View>
 
         <Btn
-          title="断开配对"
+          title="退回登录界面"
           variant="danger"
           icon="log-out-outline"
           onPress={confirmDisconnect}
           style={{ marginTop: 22 }}
         />
+        <Text style={[styles.hint, { color: palette.faint, textAlign: 'center', marginTop: 8 }]}>
+          会清除本机配对并返回连接页；重新扫码即可再次登录。
+        </Text>
 
         <Text style={[styles.footer, { color: palette.faint }]}>
-          Log Trace Mobile 0.7.0 · 数据经你的服务器转发，账本与密钥留在电脑
+          Log Trace Mobile {Constants.expoConfig?.version ?? '—'}
+          {Constants.nativeBuildVersion ? ` (${Constants.nativeBuildVersion})` : ''} · 数据经你的服务器转发，账本与密钥留在电脑
         </Text>
       </View>
     </Screen>
   );
+}
+
+function linkKind(url: string): string {
+  if (!url) return '未连接';
+  const host = url
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .split(':')[0];
+  if (host === '127.0.0.1' || host === 'localhost') return 'USB / 本机回环';
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return '局域网直连';
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) {
+    return '组网直连（Tailscale/WireGuard）';
+  }
+  return url.startsWith('https://') ? '公网中转（HTTPS）' : '公网中转';
 }
 
 function MenuRow({

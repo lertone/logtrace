@@ -1,6 +1,6 @@
 [package]
 name = "agent-workbench"
-version = "0.7.1"
+version = "0.7.5"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -34,6 +34,12 @@ base64 = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 if-addrs = "0.15.0"
+aes-gcm = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+getrandom = "0.2"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
