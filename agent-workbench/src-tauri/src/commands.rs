@@ -915,6 +915,36 @@ pub fn drop_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
                 notes.push(format!("已登记项目「{}」", project.name));
             }
         } else if path.is_file() {
+            // Dropping a file onto the window means "work on this thing": if
+            // its folder is not registered yet, register it as a project so a
+            // todo can be attached to it. Only personal root folders (Desktop,
+            // Downloads, Documents, home) are skipped as too broad.
+            if let Some(parent) = path.parent() {
+                let parent_str = parent.to_string_lossy().to_string();
+                let skip = parent.parent().is_none()
+                    || dirs::home_dir().as_deref() == Some(parent)
+                    || dirs::desktop_dir().as_deref() == Some(parent)
+                    || dirs::download_dir().as_deref() == Some(parent)
+                    || dirs::document_dir().as_deref() == Some(parent);
+                let registered = projects::load_projects()
+                    .iter()
+                    .any(|p| p.path.eq_ignore_ascii_case(&parent_str));
+                if !skip && !registered {
+                    if let Ok(project) = projects::add_project(&parent_str) {
+                        let hints = detection::project_hints(&project.path);
+                        if hints.len() == 1 {
+                            let _ = projects::set_executor(&project.id, &hints[0]);
+                        }
+                        if !hints.is_empty() {
+                            let _ = crate::injector::inject(&project, &hints, false);
+                        }
+                        notes.push(format!(
+                            "已按文件所在目录登记项目「{}」",
+                            project.name
+                        ));
+                    }
+                }
+            }
             match crate::attachments::import_many(&[raw.clone()]) {
                 Ok(items) if !items.is_empty() => {
                     notes.push(format!("已导入附件「{}」", items[0].name));
@@ -957,18 +987,49 @@ pub fn append_note(
     if content.trim().is_empty() {
         return Err("内容不能为空".into());
     }
-    let project = projects::get_project(&project_id).ok_or("项目不存在")?;
     let kind = if kind == "todo" { "todo" } else { "quick_note" };
+    // Notes are a global notebook and no longer belong to a project. Todos
+    // still need one because they are executed inside a repository.
+    let project_name = if project_id.trim().is_empty() {
+        if kind == "todo" {
+            return Err("待办需要选择项目".into());
+        }
+        String::new()
+    } else {
+        projects::get_project(&project_id)
+            .ok_or("项目不存在")?
+            .name
+    };
     let entry = ledger::append_quick_note_with(
-        &project.name,
+        &project_name,
         kind,
         content.trim(),
         attachments.unwrap_or_default(),
     )?;
-    let all = ledger::load_entries();
-    let view = todos::build(&all);
-    let _ = todos::sync_project_file(&project.name, &view);
+    if !project_name.is_empty() {
+        let all = ledger::load_entries();
+        let view = todos::build(&all);
+        let _ = todos::sync_project_file(&project_name, &view);
+    }
     Ok(entry)
+}
+
+/// Global notebook check-off. Stored as a `note_update` ledger line so the
+/// note itself stays immutable and every surface can derive the latest state.
+#[tauri::command]
+pub fn set_note_status(id: String, done: bool) -> Result<(), String> {
+    let entry = crate::models::LedgerEntry {
+        kind: "note_update".into(),
+        timestamp: paths::now_iso(),
+        project: String::new(),
+        agent: "Log Trace".into(),
+        summary: String::new(),
+        todo_id: id,
+        status: if done { "done".into() } else { "open".into() },
+        source: "workbench".into(),
+        ..Default::default()
+    };
+    ledger::append_entry(&entry).map(|_| ())
 }
 
 #[tauri::command]
@@ -1209,6 +1270,19 @@ fn emit_todo_done(app: &tauri::AppHandle, todo_id: &str, project: &str, content:
         "todo-done",
         serde_json::json!({ "id": todo_id, "project": project, "content": content }),
     );
+    notify_user(app, "待办已完成", &format!("{project}：{content}"));
+}
+
+/// Windows toast so a finished/failed todo is visible while the window is in
+/// the tray. Missing notification permission must never break execution.
+fn notify_user(app: &tauri::AppHandle, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body.chars().take(180).collect::<String>())
+        .show();
 }
 
 /// Watch the project result file for GUI agents (Copilot, Doubao, IDE chats)
@@ -1693,20 +1767,30 @@ fn choose_todo_agent(
     fallback.retain(|id| !explicit.contains(id));
 
     let mut candidates = explicit;
-    if prefer_cli {
-        // Phone-triggered runs should really start work. GUI agents can only
-        // receive a clipboard prompt, so try every installed CLI first.
-        let (cli, gui): (Vec<String>, Vec<String>) = fallback
-            .into_iter()
-            .partition(|id| {
-                agents
-                    .iter()
-                    .any(|agent| &agent.id == id && agent.installed && agent.command.is_some())
-            });
-        candidates.extend(cli);
-        candidates.extend(gui);
-    } else {
-        candidates.extend(fallback);
+    if candidates.is_empty() {
+        // The project's declared executor is a user decision, not a transient
+        // preference. Keep it ahead of the CLI partition even for phone-triggered
+        // runs, otherwise a Doubao project silently opens OpenCode.
+        let declared = project.executor_agent.trim().to_string();
+        if !declared.is_empty() {
+            fallback.retain(|id| *id != declared);
+            candidates.push(declared);
+        }
+        if prefer_cli {
+            // GUI agents can only receive a clipboard prompt, so try installed
+            // CLIs next for unattended runs.
+            let (cli, gui): (Vec<String>, Vec<String>) = fallback
+                .into_iter()
+                .partition(|id| {
+                    agents
+                        .iter()
+                        .any(|agent| &agent.id == id && agent.installed && agent.command.is_some())
+                });
+            candidates.extend(cli);
+            candidates.extend(gui);
+        } else {
+            candidates.extend(fallback);
+        }
     }
 
     candidates.iter().find_map(|id| {
@@ -1848,6 +1932,11 @@ fn watch_manual_todo_exit(
             let _ = app.emit(
                 "todo-failed",
                 serde_json::json!({ "id": todo_id, "exitCode": code }),
+            );
+            notify_user(
+                &app,
+                "待办执行失败",
+                &format!("{}：Agent 退出码 {code}", project_name),
             );
             let _ = app.emit("ledger-changed", ());
             return;
@@ -4751,11 +4840,15 @@ fn widget_screen(win: &tauri::WebviewWindow) -> Option<tauri::Monitor> {
 /// The desktop component is a top-centre dynamic island: a 320×30 pill that
 /// expands downward. It is anchored to the top edge of the current monitor.
 fn place_widget(win: &tauri::WebviewWindow, _mini: bool) {
+    place_widget_sized(win, ISLAND_WIDTH, ISLAND_COLLAPSED);
+}
+
+fn place_widget_sized(win: &tauri::WebviewWindow, width: f64, height: f64) {
     let Some(monitor) = widget_screen(win) else { return };
     let scale = monitor.scale_factor();
     let gap = (6.0 * scale).round() as i32;
-    let width_px = (ISLAND_WIDTH * scale).round() as i32;
-    let _ = win.set_size(tauri::LogicalSize::new(ISLAND_WIDTH, ISLAND_COLLAPSED));
+    let width_px = (width * scale).round() as i32;
+    let _ = win.set_size(tauri::LogicalSize::new(width, height));
     let pos = monitor.position();
     let size = monitor.size();
     let x = pos.x + (size.width as i32 - width_px) / 2;
@@ -4763,9 +4856,10 @@ fn place_widget(win: &tauri::WebviewWindow, _mini: bool) {
     let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
-pub const ISLAND_WIDTH: f64 = 320.0;
-pub const ISLAND_COLLAPSED: f64 = 30.0;
-pub const ISLAND_EXPANDED: f64 = 288.0;
+pub const ISLAND_WIDTH: f64 = 260.0;
+pub const ISLAND_WIDTH_EXPANDED: f64 = 340.0;
+pub const ISLAND_COLLAPSED: f64 = 32.0;
+pub const ISLAND_EXPANDED: f64 = 360.0;
 
 pub fn place_widget_top_right(win: &tauri::WebviewWindow) {
     place_widget(win, ledger::load_config().widget_mini);
@@ -4891,12 +4985,20 @@ pub fn set_widget_expanded(app: tauri::AppHandle, expanded: bool) -> Result<(), 
     let win = app
         .get_webview_window("widget")
         .ok_or("桌面组件窗口未初始化")?;
-    let height = if expanded {
-        ISLAND_EXPANDED
-    } else {
-        ISLAND_COLLAPSED
-    };
-    let _ = win.set_size(tauri::LogicalSize::new(ISLAND_WIDTH, height));
+    // Keep the pill centred while it grows into the panel.
+    place_widget_sized(
+        &win,
+        if expanded {
+            ISLAND_WIDTH_EXPANDED
+        } else {
+            ISLAND_WIDTH
+        },
+        if expanded {
+            ISLAND_EXPANDED
+        } else {
+            ISLAND_COLLAPSED
+        },
+    );
     Ok(())
 }
 
