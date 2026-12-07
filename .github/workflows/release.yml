@@ -69,7 +69,14 @@ jobs:
           $version = (Get-Content agent-workbench/package.json -Raw | ConvertFrom-Json).version
           $dest = "LogTrace-$version-x64-setup.exe"
           Copy-Item $src.FullName $dest
-          gh release delete-asset $env:TAG $src.Name -y --repo ${{ github.repository }}
+          # GitHub 会把文件名里的空格显示成点（Log.Trace_… / Log Trace_…），
+          # 逐个匹配删除，避免 Release 里出现两个安装包。
+          $assets = gh release view $env:TAG --json assets --jq '.assets[].name'
+          foreach ($name in $assets) {
+            if ($name -ne $dest -and $name -match 'x64-setup\.exe$') {
+              gh release delete-asset $env:TAG $name -y --repo ${{ github.repository }}
+            }
+          }
           gh release upload $env:TAG $dest --clobber --repo ${{ github.repository }}
 
   android:
