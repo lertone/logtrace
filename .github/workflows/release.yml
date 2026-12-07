@@ -56,10 +56,26 @@ jobs:
           prerelease: false
           args: ""
 
+      # tauri-action 上传的是 bundle 原始文件名（Log.Trace_<版本>_x64-setup.exe）。
+      # 统一改成 README 里的 LogTrace-<版本>-x64-setup.exe，避免用户按文档找不到文件。
+      - name: 规范安装包文件名
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          $src = Get-ChildItem "agent-workbench/src-tauri/target/release/bundle/nsis/*.exe" |
+            Select-Object -First 1
+          $version = (Get-Content agent-workbench/package.json -Raw | ConvertFrom-Json).version
+          $dest = "LogTrace-$version-x64-setup.exe"
+          Copy-Item $src.FullName $dest
+          gh release delete-asset $env:TAG $src.Name -y --repo ${{ github.repository }}
+          gh release upload $env:TAG $dest --clobber --repo ${{ github.repository }}
+
   android:
     name: Android arm64 APK
     needs: desktop
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -82,18 +98,25 @@ jobs:
         working-directory: mobile-app
         run: npx expo prebuild --platform android --no-install
 
+      # GitHub 的 Linux runner 路径无空格，可直接 Gradle 构建；Windows 的
+      # 260 字符路径限制会让 ninja 在 codegen 目标上失败。
       - name: 构建 APK
-        working-directory: mobile-app
-        shell: pwsh
-        run: npm run apk
+        working-directory: mobile-app/android
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+
+      - name: 重命名 APK
+        run: |
+          VERSION=$(node -p "require('./mobile-app/app.json').expo.version")
+          mkdir -p mobile-app/dist
+          cp mobile-app/android/app/build/outputs/apk/release/app-release.apk \
+            "mobile-app/dist/LogTrace-${VERSION}-arm64.apk"
 
       - name: 上传到 Release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          gh release upload $env:TAG "mobile-app/dist/LogTrace-*-arm64.apk" --clobber --repo ${{ github.repository }}
+          gh release upload "$TAG" mobile-app/dist/LogTrace-*-arm64.apk --clobber --repo ${{ github.repository }}
 
       - name: 保存构建产物
         uses: actions/upload-artifact@v4
