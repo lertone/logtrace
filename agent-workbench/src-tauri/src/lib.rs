@@ -9,10 +9,12 @@ mod gateway;
 mod gateway_hijack;
 mod git_guard;
 mod github;
+mod history;
 mod injector;
 mod ledger;
 mod models;
 mod paths;
+mod permissions;
 mod personas;
 mod projects;
 mod relay;
@@ -177,6 +179,11 @@ pub fn run() {
             commands::scan_agent_sessions,
             commands::preview_todo_agent,
             commands::run_todo,
+            commands::stop_todo,
+            permissions::get_permissions,
+            permissions::set_permission,
+            history::list_history,
+            history::restore_history,
             commands::gateway_status,
             commands::gateway_restart,
             commands::gateway_hijack_status,

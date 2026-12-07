@@ -732,10 +732,11 @@ fn write_managed_file(file: &Path, id: &str, existing: &str, updated: &str) -> b
     if !existing.trim().is_empty() {
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
         let _ = fs::create_dir_all(paths::backups_dir());
-        let _ = fs::copy(
-            file,
-            paths::backups_dir().join(format!("global-{}-{stamp}.bak", paths::safe_name(id))),
-        );
+        let backup =
+            paths::backups_dir().join(format!("global-{}-{stamp}.bak", paths::safe_name(id)));
+        if fs::copy(file, &backup).is_ok() {
+            crate::history::record(file, &backup);
+        }
     }
     let result = if updated.trim().is_empty() {
         fs::remove_file(file)
