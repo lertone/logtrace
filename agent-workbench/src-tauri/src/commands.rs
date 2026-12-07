@@ -5325,4 +5325,34 @@ mod tests {
             0
         );
     }
+
+    #[test]
+    #[ignore]
+    fn stop_kills_recorded_process_tree() {
+        #[cfg(windows)]
+        {
+            use std::process::{Command, Stdio};
+            let mut child = Command::new("cmd")
+                .args(["/C", "ping", "-n", "120", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let scripts = paths::ledger_home().join("scripts");
+            std::fs::create_dir_all(&scripts).unwrap();
+            let pid_file = scripts.join("todo-e2e.pid");
+            std::fs::write(&pid_file, pid.to_string()).unwrap();
+            let message = stop_todo_process("e2e").unwrap();
+            println!("{message}");
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            let out = Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}")])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(!text.contains(&pid.to_string()), "process still alive");
+            let _ = child.kill();
+            let _ = std::fs::remove_file(pid_file);
+        }
+    }
 }
