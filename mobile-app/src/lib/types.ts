@@ -91,6 +91,9 @@ export interface ProjectUsage {
   project: string;
   projectId: string;
   totalTokens: number;
+  gatewayTokens?: number;
+  nativeTokens?: number;
+  nativeCalls?: number;
   inputTokens: number;
   outputTokens: number;
   calls: number;
@@ -113,6 +116,7 @@ export interface ProjectTiming {
   sessionMinutes: number;
   sessionCount: number;
   lastSessionAt: string;
+  ledgerMinutes?: number;
 }
 
 export interface DetectedAgent {
@@ -124,6 +128,8 @@ export interface DetectedAgent {
   installed: boolean;
   instructionFile: string;
   description: string;
+  /** Present when the Agent can be launched from a terminal. */
+  command?: string | null;
 }
 
 export interface Stats {

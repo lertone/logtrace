@@ -12,7 +12,6 @@ import {
   Loading,
   Screen,
   SectionTitle,
-  Sheet,
   Stat,
   useDetail,
   useToast,
@@ -28,8 +27,6 @@ export default function OverviewScreen() {
   const { show } = useToast();
   const { open: openDetail } = useDetail();
   const [noteText, setNoteText] = useState('');
-  const [noteProjectId, setNoteProjectId] = useState('');
-  const [noteSheet, setNoteSheet] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
   const [deletedNote, setDeletedNote] = useState<LedgerEntry | null>(null);
   const [noteBusy, setNoteBusy] = useState('');
@@ -57,9 +54,13 @@ export default function OverviewScreen() {
 
   const usage = snapshot.usage ?? [];
   const timing = snapshot.timing ?? [];
-  const totalTokens = usage.reduce((sum, item) => sum + item.totalTokens, 0);
+  const gatewayTokens = usage.reduce((sum, item) => sum + (item.gatewayTokens ?? 0), 0);
+  const nativeTokens = usage.reduce((sum, item) => sum + (item.nativeTokens ?? 0), 0);
   const localTokens = snapshot.projects.reduce((sum, project) => sum + project.tokens, 0);
-  const totalMinutes = timing.reduce((sum, item) => sum + item.sessionMinutes, 0);
+  const totalMinutes = timing.reduce(
+    (sum, item) => sum + (item.sessionMinutes || item.ledgerMinutes || 0),
+    0,
+  );
   const timingWithData = timing.filter((item) => item.doneTodos > 0);
   const avgMinutes = timingWithData.length
     ? Math.round(
@@ -75,17 +76,19 @@ export default function OverviewScreen() {
     .sort((a, b) => (b.lastActivity || '').localeCompare(a.lastActivity || ''))
     .slice(0, 6);
   const notes = [...snapshot.entries]
-    .filter((entry) => /note|quick/i.test(entry.kind))
+    .filter((entry) => entry.kind === 'quick_note')
     .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
-    .slice(0, 4);
-  const noteProject =
-    snapshot.projects.find((project) => project.id === noteProjectId) ?? snapshot.projects[0];
+    .slice(0, 6);
+  const noteDone = new Map<string, boolean>();
+  snapshot.entries
+    .filter((entry) => entry.kind === 'note_update' && entry.todoId)
+    .forEach((entry) => noteDone.set(String(entry.todoId), entry.status === 'done'));
 
   const submitNote = async () => {
-    if (!api || !noteProject || !noteText.trim()) return;
+    if (!api || !noteText.trim()) return;
     setSavingNote(true);
     try {
-      await api.capture(noteProject.id, noteText.trim(), 'quick_note');
+      await api.capture('', noteText.trim(), 'quick_note');
       setNoteText('');
       await refresh(true);
       show('已速记', 'ok');
@@ -93,6 +96,19 @@ export default function OverviewScreen() {
       show(e instanceof Error ? e.message : String(e), 'error');
     } finally {
       setSavingNote(false);
+    }
+  };
+
+  const toggleNote = async (note: LedgerEntry) => {
+    if (!api) return;
+    setNoteBusy(note.id);
+    try {
+      await api.setNoteStatus(note.id, !noteDone.get(note.id));
+      await refresh(true);
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setNoteBusy('');
     }
   };
 
@@ -145,36 +161,40 @@ export default function OverviewScreen() {
 
         <View style={styles.statGrid}>
           <Stat
+            compact
             label="网关 Token"
-            value={fmtTokens(totalTokens)}
+            value={fmtTokens(gatewayTokens)}
             foot={
-              usage.length
-                ? '按项目累计'
-                : localTokens > 0
-                  ? `本地会话 ${fmtTokens(localTokens)} tok（未经网关）`
+              gatewayTokens > 0
+                ? `真实经过本机网关的调用${nativeTokens > 0 ? `；另有原生日志 ${fmtTokens(nativeTokens)}` : ''}`
+                : nativeTokens > 0
+                  ? '没有请求经过网关，Token 全部来自本地 Agent 日志'
                   : '还没有经过网关的请求'
             }
             icon="flash-outline"
           />
           <Stat
+            compact
             label="项目处理时间"
             value={fmtDuration(totalMinutes)}
             foot={
               timing.reduce((sum, item) => sum + item.sessionCount, 0) > 0
-                ? '本地会话累计'
-                : '等待会话数据'
+                ? '本地会话 + 账本活动'
+                : '按账本节奏估算'
             }
             icon="time-outline"
           />
           <Stat
+            compact
             label="平均待办周期"
             value={fmtDuration(avgMinutes)}
             foot={`${snapshot.todos.filter((item) => item.status === 'done').length} 条已完成`}
             icon="pulse-outline"
           />
           <Stat
+            compact
             label="本地 Token"
-            value={fmtTokens(localTokens)}
+            value={fmtTokens(nativeTokens > 0 ? nativeTokens : localTokens)}
             foot={
               totalSessionCount > 0
                 ? `${totalSessionCount} 个本地会话 · 未经网关`
@@ -185,68 +205,9 @@ export default function OverviewScreen() {
         </View>
 
         <SectionTitle
-          title="小组件预览"
-          icon="apps-outline"
-          hint="同一份数据的小 / 中 / 大三种排版"
-        />
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 10, paddingRight: 18 }}
-        >
-          <Card style={{ width: 132, gap: 6 }}>
-            <Text style={[styles.widgetLabel, { color: palette.muted }]}>小</Text>
-            <Text style={[styles.widgetBig, { color: palette.text }]}>
-              {activeTodos.length}
-            </Text>
-            <Text style={[styles.widgetFoot, { color: palette.faint }]}>待处理待办</Text>
-          </Card>
-          <Card style={{ width: 196, gap: 6 }}>
-            <Text style={[styles.widgetLabel, { color: palette.muted }]}>中 · 速记</Text>
-            <Text style={[styles.widgetLine, { color: palette.text }]} numberOfLines={2}>
-              {notes[0]?.summary || notes[0]?.message || notes[0]?.content || '暂无速记'}
-            </Text>
-            <Text style={[styles.widgetFoot, { color: palette.faint }]}>
-              {fmtTokens(totalTokens)} tok · {fmtDuration(totalMinutes)}
-            </Text>
-          </Card>
-          <Card style={{ width: 248, gap: 6 }}>
-            <Text style={[styles.widgetLabel, { color: palette.muted }]}>大 · 工作台</Text>
-            <Text style={[styles.widgetLine, { color: palette.text }]} numberOfLines={2}>
-              {activeTodos[0]?.content || '没有待处理待办'}
-            </Text>
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Text style={[styles.widgetFoot, { color: palette.faint }]}>
-                {fmtTokens(totalTokens)} tok
-              </Text>
-              <Text style={[styles.widgetFoot, { color: palette.faint }]}>
-                {fmtDuration(totalMinutes)}
-              </Text>
-              <Text style={[styles.widgetFoot, { color: palette.faint }]}>
-                {activeTodos.length} 待办
-              </Text>
-            </View>
-          </Card>
-        </ScrollView>
-
-        <SectionTitle
           title="速记"
           icon="book-outline"
-          hint="先记下来，不打断当前任务"
-          action={
-            <Pressable
-              onPress={() => setNoteSheet(true)}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: 3, maxWidth: 150 }}
-            >
-              <Text
-                style={[styles.link, { color: palette.muted }]}
-                numberOfLines={1}
-              >
-                {noteProject ? noteProject.alias || noteProject.name : '选择项目'}
-              </Text>
-              <Ionicons name="chevron-down" size={12} color={palette.muted} />
-            </Pressable>
-          }
+          hint="全局记事本，不关联项目"
         />
         <Card style={{ gap: 8 }}>
           <View style={styles.noteRow}>
@@ -268,12 +229,12 @@ export default function OverviewScreen() {
             />
             <Pressable
               onPress={submitNote}
-              disabled={savingNote || !noteText.trim() || !noteProject}
+              disabled={savingNote || !noteText.trim()}
               style={[
                 styles.noteSend,
                 {
                   backgroundColor: palette.accent,
-                  opacity: savingNote || !noteText.trim() || !noteProject ? 0.35 : 1,
+                  opacity: savingNote || !noteText.trim() ? 0.35 : 1,
                 },
               ]}
             >
@@ -282,42 +243,62 @@ export default function OverviewScreen() {
           </View>
           {notes.length > 0 ? (
             <View>
-              {notes.map((note) => (
-                <View
-                  key={note.id}
-                  style={[styles.noteItem, { borderTopColor: palette.border }]}
-                >
-                  <Ionicons name="book-outline" size={13} color={palette.violet} />
-                  <Pressable
-                    style={{ flex: 1 }}
-                    onPress={() =>
-                      openDetail({
-                        title: '速记详情',
-                        subtitle: `${note.project || '未归属'} · ${timeAgo(note.timestamp)}`,
-                        text: note.summary || note.message || note.content || '速记',
-                      })
-                    }
+              {notes.map((note) => {
+                const done = Boolean(noteDone.get(note.id));
+                return (
+                  <View
+                    key={note.id}
+                    style={[styles.noteItem, { borderTopColor: palette.border }]}
                   >
-                    <Text
-                      style={[styles.noteText, { color: palette.muted }]}
-                      numberOfLines={1}
+                    <Pressable
+                      onPress={() => toggleNote(note)}
+                      disabled={noteBusy === note.id}
+                      hitSlop={6}
+                      style={[
+                        styles.noteCheck,
+                        { borderColor: done ? palette.ok : palette.borderStrong },
+                        done && { backgroundColor: palette.ok },
+                      ]}
                     >
-                      {note.summary || note.message || note.content || '速记'}
+                      {done ? (
+                        <Ionicons name="checkmark" size={11} color={palette.accentText} />
+                      ) : null}
+                    </Pressable>
+                    <Pressable
+                      style={{ flex: 1 }}
+                      onPress={() =>
+                        openDetail({
+                          title: '速记详情',
+                          subtitle: timeAgo(note.timestamp),
+                          text: note.summary || note.message || note.content || '速记',
+                        })
+                      }
+                    >
+                      <Text
+                        style={[
+                          styles.noteText,
+                          { color: done ? palette.faint : palette.muted },
+                          done && { textDecorationLine: 'line-through' },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {note.summary || note.message || note.content || '速记'}
+                      </Text>
+                    </Pressable>
+                    <Text style={[styles.noteTime, { color: palette.faint }]}>
+                      {timeAgo(note.timestamp)}
                     </Text>
-                  </Pressable>
-                  <Text style={[styles.noteTime, { color: palette.faint }]}>
-                    {timeAgo(note.timestamp)}
-                  </Text>
-                  <Pressable
-                    onPress={() => removeNote(note)}
-                    disabled={noteBusy === note.id}
-                    hitSlop={8}
-                    style={{ opacity: noteBusy === note.id ? 0.4 : 1 }}
-                  >
-                    <Ionicons name="trash-outline" size={14} color={palette.faint} />
-                  </Pressable>
-                </View>
-              ))}
+                    <Pressable
+                      onPress={() => removeNote(note)}
+                      disabled={noteBusy === note.id}
+                      hitSlop={8}
+                      style={{ opacity: noteBusy === note.id ? 0.4 : 1 }}
+                    >
+                      <Ionicons name="trash-outline" size={14} color={palette.faint} />
+                    </Pressable>
+                  </View>
+                );
+              })}
             </View>
           ) : null}
           {deletedNote ? (
@@ -461,41 +442,6 @@ export default function OverviewScreen() {
 
       </View>
     </Screen>
-    <Sheet visible={noteSheet} onClose={() => setNoteSheet(false)} title="速记到项目">
-      <ScrollView style={{ maxHeight: 440 }} contentContainerStyle={{ paddingBottom: 12 }}>
-        {snapshot.projects.map((project, index) => {
-          const active = project.id === noteProject?.id;
-          return (
-            <Pressable
-              key={project.id}
-              onPress={() => {
-                setNoteProjectId(project.id);
-                setNoteSheet(false);
-              }}
-              style={[
-                styles.pickRow,
-                index > 0 && {
-                  borderTopWidth: StyleSheet.hairlineWidth,
-                  borderTopColor: palette.border,
-                },
-              ]}
-            >
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={[styles.pickName, { color: palette.text }]}>
-                  {project.alias || project.name}
-                </Text>
-                <Text style={{ color: palette.faint, fontSize: 10.5 }} numberOfLines={1}>
-                  {shortPath(project.path)}
-                </Text>
-              </View>
-              {active ? (
-                <Ionicons name="checkmark-circle" size={20} color={palette.ok} />
-              ) : null}
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-    </Sheet>
     </>
   );
 }
@@ -563,7 +509,7 @@ const styles = StyleSheet.create({
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700', marginTop: 26 },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   subtitle: { fontSize: 12, marginTop: 5, lineHeight: 18 },
-  statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 18 },
+  statGrid: { flexDirection: 'row', gap: 7, marginTop: 16 },
   link: { fontSize: 11.5, fontWeight: '600' },
   projectTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   projectName: { fontSize: 14, fontWeight: '700', flex: 1 },
@@ -574,10 +520,6 @@ const styles = StyleSheet.create({
   todoDot: { width: 7, height: 7, borderRadius: 4 },
   todoText: { fontSize: 12.5, fontWeight: '500', lineHeight: 17 },
   todoMeta: { fontSize: 10.5 },
-  widgetLabel: { fontSize: 9.5, fontWeight: '700', letterSpacing: 0.4 },
-  widgetBig: { fontSize: 26, fontWeight: '800', letterSpacing: -0.6 },
-  widgetLine: { fontSize: 12, lineHeight: 17, fontWeight: '600' },
-  widgetFoot: { fontSize: 10 },
   noteRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   noteInput: {
     flex: 1,
@@ -604,6 +546,12 @@ const styles = StyleSheet.create({
   },
   noteText: { flex: 1, fontSize: 11.5 },
   noteTime: { fontSize: 10 },
-  pickRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 13 },
-  pickName: { fontSize: 13.5, fontWeight: '600' },
+  noteCheck: {
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });
