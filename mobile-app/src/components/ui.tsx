@@ -1,7 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -238,22 +240,42 @@ export function Stat({
   value,
   foot,
   icon,
+  compact,
 }: {
   label: string;
   value: string;
   foot?: string;
   icon?: IconName;
+  compact?: boolean;
 }) {
   const { palette } = useApp();
   return (
-    <View style={[styles.stat, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+    <View
+      style={[
+        styles.stat,
+        compact && styles.statCompact,
+        { backgroundColor: palette.surface, borderColor: palette.border },
+      ]}
+    >
       <View style={styles.statTop}>
-        <Text style={[styles.statLabel, { color: palette.muted }]}>{label}</Text>
-        {icon && <Ionicons name={icon} size={13} color={palette.faint} />}
+        <Text style={[styles.statLabel, { color: palette.muted }]} numberOfLines={1}>
+          {label}
+        </Text>
+        {icon && <Ionicons name={icon} size={compact ? 11 : 13} color={palette.faint} />}
       </View>
-      <Text style={[styles.statValue, { color: palette.text }]}>{value}</Text>
+      <Text
+        style={[
+          styles.statValue,
+          compact && { fontSize: 16, letterSpacing: -0.2 },
+          { color: palette.text },
+        ]}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+      >
+        {value}
+      </Text>
       {foot ? (
-        <Text style={[styles.statFoot, { color: palette.faint }]} numberOfLines={2}>
+        <Text style={[styles.statFoot, { color: palette.faint }]} numberOfLines={compact ? 1 : 2}>
           {foot}
         </Text>
       ) : null}
@@ -321,27 +343,33 @@ export function Sheet({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={[styles.backdrop, { backgroundColor: palette.overlay }]} onPress={onClose} />
-      <View
-        style={[
-          styles.sheet,
-          {
-            backgroundColor: palette.bgElev,
-            borderColor: palette.border,
-            paddingBottom: Math.max(insets.bottom, 14),
-          },
-        ]}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.sheetAvoider}
+        pointerEvents="box-none"
       >
-        <View style={styles.sheetHandle}>
-          <View style={[styles.sheetBar, { backgroundColor: palette.borderStrong }]} />
+        <View
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: palette.bgElev,
+              borderColor: palette.border,
+              paddingBottom: Math.max(insets.bottom, 14),
+            },
+          ]}
+        >
+          <View style={styles.sheetHandle}>
+            <View style={[styles.sheetBar, { backgroundColor: palette.borderStrong }]} />
+          </View>
+          <View style={styles.sheetHead}>
+            <Text style={[styles.sheetTitle, { color: palette.text }]}>{title}</Text>
+            <Pressable onPress={onClose} hitSlop={10}>
+              <Ionicons name="close" size={20} color={palette.muted} />
+            </Pressable>
+          </View>
+          {children}
         </View>
-        <View style={styles.sheetHead}>
-          <Text style={[styles.sheetTitle, { color: palette.text }]}>{title}</Text>
-          <Pressable onPress={onClose} hitSlop={10}>
-            <Ionicons name="close" size={20} color={palette.muted} />
-          </Pressable>
-        </View>
-        {children}
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -445,6 +473,8 @@ const AGENT_BRANDS: Record<string, { label: string; color: string }> = {
   cursor: { label: '⌘', color: '#3b82f6' },
   'trae-cn': { label: 'T', color: '#2f9e6f' },
   trae: { label: 'T', color: '#2f9e6f' },
+  'log trace': { label: 'L', color: '#3f3f46' },
+  logtrace: { label: 'L', color: '#3f3f46' },
   qoder: { label: 'Q', color: '#f59e0b' },
   'qoder-cn': { label: 'Q', color: '#f59e0b' },
   workbuddy: { label: 'W', color: '#8b5cf6' },
@@ -470,6 +500,7 @@ export function AgentBadge({
   name?: string;
   size?: number;
 }) {
+  if (!id && !name) return null;
   const key = (id || name || '').toLowerCase();
   const brand =
     AGENT_BRANDS[key] ||
@@ -584,6 +615,7 @@ const styles = StyleSheet.create({
     padding: space.md,
     gap: 5,
   },
+  statCompact: { minWidth: 0, padding: 9, gap: 3, borderRadius: radius.md },
   statTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   statLabel: { fontSize: 11, fontWeight: '500' },
   statValue: { fontSize: 21, fontWeight: '700', letterSpacing: -0.3 },
@@ -600,6 +632,7 @@ const styles = StyleSheet.create({
   emptyTitle: { fontSize: 14, fontWeight: '600' },
   emptyHint: { fontSize: 12, textAlign: 'center', lineHeight: 18, paddingHorizontal: 22 },
   backdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  sheetAvoider: { flex: 1 },
   sheet: {
     position: 'absolute',
     left: 0,

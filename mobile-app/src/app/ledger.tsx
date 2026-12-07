@@ -1,6 +1,14 @@
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Card, Chip, EmptyState, Loading, Screen } from '../components/ui';
+import {
+  AgentBadge,
+  Card,
+  Chip,
+  EmptyState,
+  Loading,
+  Screen,
+  useDetail,
+} from '../components/ui';
 import { timeAgo } from '../lib/format';
 import { useApp } from '../lib/store';
 import { radius } from '../lib/theme';
@@ -9,10 +17,11 @@ const KINDS = ['全部', '任务', '提交', '安全', '速记'] as const;
 
 export default function LedgerScreen() {
   const { snapshot, palette, syncing, refresh } = useApp();
+  const { open: openDetail } = useDetail();
   const [kind, setKind] = useState<(typeof KINDS)[number]>('全部');
 
   const entries = useMemo(() => {
-    const list = snapshot?.entries ?? [];
+    const list = (snapshot?.entries ?? []).filter((entry) => entry.kind !== 'note_update');
     if (kind === '全部') return list;
     return list.filter((entry) => {
       if (kind === '任务') return entry.kind.includes('agent') || entry.kind.includes('todo');
@@ -65,7 +74,18 @@ export default function LedgerScreen() {
         ) : (
           <View style={{ gap: 8 }}>
             {entries.slice(0, 120).map((entry) => (
-              <Card key={entry.id} style={{ padding: 13, gap: 5 }}>
+              <Card
+                key={entry.id}
+                style={{ padding: 13, gap: 5 }}
+                onPress={() =>
+                  openDetail({
+                    title: entry.kind || '账本记录',
+                    subtitle: `${entry.project || '未归属'} · ${timeAgo(entry.timestamp)}`,
+                    text:
+                      entry.summary || entry.message || entry.content || '无摘要',
+                  })
+                }
+              >
                 <View style={styles.top}>
                   <Chip label={entry.kind || 'record'} />
                   <Text style={[styles.time, { color: palette.faint }]}>
@@ -75,10 +95,13 @@ export default function LedgerScreen() {
                 <Text style={[styles.summary, { color: palette.text }]} numberOfLines={5}>
                   {entry.summary || entry.message || entry.content || '无摘要'}
                 </Text>
-                <Text style={[styles.meta, { color: palette.faint }]}>
-                  {entry.project} · {entry.agent || '未知 Agent'}
-                  {entry.versionTag ? ` · ${entry.versionTag}` : ''}
-                </Text>
+                <View style={styles.metaRow}>
+                  <AgentBadge id={entry.agent} name={entry.agent} size={14} />
+                  <Text style={[styles.meta, { color: palette.faint }]}>
+                    {entry.project} · {entry.agent || '未知 Agent'}
+                    {entry.versionTag ? ` · ${entry.versionTag}` : ''}
+                  </Text>
+                </View>
                 {entry.filesTouched?.length > 0 ? (
                   <Text style={[styles.files, { color: palette.faint }]} numberOfLines={2}>
                     {entry.filesTouched.slice(0, 5).join(' · ')}
@@ -102,6 +125,7 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   time: { fontSize: 10 },
   summary: { fontSize: 12.5, lineHeight: 18 },
-  meta: { fontSize: 10.5 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  meta: { fontSize: 10.5, flexShrink: 1 },
   files: { fontSize: 10, lineHeight: 15 },
 });

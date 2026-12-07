@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import {
+  AgentBadge,
   Btn,
   Card,
   Chip,
@@ -239,12 +240,18 @@ export default function PersonasScreen() {
 
                   <View style={styles.agentRow}>
                     {pool.agents.map((agentId) => (
-                      <Chip
+                      <View
                         key={agentId}
-                        label={agents.find((agent) => agent.id === agentId)?.name || agentId}
-                        tone="violet"
-                        icon="hardware-chip-outline"
-                      />
+                        style={[
+                          styles.agentTag,
+                          { backgroundColor: palette.violetSoft, borderColor: palette.border },
+                        ]}
+                      >
+                        <AgentBadge id={agentId} size={13} />
+                        <Text style={{ color: palette.violet, fontSize: 10.5, fontWeight: '600' }}>
+                          {agents.find((agent) => agent.id === agentId)?.name || agentId}
+                        </Text>
+                      </View>
                     ))}
                     <Pressable onPress={() => setAssignPool(pool)} style={styles.addAgent}>
                       <Ionicons name="add" size={13} color={palette.muted} />
@@ -331,7 +338,10 @@ export default function PersonasScreen() {
                   ]}
                 >
                   <View style={{ flex: 1, gap: 2 }}>
-                    <Text style={[styles.agentName, { color: palette.text }]}>{agent.name}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                      <AgentBadge id={agent.id} name={agent.name} size={18} />
+                      <Text style={[styles.agentName, { color: palette.text }]}>{agent.name}</Text>
+                    </View>
                     <Text style={{ color: palette.faint, fontSize: 10.5 }}>
                       {currentPool ? `当前：${currentPool}` : '未分配'}
                     </Text>
@@ -422,6 +432,15 @@ const styles = StyleSheet.create({
   poolMeta: { fontSize: 10.5 },
   iconBtn: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
   agentRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  agentTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   addAgent: {
     flexDirection: 'row',
     alignItems: 'center',

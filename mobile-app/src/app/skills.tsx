@@ -2,9 +2,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
+  AgentBadge,
   Btn,
   Card,
-  Chip,
   EmptyState,
   Loading,
   Screen,
@@ -171,11 +171,20 @@ export default function SkillsScreen() {
                       <Text style={{ color: palette.faint, fontSize: 10.5 }}>未分配 Agent</Text>
                     ) : (
                       skill.agents.map((agentId) => (
-                        <Chip
+                        <View
                           key={agentId}
-                          label={agents.find((agent) => agent.id === agentId)?.name || agentId}
-                          tone="violet"
-                        />
+                          style={[
+                            styles.agentTag,
+                            { backgroundColor: palette.violetSoft, borderColor: palette.border },
+                          ]}
+                        >
+                          <AgentBadge id={agentId} size={13} />
+                          <Text
+                            style={{ color: palette.violet, fontSize: 10.5, fontWeight: '600' }}
+                          >
+                            {agents.find((agent) => agent.id === agentId)?.name || agentId}
+                          </Text>
+                        </View>
                       ))
                     )}
                     <Pressable onPress={() => setAssignSkill(skill)} style={styles.assign}>
@@ -275,7 +284,10 @@ export default function SkillsScreen() {
                   ]}
                 >
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.agentName, { color: palette.text }]}>{agent.name}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                      <AgentBadge id={agent.id} name={agent.name} size={18} />
+                      <Text style={[styles.agentName, { color: palette.text }]}>{agent.name}</Text>
+                    </View>
                   </View>
                   <Ionicons
                     name={attached ? 'checkmark-circle' : 'ellipse-outline'}
@@ -301,6 +313,15 @@ const styles = StyleSheet.create({
   desc: { fontSize: 11.5, lineHeight: 17 },
   trigger: { fontSize: 10.5, lineHeight: 15 },
   agentRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  agentTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   assign: {
     flexDirection: 'row',
     alignItems: 'center',

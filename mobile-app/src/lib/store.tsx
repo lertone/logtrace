@@ -87,7 +87,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
         : null,
     [session],
   );
-  const palette = useMemo(() => paletteFor(mode), [mode]);
+  // The pairing/login experience is always dark; the saved light theme only
+  // applies after a session exists, so returning to login never renders
+  // light-gray copy on a light background.
+  const palette = useMemo(() => paletteFor(session ? mode : 'dark'), [mode, session]);
+
+  // Keep the Android home-screen widget fed with the latest snapshot.
+  useEffect(() => {
+    if (!snapshot || Platform.OS !== 'android') return;
+    let alive = true;
+    (async () => {
+      try {
+        const { buildWidgetData, writeWidgetData, WIDGET_NAME } = await import('../widget/data');
+        const data = buildWidgetData(snapshot);
+        await writeWidgetData(data);
+        if (!alive) return;
+        const { requestWidgetUpdate } = await import('react-native-android-widget');
+        const { LogTraceWidget } = await import('../widget/LogTraceWidget');
+        await requestWidgetUpdate({
+          widgetName: WIDGET_NAME,
+          renderWidget: () => <LogTraceWidget data={data} />,
+        });
+      } catch {
+        // The widget is optional; a failure must never break syncing.
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [snapshot]);
 
   useEffect(() => {
     mounted.current = true;
