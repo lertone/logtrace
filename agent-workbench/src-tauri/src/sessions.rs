@@ -361,7 +361,10 @@ fn sum_workbuddy_tokens(path: &Path) -> i64 {
             .get("rawUsage")
             .and_then(|usage| usage.get("total_tokens"))
             .and_then(|x| x.as_i64());
-        total += usage_total.or(raw_total).unwrap_or(0);
+        // WorkBuddy writes the session's cumulative counter on every step, so
+        // the last value is the session total. Summing lines multiplied one
+        // 200k-token session into billions of fake tokens.
+        total = total.max(usage_total.or(raw_total).unwrap_or(0));
     });
     total
 }
@@ -1832,7 +1835,7 @@ mod tests {
     }
 
     #[test]
-    fn workbuddy_and_cindy_usage_totals_are_summed() {
+    fn workbuddy_uses_last_cumulative_total_and_cindy_sums_messages() {
         let workbuddy = std::env::temp_dir().join("logtrace-workbuddy-test.jsonl");
         fs::write(
             &workbuddy,
@@ -1842,7 +1845,8 @@ mod tests {
 "#,
         )
         .unwrap();
-        assert_eq!(sum_workbuddy_tokens(&workbuddy), 150);
+        // WorkBuddy repeats a cumulative counter; only the largest counts.
+        assert_eq!(sum_workbuddy_tokens(&workbuddy), 100);
         let _ = fs::remove_file(&workbuddy);
 
         let cindy = std::env::temp_dir().join("logtrace-cindy-test.jsonl");

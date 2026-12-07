@@ -184,11 +184,42 @@ pub fn today() -> (usize, i64, usize) {
 }
 
 fn project_id_of(name: &str, known: &[(String, String)]) -> String {
+    let mut matches = known
+        .iter()
+        .filter(|(project_name, _)| project_name == name)
+        .map(|(_, id)| id.clone());
+    match (matches.next(), matches.next()) {
+        // Duplicate project names exist (two "new-chat" folders). Without a
+        // path there is no safe way to pick one, so leave the id empty rather
+        // than attributing the same usage to several cards.
+        (Some(id), None) => id,
+        _ => String::new(),
+    }
+}
+
+fn normalize_path(raw: &str) -> String {
+    raw.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// Native sessions only know their cwd. Resolve it to a registered project by
+/// longest path prefix so a Codex/Claude session inside a project is attributed
+/// to that project's canonical name and id, not to a colliding folder name.
+fn project_for_path<'a>(
+    cwd: &str,
+    known: &'a [crate::models::Project],
+) -> Option<&'a crate::models::Project> {
+    let cwd_norm = normalize_path(cwd);
+    if cwd_norm.is_empty() {
+        return None;
+    }
     known
         .iter()
-        .find(|(project_name, _)| project_name == name)
-        .map(|(_, id)| id.clone())
-        .unwrap_or_default()
+        .filter(|project| {
+            let base = normalize_path(&project.path);
+            !base.is_empty()
+                && (cwd_norm == base || cwd_norm.starts_with(&format!("{base}\\")))
+        })
+        .max_by_key(|project| normalize_path(&project.path).len())
 }
 
 pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
@@ -364,15 +395,25 @@ fn merge_native_usage(out: &mut Vec<ProjectUsage>, min_date: Option<&str>) {
                 continue;
             }
         }
-        let project = if !session.project.trim().is_empty() {
-            session.project.clone()
-        } else if !session.cwd.trim().is_empty() {
-            std::path::Path::new(&session.cwd)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        } else {
-            String::new()
+        // Prefer the registered project that owns this cwd. Falling back to the
+        // folder's leaf name is only safe when no path match exists, because
+        // duplicate names (e.g. two "new-chat" folders) would otherwise make
+        // every same-named card claim the same session total.
+        let (project, project_id) = match project_for_path(&session.cwd, &known) {
+            Some(item) => (item.name.clone(), item.id.clone()),
+            None => {
+                let fallback = if !session.project.trim().is_empty() {
+                    session.project.clone()
+                } else if !session.cwd.trim().is_empty() {
+                    std::path::Path::new(&session.cwd)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                (fallback, String::new())
+            }
         };
         if project.is_empty() {
             continue;
@@ -385,11 +426,6 @@ fn merge_native_usage(out: &mut Vec<ProjectUsage>, min_date: Option<&str>) {
         if gateway_keys.contains(&(project.clone(), agent.clone())) {
             continue;
         }
-        let project_id = known
-            .iter()
-            .find(|item| item.name == project)
-            .map(|item| item.id.clone())
-            .unwrap_or_default();
         let index = match out.iter().position(|usage| usage.project == project) {
             Some(index) => index,
             None => {
@@ -535,8 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_keeps_project_totals_across_agent_handover() {
-        let calls = vec![
+    fn summary_keeps_project_totals_across_agent_handover() {        let calls = vec![
             call("demo", "Claude Code", 100, 50, true),
             call("demo", "Codex", 200, 80, true),
             LlmCall {
@@ -556,5 +591,41 @@ mod tests {
         assert_eq!(demo.unobserved_calls, 1);
         assert_eq!(demo.agents.len(), 3);
         assert_eq!(demo.agents[0].agent, "Codex");
+    }
+
+    fn project(id: &str, name: &str, path: &str) -> crate::models::Project {
+        crate::models::Project {
+            id: id.into(),
+            name: name.into(),
+            path: path.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn duplicate_project_names_get_no_name_based_id() {
+        let known = vec![
+            ("new-chat".to_string(), "p1".to_string()),
+            ("new-chat".to_string(), "p2".to_string()),
+            ("Log Trace".to_string(), "p3".to_string()),
+        ];
+        assert_eq!(project_id_of("new-chat", &known), "");
+        assert_eq!(project_id_of("Log Trace", &known), "p3");
+    }
+
+    #[test]
+    fn native_session_is_attributed_by_longest_path() {
+        let projects = vec![
+            project("p1", "new-chat", r"C:\Users\HP\Doubao\chats\2026-11-13\new-chat"),
+            project("p2", "new-chat", r"C:\Users\HP\Doubao\chats\2026-11-08\new-chat"),
+            project("p3", "Log Trace", r"C:\Users\HP\Desktop\Log Trace"),
+        ];
+        let hit = project_for_path(
+            r"c:\users\hp\doubao\chats\2026-11-08\new-chat\src",
+            &projects,
+        )
+        .expect("path should resolve");
+        assert_eq!(hit.id, "p2");
+        assert!(project_for_path(r"C:\Users\HP\Desktop\Other", &projects).is_none());
     }
 }

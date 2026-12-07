@@ -56,10 +56,29 @@ function heatLevel(value: number, max: number): number {
   return 5;
 }
 
-function projectTokens(project: { id: string; name: string; tokens: number }, usage: ProjectUsage[]) {
-  const item = usage.find(
-    (row) => row.projectId === project.id || row.project === project.name,
-  );
+/**
+ * Attribute a usage row to a registered project. Ids are authoritative; a
+ * name match is only accepted when the name is unique, because two projects
+ * can share a folder name (two "new-chat" directories) and would otherwise
+ * both display the same native session total.
+ */
+function usageForProject(
+  project: { id: string; name: string },
+  usage: ProjectUsage[],
+  projects: { name: string }[],
+) {
+  const byId = usage.find((row) => row.projectId && row.projectId === project.id);
+  if (byId) return byId;
+  if (projects.filter((item) => item.name === project.name).length !== 1) return undefined;
+  return usage.find((row) => !row.projectId && row.project === project.name);
+}
+
+function projectTokens(
+  project: { id: string; name: string; tokens: number },
+  usage: ProjectUsage[],
+  projects: { name: string }[],
+) {
+  const item = usageForProject(project, usage, projects);
   if (item && item.totalTokens > 0) {
     const gateway = item.gatewayTokens ?? item.totalTokens;
     const native = item.nativeTokens ?? 0;
@@ -158,7 +177,10 @@ export function Usage({
   const ranked = useMemo(
     () =>
       snapshot.projects
-        .map((project) => ({ project, ...projectTokens(project, usage) }))
+        .map((project) => ({
+          project,
+          ...projectTokens(project, usage, snapshot.projects),
+        }))
         .sort((a, b) => b.tokens - a.tokens),
     [snapshot.projects, usage],
   );
@@ -214,7 +236,9 @@ export function Usage({
             (project && (item.projectId === project.id || item.project === project.name)) ||
             item.project === todo.project,
         );
-        const measured = project ? projectTokens(project, usage) : { tokens: 0, source: "—" as const };
+        const measured = project
+          ? projectTokens(project, usage, snapshot.projects)
+          : { tokens: 0, source: "—" as const };
         const doneCount = Math.max(0, timingItem?.doneTodos ?? 0);
         const estTokens = doneCount > 0 ? Math.round(measured.tokens / doneCount) : 0;
         const actual = byTask.get(todo.id);
@@ -310,7 +334,7 @@ export function Usage({
               {hijackBusy ? "处理中…" : hijack.enabled ? "关闭接管" : "开启接管"}
             </button>
           </span>
-          <span className="stat-num">{fmtTokens(totalTokens)}</span>
+          <span className="stat-num">{fmtTokens(gatewayTotal)}</span>
           <span className="stat-seg-foot">
             {nativeTotal > 0
               ? `网关 ${fmtTokens(gatewayTotal)} + 原生日志 ${fmtTokens(nativeTotal)}`
@@ -664,15 +688,11 @@ export function Usage({
             {snapshot.projects
               .filter((project) => {
                 if (agentFilter === "all") return true;
-                const item = usage.find(
-                  (row) => row.projectId === project.id || row.project === project.name,
-                );
+                const item = usageForProject(project, usage, snapshot.projects);
                 return !!item?.agents.some((agent) => agent.agent === agentFilter);
               })
               .map((project) => {
-              const usageItem = usage.find(
-                (item) => item.projectId === project.id || item.project === project.name,
-              );
+              const usageItem = usageForProject(project, usage, snapshot.projects);
               const timingItem = timing.find(
                 (item) => item.projectId === project.id || item.project === project.name,
               );
