@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="560" viewBox="0 0 1600 560" role="img" aria-label="Log Trace — 本地优先的 Agent 记账与项目工作台">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a0a0c"/>
+      <stop offset="0.55" stop-color="#101013"/>
+      <stop offset="1" stop-color="#0b0b0e"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.18" cy="0.2" r="0.7">
+      <stop offset="0" stop-color="#3b82f6" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#3b82f6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0.88" cy="0.85" r="0.6">
+      <stop offset="0" stop-color="#22c55e" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#22c55e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#17171b"/>
+      <stop offset="1" stop-color="#101014"/>
+    </linearGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" fill="none" stroke="#ffffff" stroke-opacity="0.035"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="560" fill="url(#bg)"/>
+  <rect width="1600" height="560" fill="url(#grid)"/>
+  <rect width="1600" height="560" fill="url(#glow)"/>
+  <rect width="1600" height="560" fill="url(#glow2)"/>
+
+  <!-- logo -->
+  <g transform="translate(96,112)">
+    <rect width="108" height="108" rx="28" fill="#1b1b1f" stroke="#2a2a31"/>
+    <rect x="30" y="64" width="10" height="20" rx="5" fill="#ffffff"/>
+    <rect x="49" y="46" width="10" height="38" rx="5" fill="#ffffff"/>
+    <rect x="68" y="28" width="10" height="56" rx="5" fill="#ffffff"/>
+  </g>
+
+  <text x="96" y="300" fill="#f5f5f7" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="76" font-weight="800" letter-spacing="-2.5">Log Trace</text>
+  <text x="98" y="348" fill="#a1a1aa" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="25" font-weight="500">本地优先的 Agent 记账与项目工作台</text>
+
+  <g font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="17" font-weight="600">
+    <g transform="translate(98,392)">
+      <rect width="128" height="40" rx="20" fill="#1c1c21" stroke="#303038"/>
+      <text x="27" y="26" fill="#e4e4e7">Windows x64</text>
+    </g>
+    <g transform="translate(240,392)">
+      <rect width="112" height="40" rx="20" fill="#122019" stroke="#1f3a2b"/>
+      <text x="24" y="26" fill="#86efac">Android</text>
+    </g>
+    <g transform="translate(366,392)">
+      <rect width="122" height="40" rx="20" fill="#1c1c21" stroke="#303038"/>
+      <text x="24" y="26" fill="#e4e4e7">Local-first</text>
+    </g>
+    <g transform="translate(502,392)">
+      <rect width="86" height="40" rx="20" fill="#1c1c21" stroke="#303038"/>
+      <text x="27" y="26" fill="#e4e4e7">MIT</text>
+    </g>
+  </g>
+
+  <!-- right: ledger cards -->
+  <g transform="translate(880,96)">
+    <rect width="620" height="368" rx="26" fill="url(#card)" stroke="#26262d"/>
+    <rect x="1" y="1" width="618" height="40" rx="25" fill="#141418"/>
+    <circle cx="26" cy="21" r="5" fill="#2d2d34"/>
+    <circle cx="44" cy="21" r="5" fill="#2d2d34"/>
+    <circle cx="62" cy="21" r="5" fill="#2d2d34"/>
+
+    <text x="28" y="86" fill="#71717a" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="15" font-weight="600">PROJECTS</text>
+    <text x="28" y="120" fill="#f4f4f5" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="25" font-weight="700">9 个项目 · 154 条记录</text>
+
+    <g transform="translate(28,142)">
+      <rect width="564" height="58" rx="14" fill="#17171b" stroke="#26262d"/>
+      <rect x="14" y="20" width="18" height="18" rx="6" fill="#1d4ed8"/>
+      <text x="46" y="26" fill="#e4e4e7" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="15" font-weight="600">Log Trace</text>
+      <text x="46" y="44" fill="#71717a" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="12">12 分钟前 · 3 个 Agent 已安装</text>
+      <text x="486" y="35" fill="#86efac" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="700">进行中</text>
+    </g>
+
+    <g transform="translate(28,212)">
+      <rect width="564" height="58" rx="14" fill="#17171b" stroke="#26262d"/>
+      <rect x="14" y="20" width="18" height="18" rx="6" fill="#0f766e"/>
+      <text x="46" y="26" fill="#e4e4e7" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="15" font-weight="600">科普视频2创</text>
+      <text x="46" y="44" fill="#71717a" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="12">WorkBuddy · 原生 Token 已归因</text>
+      <text x="512" y="35" fill="#a1a1aa" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="700">已完成</text>
+    </g>
+
+    <g transform="translate(28,282)">
+      <rect width="564" height="58" rx="14" fill="#17171b" stroke="#26262d"/>
+      <rect x="14" y="20" width="18" height="18" rx="6" fill="#7c3aed"/>
+      <text x="46" y="26" fill="#e4e4e7" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="15" font-weight="600">数据库作业平台</text>
+      <text x="46" y="44" fill="#71717a" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="12">豆包 · 按 cwd 归属，不再串项目</text>
+      <text x="512" y="35" fill="#a1a1aa" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="700">待办</text>
+    </g>
+  </g>
+
+  <text x="98" y="500" fill="#52525b" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="15">Agent ledger · Local gateway · Phone companion · Windows tray</text>
+</svg>
