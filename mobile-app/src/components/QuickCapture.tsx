@@ -1,0 +1,219 @@
+import { Ionicons } from '@expo/vector-icons';
+import { usePathname } from 'expo-router';
+import { useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Btn, Sheet, useToast } from './ui';
+import { useApp } from '../lib/store';
+import { radius } from '../lib/theme';
+
+type Kind = 'quick_note' | 'todo';
+
+/**
+ * Global "+" entry shown on every screen. It opens the same quick-capture
+ * sheet everywhere and writes either a note or a todo into the selected
+ * project, mirroring the strip of the desktop quick-capture box.
+ */
+export function QuickCaptureFab() {
+  const pathname = usePathname();
+  const insets = useSafeAreaInsets();
+  const { snapshot, palette, api, refresh } = useApp();
+  const { show } = useToast();
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState<Kind>('todo');
+  const [projectId, setProjectId] = useState('');
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const project = useMemo(
+    () => snapshot?.projects.find((item) => item.id === projectId) ?? snapshot?.projects[0],
+    [snapshot?.projects, projectId],
+  );
+
+  if (!snapshot || !api || pathname.startsWith('/pair')) return null;
+
+  const start = () => {
+    setProjectId(snapshot.projects[0]?.id || '');
+    setText('');
+    setOpen(true);
+  };
+
+  const submit = async () => {
+    if (!text.trim()) return;
+    if (kind === 'todo' && !project) return;
+    setSaving(true);
+    try {
+      await api.capture(kind === 'todo' ? project?.id || '' : '', text.trim(), kind);
+      await refresh(true);
+      setOpen(false);
+      show(kind === 'todo' ? '已写入待办' : '已速记', 'ok');
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <Pressable
+        onPress={start}
+        style={({ pressed }) => [
+          styles.fab,
+          {
+            bottom: insets.bottom + 72,
+            backgroundColor: palette.accent,
+            opacity: pressed ? 0.85 : 1,
+            transform: [{ scale: pressed ? 0.95 : 1 }],
+          },
+        ]}
+        accessibilityLabel="速记或新建待办"
+      >
+        <Ionicons name="add" size={27} color={palette.accentText} />
+      </Pressable>
+
+      <Sheet visible={open} onClose={() => setOpen(false)} title="快速登记">
+        <ScrollView contentContainerStyle={{ paddingBottom: 10 }} keyboardShouldPersistTaps="handled">
+          <View style={styles.kinds}>
+            {(
+              [
+                { key: 'todo', label: '待办', icon: 'checkbox-outline' },
+                { key: 'quick_note', label: '速记', icon: 'book-outline' },
+              ] as const
+            ).map((item) => {
+              const active = kind === item.key;
+              return (
+                <Pressable
+                  key={item.key}
+                  onPress={() => setKind(item.key)}
+                  style={[
+                    styles.kind,
+                    {
+                      backgroundColor: active ? palette.accent : palette.surface2,
+                      borderColor: active ? palette.accent : palette.border,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={item.icon}
+                    size={14}
+                    color={active ? palette.accentText : palette.muted}
+                  />
+                  <Text
+                    style={{
+                      color: active ? palette.accentText : palette.muted,
+                      fontSize: 12,
+                      fontWeight: '600',
+                    }}
+                  >
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {kind === 'todo' ? (
+            <>
+              <Text style={[styles.label, { color: palette.muted }]}>项目</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 7, paddingBottom: 2 }}
+              >
+                {snapshot.projects.map((item) => {
+                  const active = item.id === project?.id;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      onPress={() => setProjectId(item.id)}
+                      style={[
+                        styles.project,
+                        {
+                          backgroundColor: active ? palette.accent : palette.surface2,
+                          borderColor: active ? palette.accent : palette.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: active ? palette.accentText : palette.muted,
+                          fontSize: 11,
+                          fontWeight: '600',
+                        }}
+                      >
+                        {item.alias || item.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </>
+          ) : null}
+
+          <Text style={[styles.label, { color: palette.muted }]}>内容</Text>
+          <TextInput
+            value={text}
+            onChangeText={setText}
+            placeholder={kind === 'todo' ? '写一条待办…' : '随手记一条…'}
+            placeholderTextColor={palette.faint}
+            multiline
+            autoFocus
+            style={[
+              styles.input,
+              {
+                backgroundColor: palette.surface2,
+                borderColor: palette.border,
+                color: palette.text,
+              },
+            ]}
+          />
+          <Btn
+            title={saving ? '写入中…' : kind === 'todo' ? '写入待办' : '保存速记'}
+            onPress={submit}
+            disabled={saving || !text.trim() || (kind === 'todo' && !project)}
+          />
+        </ScrollView>
+      </Sheet>
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  fab: {
+    position: 'absolute',
+    right: 18,
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 14,
+    elevation: 9,
+  },
+  kinds: { flexDirection: 'row', gap: 8, marginBottom: 4 },
+  kind: {
+    flex: 1,
+    height: 40,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  label: { fontSize: 11.5, fontWeight: '600', marginTop: 10, marginBottom: 6 },
+  project: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, borderWidth: 1 },
+  input: {
+    minHeight: 96,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13.5,
+    textAlignVertical: 'top',
+    marginBottom: 12,
+  },
+});
