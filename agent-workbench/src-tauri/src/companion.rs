@@ -10,7 +10,6 @@ use crate::commands;
 use crate::ledger;
 use crate::paths;
 use crate::projects;
-use crate::todos;
 use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
@@ -1088,12 +1087,12 @@ fn dispatch(
                 respond_json(request, 400, Some(auth), json!({ "error": "todo_id is required" }));
                 return;
             }
-            match todos::update(todo_id, "failed", None) {
-                Ok(()) => respond_json(
+            match crate::commands::stop_todo_process(todo_id) {
+                Ok(message) => respond_json(
                     request,
                     200,
                     Some(auth),
-                    json!({ "ok": true, "message": "待办已标记为失败；系统终端里的进程请手动关闭" }),
+                    json!({ "ok": true, "message": message }),
                 ),
                 Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
@@ -1488,5 +1487,61 @@ mod tests {
             .decrypt(Nonce::from_slice(iv), ciphertext)
             .unwrap();
         assert_eq!(plain, br#"{"ok":true}"#);
+    }
+
+    #[test]
+    fn tampered_body_or_nonce_is_rejected() {
+        let secret = B64
+            .decode("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA")
+            .unwrap();
+        let nonce = "abcdefghijklmnopqrstuv";
+        let body = b"AAECAwQFBgcICQoLSn-s3-FbF_n_Qp3PgUGYOIhpLjd9sU90txu99hVjYCfO";
+        let signature = "LtRIORHrSR75PUHk44avvrijArPReUQM1aB1i4eK5ic";
+        let mut tampered = body.to_vec();
+        tampered[0] ^= 1;
+        assert!(!verify_signature(
+            &secret,
+            "POST",
+            "/companion/v1/capture",
+            "1700000000000",
+            nonce,
+            &tampered,
+            signature
+        ));
+        assert!(!verify_signature(
+            &secret,
+            "POST",
+            "/companion/v1/other",
+            "1700000000000",
+            nonce,
+            body,
+            signature
+        ));
+        // A different nonce derives a different AES key, so decryption fails.
+        assert!(decrypt_request(&secret, "zzzzzzzzzzzzzzzzzzzzzz", body).is_none());
+    }
+
+    #[test]
+    fn response_nonce_is_required_for_decryption() {
+        let secret = B64
+            .decode("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA")
+            .unwrap();
+        let (nonce, packed) = encrypt_response(&secret, br#"{"ok":true}"#).unwrap();
+        // Request and response use different HKDF info strings, so a response
+        // body must never decrypt as a request body.
+        assert!(decrypt_request(&secret, &nonce, packed.as_bytes()).is_none());
+        let plain = decrypt_response_for_test(&secret, &nonce, packed.as_bytes()).unwrap();
+        assert_eq!(plain, br#"{"ok":true}"#);
+    }
+
+    fn decrypt_response_for_test(secret: &[u8], nonce: &str, body: &[u8]) -> Option<Vec<u8>> {
+        let packed = B64.decode(String::from_utf8_lossy(body).trim()).ok()?;
+        if packed.len() < 12 + 16 {
+            return None;
+        }
+        let (iv, ciphertext) = packed.split_at(12);
+        let key = derive_key(secret, nonce.as_bytes(), b"logtrace-response-v1")?;
+        let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+        cipher.decrypt(Nonce::from_slice(iv), ciphertext).ok()
     }
 }
