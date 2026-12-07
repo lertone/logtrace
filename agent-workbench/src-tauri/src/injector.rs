@@ -678,6 +678,15 @@ fn global_persona_block(agent_id: &str) -> String {
 
 fn sync_instruction_file(file: &Path, id: &str, block: &str) -> bool {
     let existing = fs::read_to_string(file).unwrap_or_default();
+    let Some(updated) = replace_managed_block(&existing, block) else {
+        return false;
+    };
+    write_managed_file(file, id, &existing, &updated)
+}
+
+/// Insert/replace the managed block at the top of a text file. Returns `None`
+/// when nothing changes (no block present and nothing to add).
+fn replace_managed_block(existing: &str, block: &str) -> Option<String> {
     let updated = if let Some(start) = existing.find(GLOBAL_MARKER_START) {
         let end = existing[start..]
             .find(GLOBAL_MARKER_END)
@@ -706,15 +715,20 @@ fn sync_instruction_file(file: &Path, id: &str, block: &str) -> bool {
         }
         text
     } else if block.is_empty() {
-        return false;
+        return None;
     } else if existing.trim().is_empty() {
         block.to_string()
     } else {
         format!("{block}\n\n{}", existing.trim_start())
     };
     if updated == existing {
-        return false;
+        None
+    } else {
+        Some(updated)
     }
+}
+
+fn write_managed_file(file: &Path, id: &str, existing: &str, updated: &str) -> bool {
     if !existing.trim().is_empty() {
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
         let _ = fs::create_dir_all(paths::backups_dir());
@@ -732,6 +746,36 @@ fn sync_instruction_file(file: &Path, id: &str, block: &str) -> bool {
         fs::write(file, updated)
     };
     result.is_ok()
+}
+
+/// WorkBuddy's SOUL.md starts with YAML frontmatter (`title: SOUL.md`).
+/// Prepending the managed block would break that frontmatter, so inject it
+/// into the body instead.
+fn sync_soul_file(file: &Path, id: &str, block: &str) -> bool {
+    let existing = fs::read_to_string(file).unwrap_or_default();
+    let (front, body) = split_yaml_frontmatter(&existing);
+    let Some(updated_body) = replace_managed_block(body, block) else {
+        return false;
+    };
+    let updated = if front.is_empty() {
+        updated_body
+    } else if updated_body.trim().is_empty() {
+        front.trim_end().to_string()
+    } else {
+        format!("{}\n\n{}", front.trim_end(), updated_body)
+    };
+    write_managed_file(file, id, &existing, &updated)
+}
+
+fn split_yaml_frontmatter(text: &str) -> (&str, &str) {
+    if !text.starts_with("---") {
+        return ("", text);
+    }
+    let Some(rel) = text[3..].find("\n---") else {
+        return ("", text);
+    };
+    let end = 3 + rel + 4;
+    (text[..end].trim_end(), text[end..].trim_start_matches('\n'))
 }
 
 /// Write the managed persona block into every global instruction file declared
@@ -753,17 +797,45 @@ fn sync_global_instructions(agent_ids: &[String]) -> usize {
             continue;
         }
         let files = crate::agent_profiles::global_instruction_paths(id);
-        if files.is_empty() {
-            continue;
-        }
         let has_context = pool_agents.contains(id) || skill_agents.contains(id);
         let block = if has_context {
             global_persona_block(id)
         } else {
             String::new()
         };
-        for file in files {
-            if sync_instruction_file(&file, id, &block) {
+        for file in &files {
+            let is_soul = file
+                .file_name()
+                .map(|name| name.eq_ignore_ascii_case("SOUL.md"))
+                .unwrap_or(false);
+            let changed = if is_soul {
+                sync_soul_file(file, id, &block)
+            } else {
+                sync_instruction_file(file, id, &block)
+            };
+            if changed {
+                written += 1;
+            }
+        }
+        // Older builds wrote the persona into surfaces the vendor treats as
+        // user memory or working memory. That showed up as "关于你"/memory
+        // instead of an instruction, so strip those managed blocks even when
+        // the Agent no longer has any global instruction file.
+        let legacy: &[&str] = match id.as_str() {
+            "minimax-code" => &[
+                "~/.minimax/memory/user.md",
+                "~/.minimax/agents/mavis/memory/MEMORY.md",
+            ],
+            "workbuddy" => &["~/.workbuddy/MEMORY.md", "~/.workbuddy-ai/MEMORY.md"],
+            "trae" => &["~/.trae/memory/user_profile.md"],
+            "trae-cn" => &["~/.trae-cn/memory/user_profile.md"],
+            "qoder" => &["~/.qoder/memory/MEMORY.md"],
+            "qoder-cn" => &["~/.qoder-cn/memory/MEMORY.md", "~/.qoder-cn/AGENTS.md"],
+            _ => &[],
+        };
+        for legacy_path in legacy {
+            let path = paths::expand(legacy_path);
+            if path.exists() && sync_instruction_file(&path, id, "") {
                 written += 1;
             }
         }
@@ -921,8 +993,7 @@ pub fn sync_project_persona_rules(agent_id: &str) -> usize {
     written
 }
 
-fn sync_global_surfaces(ids: &[String]) -> usize {
-    let mut written = sync_global_skills(ids);
+fn sync_global_surfaces(ids: &[String]) -> usize {    let mut written = sync_global_skills(ids);
     written += sync_global_instructions(ids);
     for id in ids {
         written += sync_project_persona_rules(id);
@@ -951,6 +1022,13 @@ pub fn refresh_agent_context_fast(agent_id: &str) -> usize {
     written += sync_global_instructions(&[agent_id.to_string()]);
     written += sync_project_persona_rules(agent_id);
     written
+}
+
+/// Startup migration: rewrite managed persona blocks on the surfaces each
+/// Agent actually reads, and strip blocks older builds left on files such as
+/// MiniMax's `memory/user.md` ("关于你").
+pub fn refresh_all_global_personas() {
+    let _ = refresh_agent_contexts(&[]);
 }
 
 /// Regenerate `~/.agent-ledger/agents/*.md` and INDEX.md from the current

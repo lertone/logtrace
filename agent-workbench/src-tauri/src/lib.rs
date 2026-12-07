@@ -25,6 +25,8 @@ mod usage;
 mod watcher;
 mod workspace_watcher;
 
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -35,8 +37,11 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             paths::ensure_dirs()?;
+            setup_tray(app)?;
+            prune_old_scripts();
             // Ctrl+Alt+L releases the widget from click-through mode.
             let pin_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL);
             let handle = app.handle().clone();
@@ -105,6 +110,7 @@ pub fn run() {
                 // walks local transcripts. Both are cached afterwards.
                 let _ = detection::detect_all_cached();
                 let _ = sessions::scan_fast();
+                injector::refresh_all_global_personas();
                 // Existing Git projects: make sure the two deterministic checks
                 // are installed before any Agent commits. Hooks back up and
                 // chain existing hooks, so this is non-destructive.
@@ -156,6 +162,7 @@ pub fn run() {
             commands::append_project_brief,
             commands::inject_contract,
             commands::append_note,
+            commands::set_note_status,
             commands::import_attachments,
             commands::import_attachment_data,
             commands::drop_paths,
@@ -252,6 +259,79 @@ pub fn run() {
             commands::get_config,
             commands::get_guard_state,
         ])
+        .on_window_event(|window, event| {
+            // Closing the main window keeps Log Trace alive in the tray so
+            // background todos can still finish and notify.
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// Old `~/.agent-ledger/scripts/todo-*` files are one-off launcher artifacts,
+/// not pending todos. Prune them after two weeks so the folder stays small.
+fn prune_old_scripts() {
+    let dir = paths::ledger_home().join("scripts");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(14 * 24 * 3600);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("todo-") {
+            continue;
+        }
+        let path = entry.path();
+        let is_old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .map(|modified| modified < cutoff)
+            .unwrap_or(false);
+        if is_old {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
+    let show_item = MenuItemBuilder::with_id("show", "打开工作台").build(app)?;
+    let quit_item = MenuItemBuilder::with_id("quit", "退出 Log Trace").build(app)?;
+    let menu = MenuBuilder::new(app).items(&[&show_item, &quit_item]).build()?;
+    let mut tray = TrayIconBuilder::with_id("logtrace-tray")
+        .tooltip("Log Trace")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray = tray.icon(icon);
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
 }

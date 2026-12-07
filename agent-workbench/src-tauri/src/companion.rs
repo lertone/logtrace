@@ -960,6 +960,19 @@ fn dispatch(
                 respond_json(request, 400, Some(auth), json!({ "error": "content is required" }));
                 return;
             }
+            let kind = if kind == "quick_note" { "quick_note" } else { "todo" };
+            if kind == "quick_note" && project_key.trim().is_empty() {
+                // Global notebook: notes no longer belong to a project.
+                return match ledger::append_quick_note("", "quick_note", content.trim()) {
+                    Ok(entry) => respond_json(
+                        request,
+                        200,
+                        Some(auth),
+                        serde_json::to_value(entry).unwrap_or_else(|_| json!({ "ok": true })),
+                    ),
+                    Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+                };
+            }
             let project = projects::load_projects()
                 .into_iter()
                 .find(|p| p.id == project_key || p.name == project_key || p.alias == project_key);
@@ -967,7 +980,6 @@ fn dispatch(
                 respond_json(request, 404, Some(auth), json!({ "error": "project not found" }));
                 return;
             };
-            let kind = if kind == "quick_note" { "quick_note" } else { "todo" };
             match ledger::append_quick_note(&project.name, kind, content.trim()) {
                 Ok(entry) => respond_json(
                     request,
@@ -975,6 +987,26 @@ fn dispatch(
                     Some(auth),
                     serde_json::to_value(entry).unwrap_or_else(|_| json!({ "ok": true })),
                 ),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/note/status") => {
+            if !auth.allows("capture") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot capture" }));
+                return;
+            }
+            let note_id = value
+                .get("note_id")
+                .or_else(|| value.get("noteId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if note_id.trim().is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "note_id is required" }));
+                return;
+            }
+            let done = value.get("done").and_then(|v| v.as_bool()).unwrap_or(true);
+            match commands::set_note_status(note_id.to_string(), done) {
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
                 Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
@@ -1029,7 +1061,13 @@ fn dispatch(
                 respond_json(request, 503, Some(auth), json!({ "error": "desktop is not ready" }));
                 return;
             };
-            match commands::run_todo_remote_agent(app, todo_id.to_string(), None) {
+            let agent_id = value
+                .get("agent_id")
+                .or_else(|| value.get("agentId"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            match commands::run_todo_remote_agent(app, todo_id.to_string(), agent_id) {
                 Ok(message) => {
                     respond_json(request, 200, Some(auth), json!({ "ok": true, "message": message }))
                 }

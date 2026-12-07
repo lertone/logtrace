@@ -120,14 +120,11 @@ fn builtin() -> Vec<AgentProfile> {
             "minimax-code",
             "MiniMax Code",
             &["~/.minimax", "~/.minimax-code"],
-            &[
-                "~/.minimax/memory/user.md",
-                "~/.minimax/agents/mavis/memory/MEMORY.md",
-            ],
+            &["~/.minimax/AGENTS.md"],
             &[],
             &["~/.minimax/skills"],
             "md",
-            "全局记忆 + 用户级原生 skills",
+            "全局自定义指令（AGENTS.md）+ 用户级原生 skills；memory/user.md 留给用户偏好",
         ),
         profile(
             "doubao",
@@ -143,11 +140,11 @@ fn builtin() -> Vec<AgentProfile> {
             "workbuddy",
             "WorkBuddy",
             &["~/.workbuddy", "~/.workbuddy-ai"],
-            &["~/.workbuddy/MEMORY.md", "~/.workbuddy-ai/MEMORY.md"],
+            &["~/.workbuddy/SOUL.md"],
             &[],
             &["~/.workbuddy/skills", "~/.workbuddy-ai/skills"],
             "md",
-            "全局 memory + 用户级原生 skills",
+            "SOUL.md 才是人设（Who You Are）；MEMORY.md 是工作记忆，USER.md 是用户资料",
         ),
         profile(
             "codebuddy",
@@ -163,47 +160,41 @@ fn builtin() -> Vec<AgentProfile> {
             "trae",
             "Trae",
             &["~/.trae"],
-            &["~/.trae/memory/user_profile.md"],
+            &[],
             &[".trae/rules"],
             &["~/.trae/skills"],
             "md",
-            "全局用户记忆 + 项目规则 + 用户级原生 skills",
+            "个人规则存在云端（本地无文件注入面）；人设走项目 .trae/rules + 任务提示 + 用户级原生 skills",
         ),
         profile(
             "trae-cn",
             "Trae CN",
             &["~/.trae-cn"],
-            &["~/.trae-cn/memory/user_profile.md"],
+            &[],
             &[".trae/rules"],
             &["~/.trae-cn/skills"],
             "md",
-            "全局用户记忆 + 项目规则 + 用户级原生 skills（会进 <available_skills>）",
+            "个人规则存在云端；memory/user_profile.md 是「用户记忆」不是指令；走项目规则 + 任务提示 + 原生 skills（会进 <available_skills>）",
         ),
         profile(
             "qoder",
             "Qoder",
             &["~/.qoder"],
-            &["~/.qoder/memory/MEMORY.md"],
+            &["~/.qoder/rules/logtrace-persona.md"],
             &[".qoder/rules"],
             &[],
             "md",
-            "全局记忆 + 项目规则；未确认原生 skills 目录",
+            "用户级 rules + 项目规则；memory/MEMORY.md 是记忆不是指令",
         ),
         profile(
             "qoder-cn",
             "Qoder CN",
             &["~/.qoder-cn", "~/.qoder"],
-            &[
-                "~/.qoder-cn/rules/logtrace-persona.md",
-                "~/.qoder/rules/logtrace-persona.md",
-                "~/.lingma/rules/logtrace-persona.md",
-                "~/.qoder-cn/memory/MEMORY.md",
-                "~/.qoder-cn/AGENTS.md",
-            ],
+            &["~/.qoder-cn/rules/logtrace-persona.md"],
             &[".qoder/rules"],
             &[],
             "md",
-            "用户级 rules + 全局记忆 / AGENTS.md + 项目规则；未确认原生 skills 目录",
+            "用户级 rules + 项目规则；不写 memory/MEMORY.md 或 AGENTS.md，避免重复与混淆",
         ),
         profile(
             "tongyi-lingma",
@@ -358,9 +349,13 @@ mod tests {
     }
 
     #[test]
-    fn workbuddy_has_global_memory_targets() {
+    fn workbuddy_writes_persona_to_soul_not_memory() {
         let workbuddy = profile("workbuddy").unwrap();
         assert!(workbuddy
+            .global_instructions
+            .iter()
+            .any(|path| path.ends_with("SOUL.md")));
+        assert!(!workbuddy
             .global_instructions
             .iter()
             .any(|path| path.ends_with("MEMORY.md")));
@@ -374,15 +369,25 @@ mod tests {
     fn cli_and_ide_agents_have_global_persona_surfaces() {
         for (id, needle) in [
             ("copilot-cli", "copilot-instructions.md"),
-            ("minimax-code", "memory/user.md"),
-            ("trae-cn", "memory/user_profile.md"),
-            ("qoder-cn", "MEMORY.md"),
+            ("minimax-code", "AGENTS.md"),
+            ("workbuddy", "SOUL.md"),
+            ("qoder-cn", "rules/logtrace-persona.md"),
+            ("qoder", "rules/logtrace-persona.md"),
         ] {
             let p = profile(id).unwrap_or_else(|| panic!("missing profile {id}"));
             assert!(
                 p.global_instructions.iter().any(|path| path.contains(needle)),
                 "{id} has no global instruction surface"
             );
+        }
+    }
+
+    #[test]
+    fn trae_user_rules_are_cloud_only() {
+        for id in ["trae", "trae-cn"] {
+            let p = profile(id).unwrap();
+            assert!(p.global_instructions.is_empty());
+            assert!(p.project_rules.iter().any(|path| path == ".trae/rules"));
         }
     }
 
