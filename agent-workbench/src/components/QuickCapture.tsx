@@ -43,7 +43,8 @@ export function QuickCapture({
   );
 
   const submit = async (runNow = false) => {
-    if (!content.trim() || !projectId) return;
+    const needsProject = kind !== "quick_note";
+    if (!content.trim() || (needsProject && !projectId)) return;
     setBusy(true);
     try {
       if (kind === "instruction") {
@@ -54,7 +55,13 @@ export function QuickCapture({
         await api.appendBrief(projectId, brief);
         notify("ok", "已写入项目 Inbox，Agent 下次会话开始时读取");
       } else {
-        const entry = await api.appendNote(projectId, kind, content, attachments);
+        // Notes are a global notebook now; only todos/instructions need a project.
+        const entry = await api.appendNote(
+          kind === "quick_note" ? "" : projectId,
+          kind,
+          content,
+          attachments,
+        );
         if (runNow && kind === "todo") {
           const message = await api.runTodo(entry.id);
           notify("ok", `待办已创建并开始执行：${message}`);
@@ -106,7 +113,7 @@ export function QuickCapture({
             <button
               className="btn primary"
               onClick={() => submit(false)}
-              disabled={busy || !content.trim() || !projectId}
+              disabled={busy || !content.trim() || (kind !== "quick_note" && !projectId)}
             >
               <NotebookPen size={14} /> {busy ? "写入中…" : kindLabel}
             </button>
@@ -114,22 +121,24 @@ export function QuickCapture({
         </>
       }
     >
-      {snapshot.projects.length === 0 ? (
+      {snapshot.projects.length === 0 && kind !== "quick_note" ? (
         <p className="muted" style={{ fontSize: 12 }}>
           还没有登记项目。请先在「项目与注入」中添加一个项目目录。
         </p>
-      ) : (
-        <>
-          <div className="field">
-            <label>归属项目</label>
-            <select className="select" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-              {snapshot.projects.map((p) => (
-                <option key={p.id} value={p.id} title={p.name}>
-                  {p.alias || p.name}
-                </option>
-              ))}
-            </select>
-          </div>
+      ) : null}
+      <>
+          {kind !== "quick_note" ? (
+            <div className="field">
+              <label>归属项目</label>
+              <select className="select" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                {snapshot.projects.map((p) => (
+                  <option key={p.id} value={p.id} title={p.name}>
+                    {p.alias || p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
           <div className="field">
             <label>类型</label>
             <div className="seg">
@@ -207,7 +216,6 @@ export function QuickCapture({
             />
           </div>
         </>
-      )}
       <AttachmentPreview item={preview} onClose={() => setPreview(null)} />
     </Modal>
   );

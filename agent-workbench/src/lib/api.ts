@@ -79,6 +79,8 @@ export const api = {
     content: string,
     attachments?: Attachment[],
   ) => invoke<LedgerEntry>("append_note", { projectId, kind, content, attachments }),
+  setNoteStatus: (id: string, done: boolean) =>
+    invoke<void>("set_note_status", { id, done }),
   importAttachments: (paths: string[]) =>
     invoke<Attachment[]>("import_attachments", { paths }),
   importAttachmentData: (name: string, mime: string, data: string) =>
