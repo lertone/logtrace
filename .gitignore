@@ -17,6 +17,7 @@ agent-workbench/node_modules/
 agent-workbench/dist/
 agent-workbench/dist-ssr/
 agent-workbench/src-tauri/target/
+agent-workbench/src-tauri/target-build/
 agent-workbench/src-tauri/gen/
 
 # OS / editor
