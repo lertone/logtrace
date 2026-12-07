@@ -36,6 +36,8 @@ import type {
   PersonaPoolView,
   Project,
   ProjectFileHit,
+  Permissions,
+  HistoryEntry,
   ScanReport,
   Snapshot,
 } from "./types";
@@ -106,6 +108,12 @@ export const api = {
     invoke<number>("cleanup_todos", { status }),
   runTodo: (todoId: string, agentId?: string) =>
     invoke<string>("run_todo", { todoId, agentId }),
+  stopTodo: (todoId: string) => invoke<string>("stop_todo", { todoId }),
+  getPermissions: () => invoke<Permissions>("get_permissions"),
+  setPermission: (capability: string, allowed: boolean) =>
+    invoke<Permissions>("set_permission", { capability, allowed }),
+  listHistory: (limit = 50) => invoke<HistoryEntry[]>("list_history", { limit }),
+  restoreHistory: (name: string) => invoke<string>("restore_history", { name }),
   gatewayStatus: () => invoke<GatewayStatus>("gateway_status"),
   gatewayRestart: () => invoke<GatewayStatus>("gateway_restart"),
   gatewayHijackStatus: () => invoke<GatewayHijackStatus>("gateway_hijack_status"),

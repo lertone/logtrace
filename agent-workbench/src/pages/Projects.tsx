@@ -801,18 +801,36 @@ export function Projects({
       list.sort((a, b) => recentRank(a.id, recent) - recentRank(b.id, recent));
     } else if (sortMode === "tokens") {
       list.sort((a, b) => {
-        const tokens = (project: ProjectView) =>
-          (snapshot.usage ?? []).find(
-            (item) => item.projectId === project.id || item.project === project.name,
-          )?.totalTokens ?? project.tokens;
+        const tokens = (project: ProjectView) => {
+          const sameName = snapshot.projects.filter(
+            (item) => item.name === project.name,
+          ).length;
+          return (
+            (snapshot.usage ?? []).find((item) => item.projectId === project.id)
+              ?.totalTokens ??
+            (sameName === 1
+              ? (snapshot.usage ?? []).find(
+                  (item) => !item.projectId && item.project === project.name,
+                )?.totalTokens
+              : undefined) ??
+            project.tokens
+          );
+        };
         return tokens(b) - tokens(a);
       });
     } else if (sortMode === "time") {
       list.sort((a, b) => {
         const minutes = (project: ProjectView) => {
-          const timing = (snapshot.timing ?? []).find(
-            (item) => item.projectId === project.id || item.project === project.name,
-          );
+          const sameName = snapshot.projects.filter(
+            (item) => item.name === project.name,
+          ).length;
+          const timing =
+            (snapshot.timing ?? []).find((item) => item.projectId === project.id) ??
+            (sameName === 1
+              ? (snapshot.timing ?? []).find(
+                  (item) => !item.projectId && item.project === project.name,
+                )
+              : undefined);
           return timing?.sessionMinutes || timing?.ledgerMinutes || timing?.avgMinutes || 0;
         };
         return minutes(b) - minutes(a);
@@ -908,12 +926,22 @@ export function Projects({
           const scanError = scanErrors[p.id];
           const scanPending = scanningId === p.id;
           const injectedCount = p.injected.length;
-          const usage = (snapshot.usage ?? []).find(
-            (u) => u.projectId === p.id || u.project === p.name,
-          );
+          const sameName = snapshot.projects.filter(
+            (item) => item.name === p.name,
+          ).length;
+          const usage = (snapshot.usage ?? []).find((u) => u.projectId === p.id)
+            ?? (sameName === 1
+              ? (snapshot.usage ?? []).find(
+                  (u) => !u.projectId && u.project === p.name,
+                )
+              : undefined);
           const timing = (snapshot.timing ?? []).find(
-            (t) => t.projectId === p.id || t.project === p.name,
-          );
+            (t) => t.projectId === p.id,
+          ) ?? (sameName === 1
+            ? (snapshot.timing ?? []).find(
+                (t) => !t.projectId && t.project === p.name,
+              )
+            : undefined);
           const workMinutes =
             timing?.sessionMinutes || timing?.ledgerMinutes || timing?.avgMinutes || 0;
           const workHint =

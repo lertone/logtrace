@@ -252,8 +252,21 @@ export interface PairingInfo {
   qrSvg: string;
 }
 
-export interface RelayStatus {
-  enabled: boolean;
+export interface Permissions {
+  read: boolean;
+  manage: boolean;
+  execute: boolean;
+  git: boolean;
+}
+
+export interface HistoryEntry {
+  name: string;
+  original: string;
+  createdAt: string;
+  size: number;
+}
+
+export interface RelayStatus {  enabled: boolean;
   running: boolean;
   host: string;
   user: string;
