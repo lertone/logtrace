@@ -1,49 +1,48 @@
 import { useEffect, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUpRight, ChevronDown, ChevronUp, ListTodo, NotebookPen, Plus } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, Plus, X } from "lucide-react";
 import { api } from "./lib/api";
-import type { LedgerEntry, Snapshot, TodoView } from "./lib/types";
+import type { LedgerEntry, Snapshot } from "./lib/types";
 import { timeAgo } from "./lib/format";
 import { Modal } from "./components/Modal";
 
-type ComposerKind = "quick_note" | "todo";
+function BrandGlyph({ size = 18 }: { size?: number }) {
+  return (
+    <span className="island-logo" style={{ width: size, height: size }}>
+      <svg width={size * 0.62} height={size * 0.62} viewBox="0 0 20 20" fill="none">
+        <path d="M4 15.5V11" stroke="white" strokeWidth="2.6" strokeLinecap="round" />
+        <path d="M10 15.5V7" stroke="white" strokeWidth="2.6" strokeLinecap="round" />
+        <path d="M16 15.5V4" stroke="white" strokeWidth="2.6" strokeLinecap="round" />
+      </svg>
+    </span>
+  );
+}
 
-const SPLIT_KEY = "logtrace.island.split";
-const COLLAPSE_DELAY = 3000;
-
-function readSplit(): number {
-  const stored = Number(localStorage.getItem(SPLIT_KEY));
-  return Number.isFinite(stored) && stored >= 28 && stored <= 72 ? stored : 52;
+function noteTitle(note: LedgerEntry) {
+  return note.summary || note.message || note.content || "速记";
 }
 
 /**
- * Top-centre dynamic island. Collapsed it is a 320×30 pill; hover or pulling
- * the grip expands it to a 320×288 glass panel with a quick composer and two
- * independently scrolling halves (todos / notes) split by a draggable divider.
+ * Dynamic island in the style of a phone: one seamless solid shape, no inner
+ * card. Collapsed it is a 260×32 pill; dragging it down (or scrolling down over
+ * it) unfolds a 340×360 global notebook. Notes are not tied to a project; the
+ * circle at the left checks an item off. Drag the handle at the bottom up to
+ * collapse.
  */
 export function Widget() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [kind, setKind] = useState<ComposerKind>("quick_note");
-  const [projectId, setProjectId] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState<{ title: string; text: string } | null>(null);
-  const [split, setSplit] = useState(readSplit);
-  const [draggingSplit, setDraggingSplit] = useState(false);
 
-  const collapseTimer = useRef<number | null>(null);
-  const splitRef = useRef<HTMLDivElement>(null);
-  const detailRef = useRef<HTMLDivElement>(null);
+  const dragStart = useRef<number | null>(null);
+  const dragged = useRef(false);
 
   const load = () =>
     api
       .snapshot()
-      .then((snap) => {
-        setSnapshot(snap);
-        setProjectId((prev) => prev || snap.projects[0]?.id || "");
-      })
+      .then(setSnapshot)
       .catch(() => {});
 
   useEffect(() => {
@@ -52,38 +51,70 @@ export function Widget() {
     const un = listen("ledger-changed", () => load());
     return () => {
       un.then((fn) => fn());
-      if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
     };
   }, []);
 
   const expand = () => {
-    if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
-    if (!expanded) {
-      setExpanded(true);
-      api.setWidgetExpanded(true).catch(() => {});
-    }
+    if (expanded) return;
+    setExpanded(true);
+    api.setWidgetExpanded(true).catch(() => {});
   };
 
   const collapse = () => {
-    if (detail) return;
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active.closest(".island-shell") && active.tagName === "INPUT") {
-      return;
-    }
+    if (!expanded) return;
     setExpanded(false);
     api.setWidgetExpanded(false).catch(() => {});
   };
 
-  const scheduleCollapse = () => {
-    if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
-    collapseTimer.current = window.setTimeout(collapse, COLLAPSE_DELAY);
+  const startDrag = (event: React.PointerEvent) => {
+    dragStart.current = event.clientY;
+    dragged.current = false;
+    try {
+      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best effort.
+    }
+  };
+
+  const moveDrag = (event: React.PointerEvent) => {
+    if (dragStart.current === null) return;
+    const delta = event.clientY - dragStart.current;
+    if (!expanded && delta > 10) {
+      dragged.current = true;
+      dragStart.current = null;
+      expand();
+    } else if (expanded && delta < -34) {
+      dragged.current = true;
+      dragStart.current = null;
+      collapse();
+    }
+  };
+
+  const endDrag = () => {
+    dragStart.current = null;
+  };
+
+  const onPillClick = () => {
+    if (dragged.current) {
+      dragged.current = false;
+      return;
+    }
+    if (expanded) collapse();
+    else expand();
+  };
+
+  // Only the collapsed pill reacts to the wheel. Once expanded, the panel owns
+  // scroll gestures; collapsing is explicit (handle / X) so scrolling the note
+  // list never closes the island by accident.
+  const onPillWheel = (event: React.WheelEvent) => {
+    if (!expanded && event.deltaY > 2) expand();
   };
 
   const submit = async () => {
-    if (!projectId || !text.trim() || busy) return;
+    if (!text.trim() || busy) return;
     setBusy(true);
     try {
-      await api.appendNote(projectId, kind, text.trim());
+      await api.appendNote("", "quick_note", text.trim());
       setText("");
       await load();
     } catch {
@@ -93,109 +124,73 @@ export function Widget() {
     }
   };
 
-  const projects = snapshot?.projects ?? [];
-  const todos: TodoView[] =
-    snapshot?.todos.filter((t) => t.status !== "done").slice(0, 30) ?? [];
-  const notes: LedgerEntry[] =
-    snapshot?.entries.filter((e) => e.kind === "quick_note").slice(-30).reverse() ?? [];
-  const doing = snapshot?.todos.find((t) => t.status === "doing");
-  const currentProject = snapshot?.projects[0];
-  const today = new Date().toDateString();
-  const todayCount =
-    snapshot?.entries.filter(
-      (e) => e.kind !== "injection" && new Date(e.timestamp).toDateString() === today,
-    ).length ?? 0;
-
-  const onSplitMove = (event: PointerEvent) => {
-    const box = splitRef.current?.getBoundingClientRect();
-    if (!box) return;
-    const pct = ((event.clientX - box.left) / box.width) * 100;
-    setSplit(Math.min(72, Math.max(28, pct)));
+  const toggleNote = async (note: LedgerEntry, done: boolean) => {
+    try {
+      await api.setNoteStatus(note.id, done);
+      await load();
+    } catch {
+      // Ignore; the list refresh will show the persisted state.
+    }
   };
 
-  const stopSplit = () => {
-    setDraggingSplit(false);
-    window.removeEventListener("pointermove", onSplitMove);
-    window.removeEventListener("pointerup", stopSplit);
-  };
-
-  const startSplit = (event: ReactPointerEvent) => {
-    event.preventDefault();
-    setDraggingSplit(true);
-    window.addEventListener("pointermove", onSplitMove);
-    window.addEventListener("pointerup", stopSplit);
-  };
-
-  useEffect(() => {
-    if (!draggingSplit) localStorage.setItem(SPLIT_KEY, String(Math.round(split)));
-  }, [draggingSplit, split]);
+  const entries = snapshot?.entries ?? [];
+  const doneState = new Map<string, boolean>();
+  for (const entry of entries) {
+    if (entry.kind === "note_update" && entry.todoId) {
+      doneState.set(entry.todoId as string, entry.status === "done");
+    }
+  }
+  const notes = entries
+    .filter((entry) => entry.kind === "quick_note")
+    .sort((a, b) => (b.timestamp || "").localeCompare(a.timestamp || ""))
+    .slice(0, 30);
+  const openCount = notes.filter((note) => !doneState.get(note.id)).length;
+  const latest = notes[0];
 
   const openDetail = (title: string, text: string) => setDetail({ title, text });
 
   return (
-    <div
-      className={`island-shell${expanded ? " expanded" : ""}`}
-      onMouseEnter={expand}
-      onMouseLeave={scheduleCollapse}
-    >
-      <div className="island-pill" onClick={expand}>
-        <span className="island-logo">
-          <svg width="11" height="11" viewBox="0 0 20 20" fill="none">
-            <path d="M4 15.5V11" stroke="white" strokeWidth="2.4" strokeLinecap="round" />
-            <path d="M10 15.5V7" stroke="white" strokeWidth="2.4" strokeLinecap="round" />
-            <path d="M16 15.5V4" stroke="white" strokeWidth="2.4" strokeLinecap="round" />
-          </svg>
+    <div className={`island-shell${expanded ? " expanded" : ""}`}>
+      <div
+        className="island-pill"
+        onClick={onPillClick}
+        onPointerDown={startDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onWheel={onPillWheel}
+        title={expanded ? "上滑收起" : "下拉打开记事板"}
+      >
+        <BrandGlyph size={18} />
+        <span className="island-pill-main">
+          <strong>速记</strong>
+          {latest ? <span className="island-pill-hint">{noteTitle(latest)}</span> : null}
         </span>
-        <span className="island-pill-text">
-          <strong>{currentProject?.alias || currentProject?.name || "Log Trace"}</strong>
-          <span className="island-pill-dot">·</span>
-          <span>{doing ? `进行中 ${doing.content}` : "无进行中任务"}</span>
-          <span className="island-pill-dot">·</span>
-          <span>今日 {todayCount}</span>
-        </span>
-        <ChevronDown size={12} className="island-pill-chevron" />
+        {openCount > 0 ? <span className="island-count">{openCount}</span> : null}
+        <ChevronDown
+          size={14}
+          className={`island-pill-chevron${expanded ? " open" : ""}`}
+        />
       </div>
 
       {expanded && (
-        <div className="island-panel" ref={detailRef}>
+        <div className="island-panel">
           <div className="island-panel-head">
-            <div className="island-brand">
-              <span className="island-logo small">
-                <svg width="10" height="10" viewBox="0 0 20 20" fill="none">
-                  <path d="M4 15.5V11" stroke="white" strokeWidth="2.6" strokeLinecap="round" />
-                  <path d="M10 15.5V7" stroke="white" strokeWidth="2.6" strokeLinecap="round" />
-                  <path d="M16 15.5V4" stroke="white" strokeWidth="2.6" strokeLinecap="round" />
-                </svg>
-              </span>
-              <strong>Log Trace</strong>
-              <span className="island-live"><span className="dot ok" /> LIVE</span>
-            </div>
+            <span className="island-panel-title">速记</span>
             <div className="island-head-actions">
-              <button className="island-icon-btn" title="打开工作台" onClick={() => api.showMain()}>
-                <ArrowUpRight size={12} />
+              <button
+                className="island-icon-btn"
+                title="打开工作台"
+                onClick={() => api.showMain()}
+              >
+                <ArrowUpRight size={14} />
               </button>
               <button className="island-icon-btn" title="收起" onClick={collapse}>
-                <ChevronUp size={12} />
+                <X size={14} />
               </button>
             </div>
           </div>
 
-          <div className="island-composer">
-            <div className="island-kinds">
-              <button className={kind === "quick_note" ? "active" : ""} onClick={() => setKind("quick_note")}>
-                速记
-              </button>
-              <button className={kind === "todo" ? "active" : ""} onClick={() => setKind("todo")}>
-                待办
-              </button>
-            </div>
-            <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-              {projects.length === 0 && <option value="">没有项目</option>}
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>{p.alias || p.name}</option>
-              ))}
-            </select>
-          </div>
           <div className="island-input-row">
             <input
               value={text}
@@ -203,101 +198,62 @@ export function Widget() {
               onKeyDown={(e) => {
                 if (e.key === "Enter") void submit();
               }}
-              placeholder={kind === "todo" ? "添加一条待办…" : "快速记一条…"}
+              placeholder="记一条，不关联项目…"
             />
-            <button onClick={() => void submit()} disabled={busy || !text.trim() || !projectId}>
-              <Plus size={14} />
+            <button onClick={() => void submit()} disabled={busy || !text.trim()} title="保存">
+              <Plus size={16} />
             </button>
           </div>
 
-          {doing && (
-            <div className="island-running">
-              <span className="dot ok" />
-              <span className="island-running-text">正在执行：{doing.content}</span>
-              <span className="island-running-meta">{doing.project}</span>
-            </div>
-          )}
-
-          <div className="island-split" ref={splitRef}>
-            <section className="island-col" style={{ flexBasis: `${split}%` }}>
-              <div className="island-col-head">
-                <ListTodo size={11} /> 待办
-                <span>{todos.length}</span>
-              </div>
-              <div className="island-list">
-                {todos.length === 0 ? (
-                  <div className="island-empty">没有未完成待办</div>
-                ) : (
-                  todos.map((todo) => (
+          <div className="island-list island-list-fill">
+            {notes.length === 0 ? (
+              <div className="island-empty">还没有速记</div>
+            ) : (
+              notes.map((note) => {
+                const done = Boolean(doneState.get(note.id));
+                return (
+                  <div
+                    key={note.id}
+                    className={`island-note${done ? " done" : ""}`}
+                  >
                     <button
-                      key={todo.id}
-                      className="island-row"
-                      title={todo.content}
-                      onClick={() => openDetail("待办详情", todo.content)}
+                      className={`island-check${done ? " done" : ""}`}
+                      onClick={() => void toggleNote(note, !done)}
+                      title={done ? "标记为未完成" : "标记完成"}
                     >
-                      {todo.content}
+                      {done ? <Check size={11} /> : null}
                     </button>
-                  ))
-                )}
-              </div>
-            </section>
-
-            <div
-              className={`island-divider${draggingSplit ? " dragging" : ""}`}
-              onPointerDown={startSplit}
-              title="拖动调整左右宽度"
-            >
-              <i />
-            </div>
-
-            <section className="island-col">
-              <div className="island-col-head">
-                <NotebookPen size={11} /> 速记
-                <span>{notes.length}</span>
-              </div>
-              <div className="island-list">
-                {notes.length === 0 ? (
-                  <div className="island-empty">还没有速记</div>
-                ) : (
-                  notes.map((note) => (
                     <button
-                      key={note.id}
-                      className="island-row"
-                      title={note.summary}
-                      onClick={() => openDetail("速记详情", `${note.summary}\n\n${note.project} · ${timeAgo(note.timestamp)}`)}
+                      className="island-note-body"
+                      title={noteTitle(note)}
+                      onClick={() =>
+                        openDetail(
+                          "速记详情",
+                          `${noteTitle(note)}\n\n${timeAgo(note.timestamp)}`,
+                        )
+                      }
                     >
-                      {note.summary}
+                      <span>{noteTitle(note)}</span>
+                      <em>{timeAgo(note.timestamp)}</em>
                     </button>
-                  ))
-                )}
-              </div>
-            </section>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div
+            className="island-grab"
+            onPointerDown={startDrag}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            title="上滑收起"
+          >
+            <i />
           </div>
         </div>
       )}
-
-      <div
-        className="island-grip"
-        title="下拉展开"
-        onPointerDown={(event) => {
-          const startY = event.clientY;
-          try {
-            event.currentTarget.setPointerCapture(event.pointerId);
-          } catch {
-            // Pointer capture is best-effort; hover still expands the island.
-          }
-          const onMove = (move: PointerEvent) => {
-            if (move.clientY - startY > 6) {
-              expand();
-              window.removeEventListener("pointermove", onMove);
-            }
-          };
-          window.addEventListener("pointermove", onMove);
-          window.addEventListener("pointerup", () => window.removeEventListener("pointermove", onMove), {
-            once: true,
-          });
-        }}
-      />
 
       {detail && (
         <Modal title={detail.title} onClose={() => setDetail(null)} wide>
