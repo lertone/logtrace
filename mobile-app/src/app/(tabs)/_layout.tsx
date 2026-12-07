@@ -34,7 +34,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="index" options={{ title: '概览', tabBarIcon: icon('grid-outline') }} />
       <Tabs.Screen name="projects" options={{ title: '项目', tabBarIcon: icon('folder-outline') }} />
       <Tabs.Screen name="todos" options={{ title: '待办', tabBarIcon: icon('checkbox-outline') }} />
-      <Tabs.Screen name="inbox" options={{ title: '审批', tabBarIcon: icon('shield-checkmark-outline') }} />
+      <Tabs.Screen name="inbox" options={{ title: '通知', tabBarIcon: icon('notifications-outline') }} />
       <Tabs.Screen name="me" options={{ title: '我的', tabBarIcon: icon('person-circle-outline') }} />
     </Tabs>
   );

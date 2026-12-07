@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Bar,
   CartesianGrid,
@@ -10,7 +10,7 @@ import {
   YAxis,
 } from "recharts";
 import { Clock3, Coins, FolderOpen } from "lucide-react";
-import type { ProjectUsage, Snapshot } from "../lib/types";
+import type { ProjectUsage, Snapshot, UsageReport } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { fmtDuration, fmtTokens, timeAgo } from "../lib/format";
@@ -61,7 +61,15 @@ function projectTokens(project: { id: string; name: string; tokens: number }, us
     (row) => row.projectId === project.id || row.project === project.name,
   );
   if (item && item.totalTokens > 0) {
-    return { tokens: item.totalTokens, source: "网关" as const };
+    const gateway = item.gatewayTokens ?? item.totalTokens;
+    const native = item.nativeTokens ?? 0;
+    return {
+      tokens: item.totalTokens,
+      source: (gateway > 0 ? (native > 0 ? "混合" : "网关") : "原生") as
+        | "网关"
+        | "原生"
+        | "混合",
+    };
   }
   if (project.tokens > 0) {
     return { tokens: project.tokens, source: "本地" as const };
@@ -82,16 +90,55 @@ export function Usage({
 }) {
   const dialog = useDialog();
   const [hijackBusy, setHijackBusy] = useState(false);
-  const usage = snapshot.usage ?? [];
+  const [agentFilter, setAgentFilter] = useState("all");
+  const [rangeDays, setRangeDays] = useState(30);
+  const [providerFilter, setProviderFilter] = useState("");
+  const [modelFilter, setModelFilter] = useState("");
+  const [report, setReport] = useState<UsageReport | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .usageReport(rangeDays, providerFilter, modelFilter)
+      .then((next) => {
+        if (alive) setReport(next);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [rangeDays, providerFilter, modelFilter, snapshot.usage]);
+
+  const usage = report?.projects ?? snapshot.usage ?? [];
   const gatewayCalls = snapshot.gatewayCalls ?? [];
-  const latestCall = gatewayCalls[0];
+  const filteredCalls = gatewayCalls.filter(
+    (call) =>
+      (!providerFilter || call.provider === providerFilter) &&
+      (!modelFilter || call.model === modelFilter),
+  );
+  const latestCall = filteredCalls[0];
   const modelLabel = (call: { model: string; provider: string }) =>
     call.model && call.model !== "unknown" ? call.model : call.provider || "未知模型";
   const timing = snapshot.timing ?? [];
   const isLight = document.documentElement.dataset.theme === "light";
   const totalTokens = usage.reduce((sum, item) => sum + item.totalTokens, 0);
   const totalCalls = usage.reduce((sum, item) => sum + item.calls, 0);
+  const gatewayTotal = usage.reduce((sum, item) => sum + (item.gatewayTokens ?? 0), 0);
+  const nativeTotal = usage.reduce((sum, item) => sum + (item.nativeTokens ?? 0), 0);
+  const cacheRead = usage.reduce((sum, item) => sum + (item.cacheReadTokens ?? 0), 0);
+  const cacheWrite = usage.reduce((sum, item) => sum + (item.cacheWriteTokens ?? 0), 0);
   const unobserved = usage.reduce((sum, item) => sum + item.unobservedCalls, 0);
+  const agentOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const item of usage) {
+      for (const agent of item.agents) {
+        if (agent.agent) names.add(agent.agent);
+      }
+    }
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [usage]);
+  const providerOptions = report?.providers ?? [];
+  const modelOptions = report?.models ?? [];
   const localTotal = snapshot.projects.reduce((sum, project) => sum + project.tokens, 0);
   const gatewayOn = snapshot.config.gatewayEnabled;
   const doneTodos = snapshot.todos.filter((todo) => todo.status === "done");
@@ -265,13 +312,15 @@ export function Usage({
           </span>
           <span className="stat-num">{fmtTokens(totalTokens)}</span>
           <span className="stat-seg-foot">
-            {hijack.enabled
-              ? `已接管 ${hijack.entries} 处 Agent 配置`
-              : totalCalls > 0
-                ? `${totalCalls} 次调用`
-                : gatewayOn
-                  ? "还没有请求经过本地网关"
-                  : "网关已关闭，不产生数据"}
+            {nativeTotal > 0
+              ? `网关 ${fmtTokens(gatewayTotal)} + 原生日志 ${fmtTokens(nativeTotal)}`
+              : hijack.enabled
+                ? `已接管 ${hijack.entries} 处 Agent 配置`
+                : totalCalls > 0
+                  ? `${totalCalls} 次调用`
+                  : gatewayOn
+                    ? "还没有请求经过本地网关"
+                    : "网关已关闭，不产生数据"}
           </span>
           {latestCall ? (
             <span
@@ -311,6 +360,52 @@ export function Usage({
       </div>
 
       <div className="usage-scroll">
+        <div className="usage-filter-bar">
+          <div className="usage-range-tabs">
+            {[
+              ["今天", 1],
+              ["7 天", 7],
+              ["30 天", 30],
+              ["90 天", 90],
+              ["全部", 0],
+            ].map(([label, value]) => (
+              <button
+                key={label}
+                className={rangeDays === value ? "active" : ""}
+                onClick={() => setRangeDays(value as number)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <select
+            value={providerFilter}
+            onChange={(e) => setProviderFilter(e.target.value)}
+          >
+            <option value="">全部 Provider</option>
+            {providerOptions.map((provider) => (
+              <option key={provider} value={provider}>
+                {provider}
+              </option>
+            ))}
+          </select>
+          <select
+            value={modelFilter}
+            onChange={(e) => setModelFilter(e.target.value)}
+          >
+            <option value="">全部模型</option>
+            {modelOptions.map((model) => (
+              <option key={model} value={model}>
+                {model}
+              </option>
+            ))}
+          </select>
+          {(cacheRead > 0 || cacheWrite > 0) && (
+            <span className="chip muted" title="网关请求的提示词缓存 Token（读 / 写）">
+              缓存 读 {fmtTokens(cacheRead)} · 写 {fmtTokens(cacheWrite)}
+            </span>
+          )}
+        </div>
         <div className="usage-insight-grid">
           <section className="chart-card usage-panel">
             <div className="usage-panel-head">
@@ -417,6 +512,8 @@ export function Usage({
                     <span className="usage-rank-value">
                       {fmtTokens(row.tokens)}
                       {row.source === "本地" ? <em>本地</em> : null}
+                      {row.source === "原生" ? <em>原生</em> : null}
+                      {row.source === "混合" ? <em>混合</em> : null}
                     </span>
                   </div>
                 ))}
@@ -482,17 +579,17 @@ export function Usage({
         <div className="section-head">
           <h2>网关调用明细</h2>
           <span className="muted small">
-            最近 {gatewayCalls.length} 次 · 每行是一次上游请求，显示实际 Agent 与模型
+            最近 {filteredCalls.length} 次 · 每行是一次上游请求，显示实际 Agent 与模型
           </span>
         </div>
-        {gatewayCalls.length === 0 ? (
+        {filteredCalls.length === 0 ? (
           <div className="empty">
             <h3>还没有网关调用</h3>
             <p>开启网关接管后，Agent 的每次请求都会记录在这里。</p>
           </div>
         ) : (
           <div style={{ display: "grid", gap: 6, marginBottom: 18 }}>
-            {gatewayCalls.map((call) => (
+            {filteredCalls.map((call) => (
               <div
                 key={call.callId}
                 style={{
@@ -537,6 +634,26 @@ export function Usage({
           <span className="muted small">Token 与耗时都按项目归属，换 Agent 不清零</span>
         </div>
 
+        {agentOptions.length > 0 && (
+          <div className="usage-agent-tabs">
+            <button
+              className={agentFilter === "all" ? "active" : ""}
+              onClick={() => setAgentFilter("all")}
+            >
+              全部
+            </button>
+            {agentOptions.map((agent) => (
+              <button
+                key={agent}
+                className={agentFilter === agent ? "active" : ""}
+                onClick={() => setAgentFilter(agent)}
+              >
+                {agent}
+              </button>
+            ))}
+          </div>
+        )}
+
         {snapshot.projects.length === 0 ? (
           <div className="empty">
             <h3>还没有登记项目</h3>
@@ -544,16 +661,32 @@ export function Usage({
           </div>
         ) : (
           <div className="usage-list">
-            {snapshot.projects.map((project) => {
+            {snapshot.projects
+              .filter((project) => {
+                if (agentFilter === "all") return true;
+                const item = usage.find(
+                  (row) => row.projectId === project.id || row.project === project.name,
+                );
+                return !!item?.agents.some((agent) => agent.agent === agentFilter);
+              })
+              .map((project) => {
               const usageItem = usage.find(
                 (item) => item.projectId === project.id || item.project === project.name,
               );
               const timingItem = timing.find(
                 (item) => item.projectId === project.id || item.project === project.name,
               );
+              const nativeCalls = usageItem?.nativeCalls ?? 0;
+              const gatewayCalls = Math.max(0, (usageItem?.calls ?? 0) - nativeCalls);
+              const sourceLine =
+                gatewayCalls > 0 && nativeCalls > 0
+                  ? `网关 ${gatewayCalls} 次 + 原生 ${nativeCalls} 条`
+                  : nativeCalls > 0
+                    ? `原生 ${nativeCalls} 条会话日志`
+                    : `网关 ${gatewayCalls} 次`;
               const agentLine =
                 usageItem && usageItem.calls > 0
-                  ? `网关 ${usageItem.calls} 次 · ${
+                  ? `${sourceLine} · ${
                       usageItem.agents
                         .map((agent) => `${agent.agent} ${fmtTokens(agent.tokens)}`)
                         .join(" / ") || "Agent 未知"
@@ -614,6 +747,14 @@ export function Usage({
                       ) : (
                         <span className="chip muted">
                           <Coins size={11} /> — tok
+                        </span>
+                      )}
+                      {usageItem && (usageItem.nativeTokens ?? 0) > 0 && (
+                        <span
+                          className="chip muted"
+                          title="来自 Agent 本地会话日志，未经网关"
+                        >
+                          原生 {fmtTokens(usageItem.nativeTokens ?? 0)} tok
                         </span>
                       )}
                       {usageItem && usageItem.unobservedCalls > 0 && (
@@ -719,14 +860,16 @@ export function Usage({
           <div className="panel-body usage-notes">
             <div>
               <strong>怎么才会有数据</strong>
-              这是四个独立来源：网关 Token 需要 Agent 的 Base URL 指向本机网关；本地会话直接读
-              Agent 的本地日志；平均待办周期需要至少一条回写 done 的待办；未计量只统计网关请求里
-              上游没返回 usage 的调用。所以不经过网关时，只有「本地会话」会有数字。
+              网关 Token 需要 Agent 的 Base URL 指向本机网关；不经过网关时，会用 Agent
+              本地会话日志里的 Token 作为回退（同一项目 + Agent 只要网关有数据，就不再叠加
+              原生值，避免重复计数），并标注「原生」。平均待办周期需要至少一条回写 done 的待办；
+              未计量只统计网关请求里上游没返回 usage 的调用。
             </div>
             <div>
               <strong>项目处理时间</strong>
-              优先使用本地 Agent 会话日志的「创建 → 最后写入」时长；读不到会话时，用账本记录的
-              相邻间隔（≤30 分钟）估算，因此会标注「账本节奏估算」。它不是待办周期，也不是项目存在时长。
+              优先使用本地 Agent 会话日志的「创建 → 最后写入」时长；并行会话的重叠区间会先去重，
+              读不到会话时用账本记录的相邻间隔（≤30 分钟）估算，因此会标注「账本节奏估算」。
+              它是近似活跃时长，不是待办周期，也不是项目存在时长。
             </div>
             <div>
               <strong>任务成本</strong>
@@ -744,8 +887,8 @@ export function Usage({
             </div>
             <div>
               <strong>本地会话</strong>
-              WorkBuddy、Cindy 等不经过网关的 Agent，读取本地会话日志里的计数并标为「本地」，
-              只作参考；有网关数据时以网关为准。
+              读取 Claude Code、Codex、Copilot、WorkBuddy 等 Agent 本地会话日志里的 Token，
+              在网关没有同一项目 + Agent 数据时补入总量，并标为「原生」；有网关数据时以网关为准。
             </div>
             <div>
               <strong>耗时</strong>

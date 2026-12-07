@@ -993,7 +993,7 @@ fn dispatch(
                 return;
             }
             match commands::delete_entry(entry_id.to_string()) {
-                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                Ok(_) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
                 Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }

@@ -1,25 +1,109 @@
-import { useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useMemo, useState, type ComponentProps } from 'react';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Btn, Card, Chip, EmptyState, Loading, Screen } from '../../components/ui';
+import {
+  AgentBadge,
+  Btn,
+  Card,
+  Chip,
+  EmptyState,
+  Loading,
+  Screen,
+  SectionTitle,
+  useDetail,
+} from '../../components/ui';
 import { statusLabel, timeAgo } from '../../lib/format';
 import { useApp } from '../../lib/store';
-import { space } from '../../lib/theme';
+
+type NoticeTone = 'ok' | 'warn' | 'danger' | 'muted';
+interface Notice {
+  id: string;
+  kind: string;
+  title: string;
+  text: string;
+  meta: string;
+  time: string;
+  icon: ComponentProps<typeof Ionicons>['name'];
+  tone: NoticeTone;
+  agentName?: string;
+  agentId?: string;
+}
 
 export default function InboxScreen() {
   const insets = useSafeAreaInsets();
   const { snapshot, palette, api, syncing, refresh } = useApp();
+  const { open: openDetail } = useDetail();
   const [busyId, setBusyId] = useState('');
 
-  if (!snapshot) return <Loading label="正在同步审批…" />;
+  const proposals = useMemo(
+    () =>
+      [...(snapshot?.proposals ?? [])].sort((a, b) => {
+        const rank: Record<string, number> = {
+          pending: 0,
+          approved: 1,
+          executed: 2,
+          rejected: 3,
+        };
+        const diff = (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
+        return diff !== 0 ? diff : (b.createdAt || '').localeCompare(a.createdAt || '');
+      }),
+    [snapshot?.proposals],
+  );
 
-  const proposals = [...snapshot.proposals].sort((a, b) => {
-    const rank: Record<string, number> = { pending: 0, approved: 1, executed: 2, rejected: 3 };
-    const diff = (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
-    return diff !== 0 ? diff : (b.createdAt || '').localeCompare(a.createdAt || '');
-  });
-  const pending = proposals.filter((item) => item.status === 'pending').length;
-  const entries = snapshot.entries.slice(0, 12);
+  const notices = useMemo<Notice[]>(() => {
+    if (!snapshot) return [];
+    const list: Notice[] = [];
+    for (const todo of snapshot.todos) {
+      if (todo.status !== 'done' && todo.status !== 'failed') continue;
+      list.push({
+        id: `todo-${todo.id}`,
+        kind: todo.status === 'done' ? '待办完成' : '执行失败',
+        title: todo.content,
+        text: `${todo.project} · ${statusLabel(todo.status)}${todo.executorAgent ? ` · ${todo.executorAgent}` : ''}`,
+        meta: todo.project,
+        time: todo.updatedAt,
+        icon: todo.status === 'done' ? 'checkmark-circle-outline' : 'alert-circle-outline',
+        tone: todo.status === 'done' ? 'ok' : 'danger',
+        agentId: todo.executorAgent,
+      });
+    }
+    for (const item of proposals) {
+      if (item.status === 'pending') continue;
+      list.push({
+        id: `proposal-${item.id}`,
+        kind: item.status === 'rejected' ? '提交已拒绝' : '提交已处理',
+        title: item.message || item.summary || '提交建议',
+        text: `${item.project} · ${item.files} 文件 / ${item.lines} 行${item.commitHash ? ` · ${item.commitHash.slice(0, 8)}` : ''}`,
+        meta: item.project,
+        time: item.createdAt,
+        icon: item.status === 'rejected' ? 'close-circle-outline' : 'git-commit-outline',
+        tone: item.status === 'rejected' ? 'danger' : 'ok',
+        agentName: item.sourceAgent,
+      });
+    }
+    for (const entry of snapshot.entries) {
+      if (!/security|agent_record|task_summary|commit/i.test(entry.kind)) continue;
+      list.push({
+        id: `entry-${entry.id}`,
+        kind: entry.kind === 'security_event' ? '安全事件' : '电脑端记录',
+        title: entry.summary || entry.message || '无摘要',
+        text: `${entry.project || '未归属'} · ${entry.agent || '未知 Agent'}`,
+        meta: entry.project,
+        time: entry.timestamp,
+        icon: entry.kind === 'security_event' ? 'shield-outline' : 'desktop-outline',
+        tone: entry.kind === 'security_event' ? 'warn' : 'muted',
+        agentId: entry.agent,
+      });
+    }
+    return list
+      .sort((a, b) => (b.time || '').localeCompare(a.time || ''))
+      .slice(0, 40);
+  }, [snapshot, proposals]);
+
+  if (!snapshot) return <Loading label="正在同步通知…" />;
+
+  const pending = proposals.filter((item) => item.status === 'pending');
 
   const decide = async (id: string, action: 'approve' | 'reject') => {
     if (!api) return;
@@ -54,52 +138,46 @@ export default function InboxScreen() {
   return (
     <Screen refreshing={syncing} onRefresh={() => refresh()}>
       <View style={{ paddingTop: insets.top + 14 }}>
-        <Text style={[styles.eyebrow, { color: palette.muted }]}>INBOX</Text>
-        <Text style={[styles.title, { color: palette.text }]}>审批与通知</Text>
+        <Text style={[styles.eyebrow, { color: palette.muted }]}>NOTIFICATIONS</Text>
+        <Text style={[styles.title, { color: palette.text }]}>通知</Text>
         <Text style={[styles.subtitle, { color: palette.muted }]}>
-          {pending} 条待审批 · 审批会在电脑上执行，手机只负责确认
+          {pending.length} 条待审批 · 其余为电脑端动态，只读
         </Text>
 
-        <Text style={[styles.group, { color: palette.text }]}>提交建议</Text>
-        {proposals.length === 0 ? (
-          <EmptyState title="没有提交建议" hint="Agent 产出改动后会出现在这里。" icon="shield-checkmark-outline" />
-        ) : (
-          <View style={{ gap: 9 }}>
-            {proposals.map((item) => (
-              <Card key={item.id} style={{ gap: 8 }}>
-                <View style={styles.row}>
-                  <Text style={[styles.project, { color: palette.text }]} numberOfLines={1}>
-                    {item.project}
-                  </Text>
-                  <Chip
-                    label={statusLabel(item.status)}
-                    tone={
-                      item.status === 'pending'
-                        ? 'warn'
-                        : item.status === 'executed'
-                          ? 'ok'
-                          : item.status === 'rejected'
-                            ? 'danger'
-                            : 'muted'
+        {pending.length > 0 && (
+          <>
+            <SectionTitle title="待审批" icon="shield-checkmark-outline" hint="审批会在电脑上执行" />
+            <View style={{ gap: 9 }}>
+              {pending.map((item) => (
+                <Card key={item.id} style={{ gap: 8 }}>
+                  <Pressable
+                    onPress={() =>
+                      openDetail({
+                        title: item.project,
+                        subtitle: `${item.sourceAgent || 'Agent'} · ${timeAgo(item.createdAt)}`,
+                        text: `${item.message || item.summary || '无提交说明'}\n\n文件：\n${item.fileList.join('\n') || '—'}`,
+                      })
                     }
-                  />
-                </View>
-                <Text style={[styles.message, { color: palette.muted }]} numberOfLines={4}>
-                  {item.message || item.summary || '无提交说明'}
-                </Text>
-                <View style={styles.meta}>
-                  <Chip label={`${item.files} 文件`} icon="document-text-outline" />
-                  <Chip label={`${item.lines} 行`} icon="code-outline" />
-                  <Text style={[styles.time, { color: palette.faint }]}>
-                    {item.sourceAgent || 'Agent'} · {timeAgo(item.createdAt)}
-                  </Text>
-                </View>
-                {item.fileList.length > 0 ? (
-                  <Text style={[styles.files, { color: palette.faint }]} numberOfLines={3}>
-                    {item.fileList.join(' · ')}
-                  </Text>
-                ) : null}
-                {item.status === 'pending' ? (
+                    style={{ gap: 7 }}
+                  >
+                    <View style={styles.row}>
+                      <AgentBadge id={item.sourceAgent} name={item.sourceAgent} size={20} />
+                      <Text style={[styles.project, { color: palette.text }]} numberOfLines={1}>
+                        {item.project}
+                      </Text>
+                      <Chip label="待审批" tone="warn" />
+                    </View>
+                    <Text style={[styles.message, { color: palette.muted }]} numberOfLines={3}>
+                      {item.message || item.summary || '无提交说明'}
+                    </Text>
+                    <View style={styles.meta}>
+                      <Chip label={`${item.files} 文件`} icon="document-text-outline" />
+                      <Chip label={`${item.lines} 行`} icon="code-outline" />
+                      <Text style={[styles.time, { color: palette.faint }]}>
+                        {timeAgo(item.createdAt)}
+                      </Text>
+                    </View>
+                  </Pressable>
                   <View style={styles.actions}>
                     <Btn
                       title="批准"
@@ -117,37 +195,57 @@ export default function InboxScreen() {
                       onPress={() => confirm(item.id, 'reject')}
                     />
                   </View>
-                ) : item.commitHash ? (
-                  <Text style={[styles.hash, { color: palette.ok }]}>
-                    已提交 {item.commitHash.slice(0, 8)}
-                  </Text>
-                ) : null}
-              </Card>
-            ))}
-          </View>
+                </Card>
+              ))}
+            </View>
+          </>
         )}
 
-        <Text style={[styles.group, { color: palette.text }]}>最近通知</Text>
-        {entries.length === 0 ? (
-          <EmptyState title="还没有通知" hint="任务汇总、提交结果和安全事件会显示在这里。" />
+        <SectionTitle title="电脑端动态" icon="desktop-outline" hint="执行完成、提交结果与安全事件" />
+        {notices.length === 0 ? (
+          <EmptyState title="还没有通知" hint="电脑端执行完待办或提交后，这里会收到消息。" icon="notifications-off-outline" />
         ) : (
           <View style={{ gap: 8 }}>
-            {entries.map((entry) => (
-              <Card key={entry.id} style={{ padding: 13, gap: 5 }}>
-                <View style={styles.row}>
-                  <Chip label={entry.kind || 'record'} />
-                  <Text style={[styles.time, { color: palette.faint }]}>
-                    {timeAgo(entry.timestamp)}
+            {notices.map((item) => {
+              const tone =
+                item.tone === 'ok'
+                  ? palette.ok
+                  : item.tone === 'warn'
+                    ? palette.warn
+                    : item.tone === 'danger'
+                      ? palette.danger
+                      : palette.muted;
+              return (
+                <Card
+                  key={item.id}
+                  style={{ padding: 12, gap: 5 }}
+                  onPress={() =>
+                    openDetail({
+                      title: item.kind,
+                      subtitle: `${item.meta || '未归属'} · ${timeAgo(item.time)}`,
+                      text: `${item.title}\n\n${item.text}`,
+                    })
+                  }
+                >
+                  <View style={styles.row}>
+                    <View style={[styles.noticeIcon, { backgroundColor: `${tone}22` }]}>
+                      <Ionicons name={item.icon} size={14} color={tone} />
+                    </View>
+                    {item.agentName || item.agentId ? (
+                      <AgentBadge id={item.agentId} name={item.agentName} size={16} />
+                    ) : null}
+                    <Chip label={item.kind} />
+                    <Text style={[styles.time, { color: palette.faint }]}>{timeAgo(item.time)}</Text>
+                  </View>
+                  <Text style={[styles.entryText, { color: palette.text }]} numberOfLines={2}>
+                    {item.title}
                   </Text>
-                </View>
-                <Text style={[styles.entryText, { color: palette.text }]} numberOfLines={3}>
-                  {entry.summary || entry.message || '无摘要'}
-                </Text>
-                <Text style={[styles.entryMeta, { color: palette.faint }]}>
-                  {entry.project} · {entry.agent || '未知 Agent'}
-                </Text>
-              </Card>
-            ))}
+                  <Text style={[styles.entryMeta, { color: palette.faint }]} numberOfLines={1}>
+                    {item.text}
+                  </Text>
+                </Card>
+              );
+            })}
           </View>
         )}
       </View>
@@ -159,15 +257,19 @@ const styles = StyleSheet.create({
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   subtitle: { fontSize: 12, marginTop: 5, lineHeight: 18 },
-  group: { fontSize: 15, fontWeight: '700', marginTop: space.xl, marginBottom: 9 },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   project: { fontSize: 14.5, fontWeight: '700', flex: 1 },
   message: { fontSize: 12, lineHeight: 18 },
   meta: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   time: { fontSize: 10, marginLeft: 'auto' },
-  files: { fontSize: 10, lineHeight: 15 },
   actions: { flexDirection: 'row', gap: 8, marginTop: 3 },
-  hash: { fontSize: 10.5, fontWeight: '600' },
   entryText: { fontSize: 12.5, lineHeight: 18 },
   entryMeta: { fontSize: 10.5 },
+  noticeIcon: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

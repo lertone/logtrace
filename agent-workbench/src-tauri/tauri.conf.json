@@ -20,14 +20,14 @@
         "minHeight": 520,
         "center": true,
         "theme": "Dark",
-        "dragDropEnabled": false
+        "dragDropEnabled": true
       },
       {
         "label": "widget",
         "title": "Log Trace · 桌面组件",
         "url": "index.html#widget",
-        "width": 430,
-        "height": 400,
+        "width": 320,
+        "height": 30,
         "resizable": false,
         "decorations": false,
         "alwaysOnTop": true,
@@ -35,20 +35,27 @@
         "transparent": true,
         "shadow": false,
         "visible": false,
-        "theme": "Dark"
+        "theme": "Dark",
+        "windowEffects": {
+          "effects": ["acrylic"]
+        }
       }
     ],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost; font-src 'self' data:; media-src 'self' data: blob: asset: http://asset.localhost; connect-src ipc: http://ipc.localhost",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$HOME/.agent-ledger/attachments/**"]
+        "scope": [
+          "$HOME/.agent-ledger/attachments/**"
+        ]
       }
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "publisher": "Log Trace",
     "windows": {
       "webviewInstallMode": {

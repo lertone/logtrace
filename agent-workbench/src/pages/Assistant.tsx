@@ -39,6 +39,7 @@ import {
   AttachmentChips,
   AttachmentPickerButton,
   AttachmentPreview,
+  useAttachmentIntake,
 } from "../components/Attachments";
 import { copyText, timeAgo } from "../lib/format";
 import { markProjectOpened } from "../lib/recent-projects";
@@ -172,6 +173,11 @@ export function Assistant({
   const prevSending = useRef(false);
   const [composerAttachments, setComposerAttachments] = useState<Attachment[]>([]);
   const [preview, setPreview] = useState<Attachment | null>(null);
+  const intake = useAttachmentIntake(
+    (items) => setComposerAttachments((list) => [...list, ...items]),
+    notify,
+    "assistant-composer",
+  );
 
   const submitMessage = () => {
     if (!ready || sending || (!input.trim() && composerAttachments.length === 0)) return;
@@ -673,15 +679,20 @@ export function Assistant({
             <textarea
               ref={inputRef}
               className="assistant-input"
+              {...intake.zoneProps}
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onPaste={intake.onPaste}
+              onDragOver={intake.onDragOver}
+              onDragLeave={intake.onDragLeave}
+              onDrop={intake.onDrop}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   submitMessage();
                 }
               }}
-              placeholder="随心输入，Enter 发送；也可以添加图片、视频或文件"
+              placeholder="随心输入，Enter 发送；可直接粘贴或拖入图片、视频、md 等文件"
               rows={2}
               disabled={sending}
             />
@@ -694,7 +705,7 @@ export function Assistant({
                 }
               />
               <span className="muted small">
-                图片会作为多模态输入；视频/文件发送本地路径与文本摘要
+                支持粘贴/拖拽；图片作为多模态输入，视频与 md 等文件发送本地路径和文本摘要
               </span>
             </div>
             <AttachmentChips

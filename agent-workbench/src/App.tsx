@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
+import { dropZoneAt } from "./lib/drag-drop";
 import { Sidebar, type Page } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { Toasts, type ToastItem } from "./components/Toasts";
+import { ScrollJump } from "./components/ScrollJump";
+import { TruncationDetailHost } from "./components/TruncationDetail";
 import { QuickCapture } from "./components/QuickCapture";
 import { DiscoveryModal } from "./components/DiscoveryModal";
 import { Overview } from "./pages/Overview";
@@ -62,13 +66,71 @@ export default function App() {
   const refreshRef = useRef<() => Promise<void>>(async () => {});
   const dialog = useDialog();
 
-  const notify = useCallback((kind: ToastItem["kind"], message: string) => {
-    const id = ++toastId.current;
-    setToasts((list) => [...list, { id, kind, message }]);
-    window.setTimeout(() => {
-      setToasts((list) => list.filter((t) => t.id !== id));
-    }, 4800);
-  }, []);
+  const notify = useCallback(
+    (
+      kind: ToastItem["kind"],
+      message: string,
+      action?: ToastItem["action"],
+    ) => {
+      const id = ++toastId.current;
+      const duration = 4000;
+      setToasts((list) => [...list, { id, kind, message, action, duration }]);
+      window.setTimeout(() => {
+        setToasts((list) => list.filter((t) => t.id !== id));
+      }, duration + 150);
+    },
+    [],
+  );
+
+  // Native drag-and-drop carries absolute paths. Dropping on an input attaches
+  // the file; dropping anywhere else registers a project (folder) or imports
+  // the file into the ledger attachment store.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    getCurrentWindow()
+      .onDragDropEvent(async (event) => {
+        if (event.payload.type !== "drop") return;
+        const { paths, position } = event.payload;
+        if (!paths.length) return;
+        const dpr = window.devicePixelRatio || 1;
+        const sink = dropZoneAt(position.x / dpr, position.y / dpr);
+        if (sink) {
+          try {
+            const items = await api.importAttachments(paths);
+            if (items.length > 0) {
+              sink(items);
+              notify("ok", `已添加 ${items.length} 个附件`);
+            }
+          } catch {
+            // A folder dropped on an input is not an attachment.
+            try {
+              const notes = await api.dropPaths(paths);
+              notes.forEach((note) => notify("ok", note));
+              await refreshRef.current();
+            } catch (e) {
+              notify("error", errText(e));
+            }
+          }
+          return;
+        }
+        try {
+          const notes = await api.dropPaths(paths);
+          notes.forEach((note) => notify("ok", note));
+          await refreshRef.current();
+        } catch (e) {
+          notify("error", errText(e));
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [notify]);
 
   const refresh = useCallback(async () => {
     // A mutation usually triggers both a direct refresh and the ledger event.
@@ -235,14 +297,31 @@ export default function App() {
     async (id: string) => {
       const ok = await dialog.confirm({
         title: "删除账本记录",
-        message: "删除这条账本记录？会先备份 ledger.jsonl，删除后不可从界面恢复。",
+        message: "删除这条账本记录？会先备份 ledger.jsonl，4 秒内可撤销。",
         confirmText: "删除",
         danger: true,
       });
       if (!ok) return;
       try {
-        await api.deleteEntry(id);
-        notify("ok", "记录已删除");
+        const removed = await api.deleteEntry(id);
+        notify(
+          "ok",
+          "记录已删除",
+          removed
+            ? {
+                label: "撤销",
+                onClick: async () => {
+                  try {
+                    await api.restoreEntry(removed);
+                    notify("ok", "已恢复");
+                    await refresh();
+                  } catch (e) {
+                    notify("error", errText(e));
+                  }
+                },
+              }
+            : undefined,
+        );
         await refresh();
       } catch (e) {
         notify("error", errText(e));
@@ -478,6 +557,8 @@ export default function App() {
           notify={notify}
         />
       )}
+      <ScrollJump />
+      <TruncationDetailHost />
       <Toasts items={toasts} onClose={(id) => setToasts((list) => list.filter((t) => t.id !== id))} />
     </div>
   );

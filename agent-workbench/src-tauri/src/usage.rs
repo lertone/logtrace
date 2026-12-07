@@ -66,6 +66,13 @@ pub struct LlmCall {
     pub latency_ms: u64,
     #[serde(default)]
     pub todo_id: String,
+    /// "gateway" (default) or "native" when merged from an Agent session log.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub cache_write_tokens: i64,
 }
 
 pub fn calls_file() -> PathBuf {
@@ -207,8 +214,11 @@ pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
         });
         let total = call.total_tokens.max(call.input_tokens + call.output_tokens);
         entry.total_tokens += total;
+        entry.gateway_tokens += total;
         entry.input_tokens += call.input_tokens;
         entry.output_tokens += call.output_tokens;
+        entry.cache_read_tokens += call.cache_read_tokens;
+        entry.cache_write_tokens += call.cache_write_tokens;
         entry.calls += 1;
         if call.estimated {
             entry.estimated_calls += 1;
@@ -226,11 +236,14 @@ pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
         };
         if let Some(existing) = entry.agents.iter_mut().find(|a| a.agent == agent) {
             existing.tokens += total;
+            existing.gateway_tokens += total;
             existing.calls += 1;
         } else {
             entry.agents.push(AgentUsage {
                 agent,
                 tokens: total,
+                gateway_tokens: total,
+                native_tokens: 0,
                 calls: 1,
             });
         }
@@ -246,8 +259,176 @@ pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
 pub fn project_summaries() -> Vec<ProjectUsage> {
     let calls = load_calls_cached();
     let mut out = summarize(&calls);
+    merge_native_usage(&mut out, None);
     attach_series(&mut out, &calls, 30);
     out
+}
+
+/// Usage report for the filter bar. `days` = 0 means all time; provider and
+/// model are exact matches, empty means no filter. Native session tokens are
+/// only merged when no provider/model filter is active, because session logs do
+/// not carry those dimensions.
+pub fn report(days: i64, provider: &str, model: &str) -> crate::models::UsageReport {
+    let all = load_calls();
+    let cutoff = if days > 0 {
+        Some(
+            (chrono::Local::now().date_naive() - chrono::Duration::days(days - 1))
+                .format("%Y-%m-%d")
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let filter_provider = provider.trim().to_lowercase();
+    let filter_model = model.trim().to_lowercase();
+    let filtered: Vec<LlmCall> = all
+        .iter()
+        .filter(|call| {
+            if let Some(min) = cutoff.as_deref() {
+                if call.timestamp.get(0..10).map(|d| d < min).unwrap_or(false) {
+                    return false;
+                }
+            }
+            if !filter_provider.is_empty()
+                && call.provider.to_lowercase() != filter_provider
+            {
+                return false;
+            }
+            if !filter_model.is_empty() && call.model.to_lowercase() != filter_model {
+                return false;
+            }
+            true
+        })
+        .cloned()
+        .collect();
+
+    let mut providers: Vec<String> = Vec::new();
+    let mut models: Vec<String> = Vec::new();
+    for call in &all {
+        if !call.provider.trim().is_empty() && !providers.contains(&call.provider) {
+            providers.push(call.provider.clone());
+        }
+        if !call.model.trim().is_empty()
+            && call.model != "unknown"
+            && !models.contains(&call.model)
+        {
+            models.push(call.model.clone());
+        }
+    }
+    providers.sort();
+    models.sort();
+
+    let mut projects = summarize(&filtered);
+    if filter_provider.is_empty() && filter_model.is_empty() {
+        merge_native_usage(&mut projects, cutoff.as_deref());
+    }
+    attach_series(&mut projects, &filtered, if days > 0 { days } else { 90 });
+    crate::models::UsageReport {
+        projects,
+        providers,
+        models,
+    }
+}
+
+/// Fill in tokens from Agent session logs for project/agent pairs that the
+/// gateway never saw. This is a fallback, not an addition: when the gateway
+/// already counted the same agent in the same project we skip the session
+/// total so the two sources cannot double count.
+fn merge_native_usage(out: &mut Vec<ProjectUsage>, min_date: Option<&str>) {
+    let sessions = crate::sessions::scan_fast();
+    if sessions.is_empty() {
+        return;
+    }
+    let mut gateway_keys: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    for usage in out.iter() {
+        for agent in &usage.agents {
+            if agent.gateway_tokens > 0 {
+                gateway_keys.insert((usage.project.clone(), agent.agent.clone()));
+            }
+        }
+    }
+    let known = crate::projects::load_projects();
+    let mut added = false;
+    for session in sessions {
+        if session.tokens <= 0 {
+            continue;
+        }
+        if let Some(min) = min_date {
+            if session
+                .updated_at
+                .get(0..10)
+                .map(|date| date < min)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+        }
+        let project = if !session.project.trim().is_empty() {
+            session.project.clone()
+        } else if !session.cwd.trim().is_empty() {
+            std::path::Path::new(&session.cwd)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if project.is_empty() {
+            continue;
+        }
+        let agent = if session.agent.trim().is_empty() {
+            "未知".to_string()
+        } else {
+            session.agent.clone()
+        };
+        if gateway_keys.contains(&(project.clone(), agent.clone())) {
+            continue;
+        }
+        let project_id = known
+            .iter()
+            .find(|item| item.name == project)
+            .map(|item| item.id.clone())
+            .unwrap_or_default();
+        let index = match out.iter().position(|usage| usage.project == project) {
+            Some(index) => index,
+            None => {
+                out.push(ProjectUsage {
+                    project: project.clone(),
+                    project_id,
+                    ..Default::default()
+                });
+                out.len() - 1
+            }
+        };
+        let entry = &mut out[index];
+        entry.total_tokens += session.tokens;
+        entry.native_tokens += session.tokens;
+        entry.native_calls += 1;
+        if session.updated_at > entry.last_at {
+            entry.last_at = session.updated_at.clone();
+        }
+        if let Some(existing) = entry.agents.iter_mut().find(|item| item.agent == agent) {
+            existing.tokens += session.tokens;
+            existing.native_tokens += session.tokens;
+            existing.calls += 1;
+        } else {
+            entry.agents.push(AgentUsage {
+                agent,
+                tokens: session.tokens,
+                calls: 1,
+                gateway_tokens: 0,
+                native_tokens: session.tokens,
+            });
+        }
+        added = true;
+    }
+    if added {
+        for usage in out.iter_mut() {
+            usage.agents.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+        }
+        out.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+    }
 }
 
 /// Newest calls first, for the usage page's attribution table. The UI needs to

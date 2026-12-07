@@ -180,6 +180,12 @@ pub struct AgentUsage {
     pub agent: String,
     pub tokens: i64,
     pub calls: usize,
+    /// Tokens counted by the local gateway.
+    #[serde(default)]
+    pub gateway_tokens: i64,
+    /// Tokens read from the Agent's own session log (not through the gateway).
+    #[serde(default)]
+    pub native_tokens: i64,
 }
 
 /// Accumulated gateway usage for one project. Attribution is by project, so
@@ -190,6 +196,15 @@ pub struct UsagePoint {
     pub date: String,
     pub tokens: i64,
     pub calls: usize,
+}
+
+/// Filtered usage report plus the provider/model facets the filter bar needs.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageReport {
+    pub projects: Vec<ProjectUsage>,
+    pub providers: Vec<String>,
+    pub models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -208,6 +223,20 @@ pub struct ProjectUsage {
     pub last_at: String,
     /// Daily tokens for the last 30 days, oldest first.
     pub series: Vec<UsagePoint>,
+    /// Tokens counted by the local gateway.
+    #[serde(default)]
+    pub gateway_tokens: i64,
+    /// Tokens read from native session logs instead of the gateway.
+    #[serde(default)]
+    pub native_tokens: i64,
+    /// Number of native-log entries merged into this project.
+    #[serde(default)]
+    pub native_calls: usize,
+    /// Gateway-prompt cache tokens, shown separately from input/output.
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub cache_write_tokens: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

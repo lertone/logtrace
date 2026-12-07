@@ -1252,8 +1252,9 @@ export function Settings({
                     <label>
                       API Key{" "}
                       <span className="muted">
-                        {assistant?.keySource === "memory"
-                          ? "已保存在本次运行内存"
+                        {assistant?.keySource === "memory" ||
+                        assistant?.keySource === "keyring"
+                          ? "已保存到系统凭据管理器"
                           : assistant?.keySource === "env"
                             ? "正在使用环境变量 LOGTRACE_API_KEY"
                             : assistant?.keySource === "local"
@@ -1265,7 +1266,7 @@ export function Settings({
                       <input
                         className="input"
                         type="password"
-                        placeholder="sk-...（仅内存，不落盘）"
+                        placeholder="sk-...（保存到 Windows 凭据管理器）"
                         value={apiKey}
                         onChange={(e) => setApiKey(e.target.value)}
                         onKeyDown={(e) => {

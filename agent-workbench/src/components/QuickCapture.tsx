@@ -7,6 +7,7 @@ import {
   AttachmentChips,
   AttachmentPickerButton,
   AttachmentPreview,
+  useAttachmentIntake,
 } from "./Attachments";
 
 export function QuickCapture({
@@ -32,6 +33,14 @@ export function QuickCapture({
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [preview, setPreview] = useState<Attachment | null>(null);
   const [busy, setBusy] = useState(false);
+  const intake = useAttachmentIntake(
+    (items) => {
+      if (kind === "instruction") return;
+      setAttachments((list) => [...list, ...items]);
+    },
+    notify,
+    "quick-capture",
+  );
 
   const submit = async (runNow = false) => {
     if (!content.trim() || !projectId) return;
@@ -152,6 +161,7 @@ export function QuickCapture({
             </label>
             <textarea
               className="textarea"
+              {...intake.zoneProps}
               autoFocus
               placeholder={
                 kind === "instruction"
@@ -162,6 +172,10 @@ export function QuickCapture({
               }
               value={content}
               onChange={(e) => setContent(e.target.value)}
+              onPaste={kind === "instruction" ? undefined : intake.onPaste}
+              onDragOver={kind === "instruction" ? undefined : intake.onDragOver}
+              onDragLeave={kind === "instruction" ? undefined : intake.onDragLeave}
+              onDrop={kind === "instruction" ? undefined : intake.onDrop}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submit();
               }}
@@ -181,7 +195,7 @@ export function QuickCapture({
               <span className="muted small">
                 {kind === "instruction"
                   ? "项目指令只写路径，不导入附件"
-                  : "会复制到账本附件目录，执行时把路径交给 Agent"}
+                  : "可直接粘贴或拖入图片、视频、PDF、Word、md 等文件；会复制到账本附件目录，执行时把路径交给 Agent"}
               </span>
             </div>
             <AttachmentChips

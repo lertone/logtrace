@@ -158,6 +158,47 @@ pub fn background_sync() {
 /// ledger, so it works for every project without extra instrumentation.
 /// Session work time is separate: it is the summed duration of local Agent
 /// session logs whose cwd is inside the project.
+/// Parallel Agent sessions used to be summed one by one, so two sessions in
+/// the same project double-counted the overlapping hours. Scale the per-session
+/// active minutes by the union/naive interval ratio; sessions that do not
+/// overlap keep their original total.
+fn dedup_session_minutes(spans: &[&crate::sessions::SessionWork]) -> i64 {
+    let weight: i64 = spans.iter().map(|span| span.minutes.max(0)).sum();
+    if spans.len() <= 1 {
+        return weight;
+    }
+    let mut intervals: Vec<(i64, i64)> = spans
+        .iter()
+        .filter(|span| span.end_at > span.start_at)
+        .map(|span| (span.start_at, span.end_at))
+        .collect();
+    if intervals.is_empty() {
+        return weight;
+    }
+    intervals.sort_unstable();
+    let mut union = 0i64;
+    let (mut start, mut end) = intervals[0];
+    for (next_start, next_end) in intervals.into_iter().skip(1) {
+        if next_start <= end {
+            end = end.max(next_end);
+        } else {
+            union += end - start;
+            start = next_start;
+            end = next_end;
+        }
+    }
+    union += end - start;
+    let naive: i64 = spans
+        .iter()
+        .map(|span| (span.end_at - span.start_at).max(0))
+        .sum();
+    if naive > 0 && union < naive {
+        (weight as f64 * (union as f64 / naive as f64)).round() as i64
+    } else {
+        weight
+    }
+}
+
 fn build_timings(
     projects: &[Project],
     todos: &[crate::models::TodoView],
@@ -202,17 +243,19 @@ fn build_timings(
             .replace('/', "\\")
             .trim_end_matches('\\')
             .to_lowercase();
-        let mut session_minutes = 0i64;
-        let mut session_count = 0usize;
+        let spans: Vec<&crate::sessions::SessionWork> = work
+            .iter()
+            .filter(|s| {
+                let cwd = s.cwd.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+                (!cwd.is_empty()
+                    && (cwd == base || cwd.starts_with(&format!("{base}\\"))))
+                    || (!s.project.is_empty() && s.project == project.name)
+            })
+            .collect();
+        let session_count = spans.len();
+        let session_minutes = dedup_session_minutes(&spans);
         let mut last_session_at = String::new();
-        for span in work.iter().filter(|s| {
-            let cwd = s.cwd.replace('/', "\\").trim_end_matches('\\').to_lowercase();
-            (!cwd.is_empty()
-                && (cwd == base || cwd.starts_with(&format!("{base}\\"))))
-                || (!s.project.is_empty() && s.project == project.name)
-        }) {
-            session_minutes += span.minutes;
-            session_count += 1;
+        for span in spans {
             if span.updated_at > last_session_at {
                 last_session_at = span.updated_at.clone();
             }
@@ -840,6 +883,70 @@ pub fn import_attachments(paths: Vec<String>) -> Result<Vec<Attachment>, String>
     crate::attachments::import_many(&paths)
 }
 
+/// Handle paths dropped on a non-input area of the window: directories are
+/// registered as projects (and auto-injected when the folder has a known Agent
+/// marker), files are copied into the attachment store.
+#[tauri::command]
+pub fn drop_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
+    let mut notes: Vec<String> = Vec::new();
+    for raw in paths {
+        let path = Path::new(&raw);
+        if path.is_dir() {
+            let project = projects::add_project(&raw)?;
+            let hints = detection::project_hints(&project.path);
+            let mut injected = 0;
+            if !hints.is_empty() {
+                if let Ok(records) = crate::injector::inject(&project, &hints, false) {
+                    injected = records
+                        .iter()
+                        .filter(|record| record.action != "skipped")
+                        .count();
+                }
+                if hints.len() == 1 {
+                    let _ = projects::set_executor(&project.id, &hints[0]);
+                }
+            }
+            if injected > 0 {
+                notes.push(format!(
+                    "已登记项目「{}」，并注入 {injected} 个 Agent 契约",
+                    project.name
+                ));
+            } else {
+                notes.push(format!("已登记项目「{}」", project.name));
+            }
+        } else if path.is_file() {
+            match crate::attachments::import_many(&[raw.clone()]) {
+                Ok(items) if !items.is_empty() => {
+                    notes.push(format!("已导入附件「{}」", items[0].name));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or(raw);
+                    notes.push(format!("{name}：{e}"));
+                }
+            }
+        } else {
+            notes.push(format!("路径不存在：{raw}"));
+        }
+    }
+    if notes.is_empty() {
+        notes.push("没有可处理的路径".into());
+    }
+    Ok(notes)
+}
+
+#[tauri::command]
+pub fn import_attachment_data(
+    name: String,
+    mime: Option<String>,
+    data: String,
+) -> Result<Attachment, String> {
+    crate::attachments::import_bytes(&name, mime.as_deref().unwrap_or(""), &data)
+}
+
 #[tauri::command]
 pub fn append_note(
     project_id: String,
@@ -889,14 +996,19 @@ pub fn update_project_label(
 }
 
 #[tauri::command]
-pub fn delete_entry(entry_id: String) -> Result<(), String> {
+pub fn delete_entry(entry_id: String) -> Result<Option<LedgerEntry>, String> {
+    // Return the removed entry so the UI can offer a 4-second undo without
+    // keeping a second copy of the ledger around.
+    let removed = ledger::load_entries()
+        .into_iter()
+        .find(|entry| entry.id == entry_id);
     ledger::delete_entry(&entry_id)?;
     todos::delete_state(&entry_id);
     let all = ledger::load_entries();
     let view = todos::build(&all);
     let projects_list = projects::load_projects();
     todos::sync_all(&projects_list, &view);
-    Ok(())
+    Ok(removed)
 }
 
 /// Undo a quick-note/todo deletion: append the exact entry again, preserving
@@ -915,14 +1027,17 @@ pub fn update_note(entry_id: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn delete_todo(id: String) -> Result<(), String> {
+pub fn delete_todo(id: String) -> Result<Option<LedgerEntry>, String> {
+    let removed = ledger::load_entries()
+        .into_iter()
+        .find(|entry| entry.id == id);
     ledger::delete_entry(&id)?;
     todos::delete_state(&id);
     let all = ledger::load_entries();
     let view = todos::build(&all);
     let projects_list = projects::load_projects();
     todos::sync_all(&projects_list, &view);
-    Ok(())
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -2387,6 +2502,15 @@ pub fn harden_data_acl() -> Result<String, String> {
 #[tauri::command]
 pub fn relax_data_acl() -> Result<String, String> {
     security::relax_data_acl()
+}
+
+#[tauri::command]
+pub fn usage_report(
+    days: i64,
+    provider: String,
+    model: String,
+) -> crate::models::UsageReport {
+    crate::usage::report(days, &provider, &model)
 }
 
 #[tauri::command]
@@ -4624,26 +4748,24 @@ fn widget_screen(win: &tauri::WebviewWindow) -> Option<tauri::Monitor> {
         .or_else(|| win.primary_monitor().ok().flatten())
 }
 
-/// Keep the desktop widget anchored to the top-right corner of the screen.
-/// In mini mode it keeps only the header, progress, notes and todos visible.
-fn place_widget(win: &tauri::WebviewWindow, mini: bool) {
+/// The desktop component is a top-centre dynamic island: a 320×30 pill that
+/// expands downward. It is anchored to the top edge of the current monitor.
+fn place_widget(win: &tauri::WebviewWindow, _mini: bool) {
     let Some(monitor) = widget_screen(win) else { return };
     let scale = monitor.scale_factor();
-    let gap = (24.0 * scale).round() as i32;
-    let width = (430.0 * scale).round() as i32;
-    let logical_height = if mini {
-        430.0
-    } else {
-        let height = (monitor.size().height as i32 - gap * 2).max(400);
-        height as f64 / scale
-    };
-    let _ = win.set_size(tauri::LogicalSize::new(430.0, logical_height));
+    let gap = (6.0 * scale).round() as i32;
+    let width_px = (ISLAND_WIDTH * scale).round() as i32;
+    let _ = win.set_size(tauri::LogicalSize::new(ISLAND_WIDTH, ISLAND_COLLAPSED));
     let pos = monitor.position();
     let size = monitor.size();
-    let x = pos.x + size.width as i32 - width - gap;
+    let x = pos.x + (size.width as i32 - width_px) / 2;
     let y = pos.y + gap;
     let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
 }
+
+pub const ISLAND_WIDTH: f64 = 320.0;
+pub const ISLAND_COLLAPSED: f64 = 30.0;
+pub const ISLAND_EXPANDED: f64 = 288.0;
 
 pub fn place_widget_top_right(win: &tauri::WebviewWindow) {
     place_widget(win, ledger::load_config().widget_mini);
@@ -4765,11 +4887,16 @@ pub fn toggle_widget_pin(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
-pub fn set_widget_expanded(app: tauri::AppHandle, _expanded: bool) -> Result<(), String> {
+pub fn set_widget_expanded(app: tauri::AppHandle, expanded: bool) -> Result<(), String> {
     let win = app
         .get_webview_window("widget")
         .ok_or("桌面组件窗口未初始化")?;
-    place_widget_top_right(&win);
+    let height = if expanded {
+        ISLAND_EXPANDED
+    } else {
+        ISLAND_COLLAPSED
+    };
+    let _ = win.set_size(tauri::LogicalSize::new(ISLAND_WIDTH, height));
     Ok(())
 }
 

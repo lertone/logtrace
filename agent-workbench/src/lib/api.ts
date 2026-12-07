@@ -30,6 +30,7 @@ import type {
   HookInstallResult,
   InjectionRecord,
   LedgerEntry,
+  UsageReport,
   ManagerReply,
   PersonaFile,
   PersonaPoolView,
@@ -80,6 +81,9 @@ export const api = {
   ) => invoke<LedgerEntry>("append_note", { projectId, kind, content, attachments }),
   importAttachments: (paths: string[]) =>
     invoke<Attachment[]>("import_attachments", { paths }),
+  importAttachmentData: (name: string, mime: string, data: string) =>
+    invoke<Attachment>("import_attachment_data", { name, mime, data }),
+  dropPaths: (paths: string[]) => invoke<string[]>("drop_paths", { paths }),
   updateTodo: (
     id: string,
     status: "open" | "doing" | "done" | "failed",
@@ -90,11 +94,12 @@ export const api = {
     invoke<void>("set_project_executor", { projectId, agentId }),
   updateProjectLabel: (projectId: string, alias: string, note: string) =>
     invoke<void>("update_project_label", { projectId, alias, note }),
-  deleteEntry: (entryId: string) => invoke<void>("delete_entry", { entryId }),
+  deleteEntry: (entryId: string) =>
+    invoke<LedgerEntry | null>("delete_entry", { entryId }),
   restoreEntry: (entry: LedgerEntry) => invoke<void>("restore_entry", { entry }),
   updateNote: (entryId: string, content: string) =>
     invoke<void>("update_note", { entryId, content }),
-  deleteTodo: (id: string) => invoke<void>("delete_todo", { id }),
+  deleteTodo: (id: string) => invoke<LedgerEntry | null>("delete_todo", { id }),
   cleanupTodos: (status: "done" | "failed") =>
     invoke<number>("cleanup_todos", { status }),
   runTodo: (todoId: string, agentId?: string) =>
@@ -131,6 +136,8 @@ export const api = {
   aclStatus: () => invoke<AclStatus>("acl_status"),
   hardenDataAcl: () => invoke<string>("harden_data_acl"),
   relaxDataAcl: () => invoke<string>("relax_data_acl"),
+  usageReport: (days: number, provider: string, model: string) =>
+    invoke<UsageReport>("usage_report", { days, provider, model }),
   assistantStatus: () => invoke<AssistantStatus>("assistant_status"),
   assistantSetKey: (key: string | null) =>
     invoke<AssistantStatus>("assistant_set_key", { key }),

@@ -176,6 +176,16 @@ export default function MeScreen() {
           />
         </Card>
 
+        <Text style={[styles.group, { color: palette.text }]}>设置</Text>
+        <Card style={{ padding: 0 }}>
+          <MenuRow
+            icon="settings-outline"
+            title="设置"
+            hint="连接、外观、通知与关于"
+            onPress={() => router.push('/settings')}
+          />
+        </Card>
+
         <Text style={[styles.group, { color: palette.text }]}>工作台数据</Text>
         <View style={styles.dataGrid}>
           <DataCell label="项目" value={String(snapshot?.stats.totalProjects ?? 0)} />

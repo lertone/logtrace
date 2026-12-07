@@ -2053,6 +2053,10 @@ pub struct SessionWork {
     pub cwd: String,
     pub minutes: i64,
     pub updated_at: String,
+    /// Wall-clock window of the session file, used to avoid counting parallel
+    /// sessions twice in project work-time totals.
+    pub start_at: i64,
+    pub end_at: i64,
 }
 
 /// Project processing time is the sum of local Agent session durations, not
@@ -2212,11 +2216,21 @@ fn work_spans_from(sessions: Vec<AgentSession>) -> Vec<SessionWork> {
             continue;
         }
         let minutes = active_minutes(path, minutes);
+        let start_at = created
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+        let end_at = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
         out.push(SessionWork {
             project: session.project,
             cwd: session.cwd,
             minutes,
             updated_at: session.updated_at,
+            start_at,
+            end_at,
         });
     }
     out

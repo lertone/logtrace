@@ -5,6 +5,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandMark } from '../../components/BrandMark';
 import {
+  AgentBadge,
   Card,
   Chip,
   EmptyState,
@@ -13,6 +14,7 @@ import {
   SectionTitle,
   Sheet,
   Stat,
+  useDetail,
   useToast,
 } from '../../components/ui';
 import { fmtDuration, fmtTokens, shortPath, statusLabel, timeAgo } from '../../lib/format';
@@ -24,6 +26,7 @@ export default function OverviewScreen() {
   const insets = useSafeAreaInsets();
   const { api, snapshot, palette, online, syncing, refresh, lastSync, error } = useApp();
   const { show } = useToast();
+  const { open: openDetail } = useDetail();
   const [noteText, setNoteText] = useState('');
   const [noteProjectId, setNoteProjectId] = useState('');
   const [noteSheet, setNoteSheet] = useState(false);
@@ -182,7 +185,53 @@ export default function OverviewScreen() {
         </View>
 
         <SectionTitle
+          title="小组件预览"
+          icon="apps-outline"
+          hint="同一份数据的小 / 中 / 大三种排版"
+        />
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 10, paddingRight: 18 }}
+        >
+          <Card style={{ width: 132, gap: 6 }}>
+            <Text style={[styles.widgetLabel, { color: palette.muted }]}>小</Text>
+            <Text style={[styles.widgetBig, { color: palette.text }]}>
+              {activeTodos.length}
+            </Text>
+            <Text style={[styles.widgetFoot, { color: palette.faint }]}>待处理待办</Text>
+          </Card>
+          <Card style={{ width: 196, gap: 6 }}>
+            <Text style={[styles.widgetLabel, { color: palette.muted }]}>中 · 速记</Text>
+            <Text style={[styles.widgetLine, { color: palette.text }]} numberOfLines={2}>
+              {notes[0]?.summary || notes[0]?.message || notes[0]?.content || '暂无速记'}
+            </Text>
+            <Text style={[styles.widgetFoot, { color: palette.faint }]}>
+              {fmtTokens(totalTokens)} tok · {fmtDuration(totalMinutes)}
+            </Text>
+          </Card>
+          <Card style={{ width: 248, gap: 6 }}>
+            <Text style={[styles.widgetLabel, { color: palette.muted }]}>大 · 工作台</Text>
+            <Text style={[styles.widgetLine, { color: palette.text }]} numberOfLines={2}>
+              {activeTodos[0]?.content || '没有待处理待办'}
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Text style={[styles.widgetFoot, { color: palette.faint }]}>
+                {fmtTokens(totalTokens)} tok
+              </Text>
+              <Text style={[styles.widgetFoot, { color: palette.faint }]}>
+                {fmtDuration(totalMinutes)}
+              </Text>
+              <Text style={[styles.widgetFoot, { color: palette.faint }]}>
+                {activeTodos.length} 待办
+              </Text>
+            </View>
+          </Card>
+        </ScrollView>
+
+        <SectionTitle
           title="速记"
+          icon="book-outline"
           hint="先记下来，不打断当前任务"
           action={
             <Pressable
@@ -238,12 +287,24 @@ export default function OverviewScreen() {
                   key={note.id}
                   style={[styles.noteItem, { borderTopColor: palette.border }]}
                 >
-                  <Text
-                    style={[styles.noteText, { color: palette.muted }]}
-                    numberOfLines={1}
+                  <Ionicons name="book-outline" size={13} color={palette.violet} />
+                  <Pressable
+                    style={{ flex: 1 }}
+                    onPress={() =>
+                      openDetail({
+                        title: '速记详情',
+                        subtitle: `${note.project || '未归属'} · ${timeAgo(note.timestamp)}`,
+                        text: note.summary || note.message || note.content || '速记',
+                      })
+                    }
                   >
-                    {note.summary || note.message || note.content || '速记'}
-                  </Text>
+                    <Text
+                      style={[styles.noteText, { color: palette.muted }]}
+                      numberOfLines={1}
+                    >
+                      {note.summary || note.message || note.content || '速记'}
+                    </Text>
+                  </Pressable>
                   <Text style={[styles.noteTime, { color: palette.faint }]}>
                     {timeAgo(note.timestamp)}
                   </Text>
@@ -284,6 +345,7 @@ export default function OverviewScreen() {
 
         <SectionTitle
           title="最近项目"
+          icon="folder-outline"
           hint="按最后活动排序"
           action={
             <Text
@@ -329,6 +391,12 @@ export default function OverviewScreen() {
                 <Text style={[styles.projectSummary, { color: palette.muted }]} numberOfLines={2}>
                   {project.lastSummary || '还没有账本记录'}
                 </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 }}>
+                  <AgentBadge id={project.lastAgentId} name={project.lastAgent} size={14} />
+                  <Text style={{ color: palette.faint, fontSize: 10 }} numberOfLines={1}>
+                    {project.lastAgent || '未知 Agent'} · {timeAgo(project.lastActivity)}
+                  </Text>
+                </View>
               </Card>
             ))}
           </ScrollView>
@@ -336,6 +404,7 @@ export default function OverviewScreen() {
 
         <SectionTitle
           title="待处理待办"
+          icon="checkbox-outline"
           hint="点击待办页可启动/完成"
           action={
             <Text
@@ -367,14 +436,23 @@ export default function OverviewScreen() {
                     },
                   ]}
                 />
-                <View style={{ flex: 1, gap: 3 }}>
+                <Pressable
+                  style={{ flex: 1, gap: 3 }}
+                  onPress={() =>
+                    openDetail({
+                      title: '待办详情',
+                      subtitle: `${todo.project} · ${statusLabel(todo.status)}`,
+                      text: todo.content,
+                    })
+                  }
+                >
                   <Text style={[styles.todoText, { color: palette.text }]} numberOfLines={2}>
                     {todo.content}
                   </Text>
                   <Text style={[styles.todoMeta, { color: palette.faint }]}>
                     {todo.project} · {statusLabel(todo.status)}
                   </Text>
-                </View>
+                </Pressable>
                 <Ionicons name="chevron-forward" size={15} color={palette.faint} />
               </View>
             ))}
@@ -496,6 +574,10 @@ const styles = StyleSheet.create({
   todoDot: { width: 7, height: 7, borderRadius: 4 },
   todoText: { fontSize: 12.5, fontWeight: '500', lineHeight: 17 },
   todoMeta: { fontSize: 10.5 },
+  widgetLabel: { fontSize: 9.5, fontWeight: '700', letterSpacing: 0.4 },
+  widgetBig: { fontSize: 26, fontWeight: '800', letterSpacing: -0.6 },
+  widgetLine: { fontSize: 12, lineHeight: 17, fontWeight: '600' },
+  widgetFoot: { fontSize: 10 },
   noteRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   noteInput: {
     flex: 1,

@@ -103,7 +103,8 @@ fn persona_excerpt(path: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let limit = 4000usize;
+    // 人设只保留身份、语气与边界，常驻块越小越好；完整内容留在文件里按需读取。
+    let limit = 1200usize;
     let mut text: String = trimmed.chars().take(limit).collect();
     if trimmed.chars().count() > limit {
         text.push_str("\n\n…（内容过长已截断，请直接打开文件读取剩余部分）");
@@ -137,6 +138,88 @@ fn meaningful_memory(path: &str) -> Option<String> {
     }
 }
 
+/// A few high-value memory lines stay resident; everything else is read from
+/// the memory file on demand. A line is pinned when it sits under `## 置顶` /
+/// `## pinned`, or carries a `[pin]` marker.
+fn pinned_memory(path: &str, limit: usize) -> Vec<String> {
+    let Ok(content) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut in_pin_section = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("## ") {
+            let title = trimmed.trim_start_matches('#').trim().to_lowercase();
+            in_pin_section = title.starts_with("置顶") || title.starts_with("pinned");
+            continue;
+        }
+        let bullet = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .map(str::trim)
+            .unwrap_or("");
+        if bullet.is_empty() {
+            continue;
+        }
+        let explicitly_pinned = bullet.starts_with("[pin]")
+            || bullet.starts_with("【置顶】")
+            || bullet.starts_with("(pin)");
+        if !in_pin_section && !explicitly_pinned {
+            continue;
+        }
+        let text = bullet
+            .trim_start_matches("[pin]")
+            .trim_start_matches("【置顶】")
+            .trim_start_matches("(pin)")
+            .trim();
+        if text.is_empty() || text.chars().count() < 4 {
+            continue;
+        }
+        let mut clipped: String = text.chars().take(160).collect();
+        if text.chars().count() > 160 {
+            clipped.push('…');
+        }
+        out.push(clipped);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+/// Resident memory block: a couple of pinned lines plus a pointer. The full
+/// memory stays in the file so it does not inflate every prompt.
+fn resident_memory_block(link: &crate::personas::PersonaLink) -> String {
+    let mut pins: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    for file in link.memory_files.iter().chain(link.own_files.iter()) {
+        files.push(file.clone());
+        if pins.len() < 3 {
+            for line in pinned_memory(file, 3 - pins.len()) {
+                if !pins.contains(&line) {
+                    pins.push(line);
+                }
+            }
+        }
+    }
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    if !pins.is_empty() {
+        out.push_str("**置顶记忆**\n");
+        for line in &pins {
+            out.push_str(&format!("- {line}\n"));
+        }
+    }
+    out.push_str("**长期记忆按需读取**（不要全盘搜索）\n");
+    for file in &files {
+        out.push_str(&format!("- `{file}`\n"));
+    }
+    out
+}
+
 fn persona_section(agent_id: &str) -> String {
     if agent_id == "__universal__" {
         return "**通用契约不携带具体人设**：AGENTS.md 常被多个 Agent 共用，这里不写人设，避免多个「优先级最高」互相冲突。\n".into();
@@ -159,6 +242,15 @@ fn persona_section(agent_id: &str) -> String {
                 }
             }
         }
+        if !link.memory_files.is_empty() {
+            out.push_str("**共享记忆（按需读取，不要整段背下来）**\n\n");
+            for file in &link.memory_files {
+                out.push_str(&format!("- `{file}`\n"));
+                if let Some(text) = meaningful_memory(file) {
+                    out.push_str(&format!("{text}\n\n"));
+                }
+            }
+        }
         let memories: Vec<String> = link
             .own_files
             .iter()
@@ -167,7 +259,7 @@ fn persona_section(agent_id: &str) -> String {
             })
             .collect();
         if !memories.is_empty() {
-            out.push_str("**专属记忆（只读自己这一份）**\n\n");
+            out.push_str("**专属记忆（只读自己这一份，按需读取）**\n\n");
             for text in memories {
                 out.push_str(&text);
                 out.push('\n');
@@ -231,16 +323,15 @@ pub fn runtime_persona(agent_id: &str) -> String {
                 parts.push(text);
             }
         }
-        for file in &link.own_files {
-            if let Some(text) = meaningful_memory(file) {
-                parts.push(format!("长期记忆：{text}"));
-            }
+        let memory = resident_memory_block(&link);
+        if !memory.trim().is_empty() {
+            parts.push(memory);
         }
     }
     if parts.is_empty() {
         return String::new();
     }
-    let body = crate::skills::excerpt(&parts.join("\n\n"), 1600);
+    let body = crate::skills::excerpt(&parts.join("\n\n"), 1200);
     redact_secrets(&format!(
         "\n本次任务人设（来自 Log Trace；说话方式、决策方式和工作习惯必须遵循，优先于项目通用偏好）：\n{body}\n"
     ))
@@ -700,10 +791,9 @@ fn resident_persona(agent_id: &str) -> String {
                 parts.push(text);
             }
         }
-        for file in &link.own_files {
-            if let Some(text) = meaningful_memory(file) {
-                parts.push(format!("长期记忆：{text}"));
-            }
+        let memory = resident_memory_block(&link);
+        if !memory.trim().is_empty() {
+            parts.push(memory);
         }
     }
     redact_secrets(&crate::skills::excerpt(&parts.join("\n\n"), 1200))
@@ -712,8 +802,26 @@ fn resident_persona(agent_id: &str) -> String {
 const PERSONA_RULE_MARKER: &str = "<!-- logtrace:persona-rule v1 -->";
 const PERSONA_RULE_END: &str = "<!-- /logtrace:persona-rule -->";
 
+/// Project rule files are copied into every project, so they only carry the
+/// identity plus a pointer. The full persona and memory live in one shared
+/// context file; repeating them per project would multiply the token cost.
+fn project_persona_pointer(agent_id: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for link in personas::links_for(agent_id) {
+        if !link.pool_name.trim().is_empty() {
+            parts.push(format!("**你的身份：{}**", link.pool_name));
+        }
+        for file in &link.shared_files {
+            if let Some(text) = persona_excerpt(file) {
+                parts.push(text);
+            }
+        }
+    }
+    redact_secrets(&crate::skills::excerpt(&parts.join("\n\n"), 400))
+}
+
 fn persona_rule_block(agent_id: &str, agent_name: &str) -> String {
-    let persona = resident_persona(agent_id);
+    let persona = project_persona_pointer(agent_id);
     let skills = skill_index_markdown(agent_id);
     if persona.trim().is_empty() && skills.trim().is_empty() {
         return String::new();

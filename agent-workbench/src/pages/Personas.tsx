@@ -18,8 +18,25 @@ import type { DetectedAgent, PersonaFile, PersonaPoolView, Snapshot } from "../l
 import { fmtDateTime, shortPath } from "../lib/format";
 import { AgentIcon } from "../components/AgentIcon";
 import { useDialog } from "../components/Dialog";
+import { appendAttachmentRefs, useAttachmentIntake } from "../components/Attachments";
 
-const TEMPLATE = `# 人设 / 长期记忆
+const MEMORY_TEMPLATE = `# 长期记忆
+
+> 按需读取；只有「## 置顶」下的条目会常驻提示词。其余内容 Agent 需要时再打开本文件。
+
+## 置顶
+- 
+
+## 偏好
+- 
+
+## 踩过的坑
+- 
+`;
+
+const TEMPLATE = `# 人设
+
+> 只写身份、语气和边界，常驻注入；建议 800–1200 字。长期偏好请写进 MEMORY.md。
 
 ## 身份
 你是一个……
@@ -27,10 +44,7 @@ const TEMPLATE = `# 人设 / 长期记忆
 ## 说话方式
 - 
 
-## 长期偏好
-- 
-
-## 不要做
+## 边界 / 不要做
 - 
 `;
 
@@ -166,6 +180,11 @@ export function Personas({
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const dialog = useDialog();
+  const intake = useAttachmentIntake(
+    (items) => setContent((prev) => appendAttachmentRefs(prev, items)),
+    notify,
+    "persona-editor",
+  );
 
   const installed = useMemo(
     () => snapshot.agents.filter((a) => a.installed),
@@ -290,11 +309,14 @@ export function Personas({
         notify(
           "ok",
           file
-            ? `已分配；共享人设优先，${file.name} 只作为该 Agent 的专属记忆，其他 Agent 不会读取`
-            : "已分配，并自动创建专属记忆文件（不会覆盖共享人设），已同步到项目契约",
+            ? `已分配；共享人设优先，${file.name} 只作为该 Agent 的专属记忆，其他 Agent 不会读取；已刷新全局人设与项目人设文件`
+            : "已分配，并自动创建专属记忆文件（不会覆盖共享人设）；已刷新全局人设与项目人设文件",
         );
       } else {
-        notify("ok", "已移出人设池，专属记忆已移到 backups，并同步更新项目契约");
+        notify(
+          "ok",
+          "已移出人设池，专属记忆已移到 backups；已刷新该 Agent 的全局人设与项目人设文件",
+        );
       }
     } catch (e) {
       notify("error", errText(e));
@@ -415,6 +437,17 @@ export function Personas({
     setBaseText(null);
   };
 
+  const newMemory = () => {
+    if (!pool) {
+      notify("info", "请先创建或选择一个人设池");
+      return;
+    }
+    setSelected("");
+    setName("MEMORY.md");
+    setContent(MEMORY_TEMPLATE);
+    setBaseText(null);
+  };
+
   const save = async () => {
     if (!pool) {
       notify("info", "请先创建或选择一个人设池");
@@ -444,7 +477,7 @@ export function Personas({
   const remove = async (f: PersonaFile) => {
     if (!pool) return;
     const ok = await dialog.confirm({
-      title: "删除人设文件",
+      title: "删除人设 / 记忆文件",
       message: `删除「${f.name}」？文件会先移动到 backups 备份目录。`,
       confirmText: "删除",
       danger: true,
@@ -522,9 +555,9 @@ export function Personas({
           overflow: "hidden",
           textOverflow: "ellipsis",
         }}
-        title="分配只建立关系；旧会话不会自动重读，新会话或注入契约后才会读到。"
+        title="分配会立刻写入该 Agent 的全局人设与项目人设文件；已经开着的旧会话可能不会重读，新会话生效。"
       >
-        分配只建立关系；旧会话不会自动重读，新会话或注入契约后才会读到。
+        分配会立刻写入该 Agent 的全局人设与项目人设文件；已经开着的旧会话可能不会重读，新会话生效。
       </p>
 
       <div
@@ -563,7 +596,7 @@ export function Personas({
                 <strong>{p.name}</strong>
                 <span>
                   {p.agents.length} 个 Agent · {p.files.filter((f) => f.kind === "persona").length}{" "}
-                  份人设
+                  份人设/记忆
                 </span>
               </div>
               <div className="pool-tools">
@@ -639,7 +672,7 @@ export function Personas({
             </div>
             <div className="panel-body persona-file-list">
               <div className="persona-section-label">
-                <span>人设文件</span>
+                <span>人设 / 记忆文件</span>
                 <span className="count">{personaFiles.length}</span>
               </div>
               {personaFiles.map((f) => (
@@ -650,7 +683,15 @@ export function Personas({
                 >
                   <FileText size={14} />
                   <div>
-                    <strong>{f.name}</strong>
+                    <strong>
+                      {f.name}
+                      {(f.name.startsWith("agent-") ||
+                        /^memory\.(md|txt)$/i.test(f.name)) && (
+                        <span className="chip muted" style={{ marginLeft: 6 }}>
+                          记忆
+                        </span>
+                      )}
+                    </strong>
                     <span>
                       {Math.max(1, Math.round(f.size / 1024))} KB · {fmtDateTime(f.modified)}
                     </span>
@@ -659,6 +700,9 @@ export function Personas({
               ))}
               <button className="persona-add" onClick={newPersona}>
                 <Plus size={14} /> 新建人设
+              </button>
+              <button className="persona-add" onClick={newMemory}>
+                <Plus size={14} /> 新建记忆
               </button>
 
               <div className="persona-section-label">
@@ -691,7 +735,13 @@ export function Personas({
           <div className="panel persona-editor">
             <div className="panel-head">
               <div className="panel-title">
-                {current?.kind === "attachment" ? "附件信息" : "编辑人设"}
+                {current?.kind === "attachment"
+                  ? "附件信息"
+                  : current?.kind === "persona" &&
+                      (current.name.startsWith("agent-") ||
+                        /^memory\.(md|txt)$/i.test(current.name))
+                    ? "编辑记忆"
+                    : "编辑人设"}
                 {current?.kind === "persona" && (
                   <span className="persona-file-name" title={current.name}>
                     {current.name}
@@ -745,7 +795,7 @@ export function Personas({
               {current?.kind === "attachment" ? (
                 <div>
                   <p className="muted small" style={{ lineHeight: 1.8 }}>
-                    附件位于该池的 assets 子目录，Agent 契约会引用整个人设池目录。
+                    附件位于该池的 assets 子目录；Agent 只在任务需要时按路径读取，不会整段常驻。
                   </p>
                   <div className="kv-row">
                     <span className="k">文件名</span>
@@ -770,15 +820,36 @@ export function Personas({
                     />
                   </div>
                   <label className="persona-content-label">
-                    内容
-                    <span className="muted">仅分配给「{pool.name}」的 Agent 会读取</span>
+                    {current?.kind === "persona" &&
+                    (current.name.startsWith("agent-") ||
+                      /^memory\.(md|txt)$/i.test(current.name))
+                      ? "记忆内容"
+                      : "内容"}
+                    <span className="muted">
+                      {current?.kind === "persona" &&
+                      (current.name.startsWith("agent-") ||
+                        /^memory\.(md|txt)$/i.test(current.name))
+                        ? "按需读取；只有「## 置顶」或 [pin] 标记的少数几条会常驻"
+                        : "身份 / 语气 / 边界，常驻注入；完整人设建议 800–1200 字"}
+                    </span>
                   </label>
                   <textarea
                     className="textarea persona-textarea"
+                    {...intake.zoneProps}
                     value={loading ? "读取中…" : content}
                     onChange={(e) => setContent(e.target.value)}
+                    onPaste={intake.onPaste}
+                    onDragOver={intake.onDragOver}
+                    onDragLeave={intake.onDragLeave}
+                    onDrop={intake.onDrop}
                     disabled={loading}
-                    placeholder="写下 AI 的身份、语气、长期偏好、边界…"
+                    placeholder={
+                      current?.kind === "persona" &&
+                      (current.name.startsWith("agent-") ||
+                        /^memory\.(md|txt)$/i.test(current.name))
+                        ? "长期记忆：偏好、踩过的坑、习惯…可写「## 置顶」段落放几条必须常驻的内容；可粘贴或拖入附件"
+                        : "写下 AI 的身份、语气、边界…建议 800–1200 字；可粘贴或拖入图片、md 等附件"
+                    }
                   />
                   <div className="persona-editor-foot">
                     <span>{content.length} 字符</span>

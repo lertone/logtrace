@@ -33,7 +33,13 @@ export function Timeline({
           <div className="tl-item" key={e.id} title={e.summary}>
             <span className="tl-dot" style={{ "--tone": toneColor[meta.tone] } as CSSProperties} />
             <div className="tl-body">
-              <div className="tl-title">{e.summary || e.message || "（无摘要）"}</div>
+              <div
+                className="tl-title"
+                data-expandable
+                data-expandable-title={`${meta.label}详情`}
+              >
+                {e.summary || e.message || "（无摘要）"}
+              </div>
               <div className="tl-sub">
                 <span className="chip muted" style={{ padding: "0 6px", fontSize: 9.5 }}>
                   {meta.label}

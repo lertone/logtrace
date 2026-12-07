@@ -10,7 +10,18 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Btn, Card, Chip, EmptyState, Loading, Screen, Sheet, useToast } from '../../components/ui';
+import {
+  AgentBadge,
+  Btn,
+  Card,
+  Chip,
+  EmptyState,
+  Loading,
+  Screen,
+  Sheet,
+  useDetail,
+  useToast,
+} from '../../components/ui';
 import { statusLabel, timeAgo } from '../../lib/format';
 import { useApp } from '../../lib/store';
 import { radius, space } from '../../lib/theme';
@@ -27,6 +38,7 @@ export default function TodosScreen() {
   const insets = useSafeAreaInsets();
   const { snapshot, palette, api, syncing, refresh } = useApp();
   const { show } = useToast();
+  const { open: openDetail } = useDetail();
   const [filter, setFilter] = useState<'all' | TodoStatus>('all');
   const [busyId, setBusyId] = useState('');
   const [captureOpen, setCaptureOpen] = useState(false);
@@ -179,11 +191,23 @@ export default function TodosScreen() {
                         },
                       ]}
                     />
-                    <Text style={[styles.todoText, { color: palette.text }]} numberOfLines={3}>
-                      {todo.content}
-                    </Text>
+                    <Pressable
+                      style={{ flex: 1 }}
+                      onPress={() =>
+                        openDetail({
+                          title: '待办详情',
+                          subtitle: `${todo.project} · ${statusLabel(todo.status)}`,
+                          text: todo.content,
+                        })
+                      }
+                    >
+                      <Text style={[styles.todoText, { color: palette.text }]} numberOfLines={3}>
+                        {todo.content}
+                      </Text>
+                    </Pressable>
                   </View>
                   <View style={styles.metaRow}>
+                    <AgentBadge id={todo.executorAgent} name={todo.executorAgent} size={16} />
                     <Chip label={todo.project} icon="folder-outline" />
                     <Chip
                       label={statusLabel(todo.status)}

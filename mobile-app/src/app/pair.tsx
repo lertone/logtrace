@@ -2,10 +2,11 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import Constants from 'expo-constants';
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useState, type ComponentProps } from 'react';
+import { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   StyleSheet,
   Text,
   View,
@@ -84,22 +85,27 @@ export default function PairScreen() {
       style={{ flex: 1 }}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <Screen>
+      <Screen scroll={false}>
         <View style={[styles.brand, { marginTop: insets.top + 18 }]}>
           <BrandMark size={44} surface="#202020" bars="#ededed" />
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={styles.brandTitle}>Log Trace</Text>
             <Text style={styles.brandSub}>
-              Mobile · 桌面工作台遥控器 · v{Constants.expoConfig?.version ?? '—'}
-              {Constants.nativeBuildVersion ? ` (${Constants.nativeBuildVersion})` : ''}
+              Remote · v{Constants.expoConfig?.version ?? '—'}
             </Text>
           </View>
+          <Pressable
+            onPress={() => setHelp(true)}
+            hitSlop={10}
+            style={styles.helpBtn}
+            accessibilityLabel="连接帮助"
+          >
+            <Ionicons name="help" size={17} color="#cfcfcf" />
+          </Pressable>
         </View>
 
-        <Text style={styles.heroTitle}>连接你的工作台</Text>
-        <Text style={styles.heroHint}>
-          扫描桌面生成的二维码即可配对。请求会签名并加密，中转服务器只能看到密文。
-        </Text>
+        <Text style={styles.heroTitle}>连接工作台</Text>
+        <Text style={styles.heroHint}>扫码配对，请求全程加密。</Text>
 
         <Card style={{ marginTop: space.xl, gap: space.lg }}>
           <Field
@@ -120,9 +126,6 @@ export default function PairScreen() {
             autoCorrect={false}
             keyboardType="url"
           />
-          <Text style={styles.fieldHint}>
-            扫码会自动填入地址；连不上时可在这里补一个组网或中转地址，手机会按顺序自动回退。
-          </Text>
           <View style={{ gap: 6 }}>
             <Text style={styles.label}>配对码</Text>
             <Field
@@ -154,19 +157,7 @@ export default function PairScreen() {
             variant="ghost"
             icon="qr-code-outline"
           />
-          <Btn
-            title="怎么远程连接？"
-            onPress={() => setHelp(true)}
-            variant="ghost"
-            icon="help-circle-outline"
-          />
         </Card>
-
-        <View style={styles.tips}>
-          <Tip icon="shield-checkmark-outline" text="每台手机独立密钥；请求经 HMAC 签名和 AES-256-GCM 加密，中转只转发密文。" />
-          <Tip icon="qr-code-outline" text="二维码 30 分钟内有效；过期后必须让桌面重新生成。配对后登录 30 天自动续期，可在桌面单独吊销。" />
-          <Tip icon="desktop-outline" text="手机与电脑同一 Wi-Fi 可直接连；远程可用 Tailscale/WireGuard 组网地址；USB 调试可 adb reverse tcp:8789 tcp:8789 后填 http://127.0.0.1:8789。" />
-        </View>
       </Screen>
 
       <Sheet visible={scanner} onClose={() => setScanner(false)} title="扫描桌面二维码">
@@ -238,19 +229,20 @@ export default function PairScreen() {
   );
 }
 
-function Tip({ icon, text }: { icon: ComponentProps<typeof Ionicons>['name']; text: string }) {
-  return (
-    <View style={styles.tip}>
-      <Ionicons name={icon} size={15} color="#7d7d7d" />
-      <Text style={styles.tipText}>{text}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   brand: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   brandTitle: { color: '#ededed', fontSize: 17, fontWeight: '700' },
   brandSub: { color: '#8a8a8a', fontSize: 11, marginTop: 2 },
+  helpBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.16)',
+  },
   heroTitle: { color: '#ededed', fontSize: 27, fontWeight: '800', marginTop: 36, letterSpacing: -0.6 },
   heroHint: { color: '#9a9a9a', fontSize: 13, lineHeight: 20, marginTop: 8 },
   label: { color: '#9a9a9a', fontSize: 11.5, fontWeight: '600' },

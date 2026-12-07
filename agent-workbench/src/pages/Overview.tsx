@@ -19,7 +19,6 @@ import {
   StickyNote,
   Trash2,
   TrendingUp,
-  Undo2,
   Waypoints,
 } from "lucide-react";
 import type { LedgerEntry, ProjectView, Snapshot, TodoView } from "../lib/types";
@@ -149,14 +148,17 @@ export function Overview({
   onRemoveProject: (project: ProjectView) => void;
   onAddTodo: (projectId: string) => void;
   onRefresh: () => Promise<void>;
-  onNotify: (kind: "ok" | "error" | "info", message: string) => void;
+  onNotify: (
+    kind: "ok" | "error" | "info",
+    message: string,
+    action?: { label: string; onClick: () => void },
+  ) => void;
   onOpenProject: (projectId: string) => void;
   onRenameProject: (project: ProjectView) => void;
 }) {
   const [savedOrder, setSavedOrder] = useState<string[]>(readSavedOrder);
   const [previewIds, setPreviewIds] = useState<string[] | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
-  const [deletedNote, setDeletedNote] = useState<LedgerEntry | null>(null);
   const [noteBusy, setNoteBusy] = useState("");
   const [query, setQuery] = useState("");
   const [sortMode, setSortMode] = useState<ProjectSortMode>("default");
@@ -662,23 +664,18 @@ export function Overview({
     setNoteBusy(note.id);
     try {
       await api.deleteEntry(note.id);
-      setDeletedNote(note);
-      onNotify("ok", "速记已删除，可撤回");
-      await onRefresh();
-    } catch (e) {
-      onNotify("error", e instanceof Error ? e.message : String(e));
-    } finally {
-      setNoteBusy("");
-    }
-  };
-
-  const undoRemoveNote = async () => {
-    if (!deletedNote) return;
-    setNoteBusy(deletedNote.id);
-    try {
-      await api.restoreEntry(deletedNote);
-      setDeletedNote(null);
-      onNotify("ok", "速记已恢复");
+      onNotify("ok", "速记已删除", {
+        label: "撤销",
+        onClick: async () => {
+          try {
+            await api.restoreEntry(note);
+            onNotify("ok", "速记已恢复");
+            await onRefresh();
+          } catch (e) {
+            onNotify("error", e instanceof Error ? e.message : String(e));
+          }
+        },
+      });
       await onRefresh();
     } catch (e) {
       onNotify("error", e instanceof Error ? e.message : String(e));
@@ -962,7 +959,13 @@ export function Overview({
                   quickNotes.map((note) => (
                     <div className="quick-row" key={note.id}>
                       <div className="quick-row-main">
-                        <div className="quick-row-text">{note.summary}</div>
+                        <div
+                          className="quick-row-text"
+                          data-expandable
+                          data-expandable-title="速记详情"
+                        >
+                          {note.summary}
+                        </div>
                         <div className="quick-row-meta">
                           {note.project || "未归属项目"} · {timeAgo(note.timestamp)}
                         </div>
@@ -978,18 +981,6 @@ export function Overview({
                     </div>
                   ))
                 )}
-                {deletedNote ? (
-                  <div className="quick-row quick-undo">
-                    <span className="muted small">已删除一条速记</span>
-                    <button
-                      className="mini-btn"
-                      disabled={noteBusy === deletedNote.id}
-                      onClick={undoRemoveNote}
-                    >
-                      <Undo2 size={11} /> 撤销
-                    </button>
-                  </div>
-                ) : null}
               </div>
               <div className="quick-panel-actions">
                 <button className="mini-btn" onClick={() => onNavigate("approvals")}>

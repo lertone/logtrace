@@ -209,18 +209,29 @@ pub fn list_pools() -> Vec<PersonaPoolView> {
 
 pub struct PersonaLink {
     pub pool_name: String,
-    /// 所有人都要读的共享人设。
+    /// 所有人都要读的共享人设：身份、语气、边界。常驻注入。
     pub shared_files: Vec<String>,
-    /// 只属于当前 Agent 的专属记忆，其他 Agent 不读取。
+    /// 只属于当前 Agent 的专属记忆，其他 Agent 不读取。按需读取。
     pub own_files: Vec<String>,
+    /// 池内共享记忆（MEMORY.md）。按需读取，不整段常驻。
+    pub memory_files: Vec<String>,
     /// 人设池附带的附件（图片、文档等）。只允许按路径读取，禁止全盘搜索。
     pub attachment_files: Vec<String>,
 }
 
-fn split_persona_files(files: Vec<PersonaFile>, agent_id: Option<&str>) -> (Vec<String>, Vec<String>) {
+fn is_memory_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "memory.md" || lower == "memory.txt"
+}
+
+fn split_persona_files(
+    files: Vec<PersonaFile>,
+    agent_id: Option<&str>,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
     let own_prefix = agent_id.map(|id| format!("agent-{}", file_safe_id(id)));
     let mut shared = Vec::new();
     let mut own = Vec::new();
+    let mut memory = Vec::new();
     for file in files {
         if file.kind != "persona" {
             continue;
@@ -231,11 +242,13 @@ fn split_persona_files(files: Vec<PersonaFile>, agent_id: Option<&str>) -> (Vec<
                     own.push(file.path);
                 }
             }
+        } else if is_memory_name(&file.name) {
+            memory.push(file.path);
         } else {
             shared.push(file.path);
         }
     }
-    (shared, own)
+    (shared, own, memory)
 }
 
 /// All agent ids that are currently assigned to any persona pool.
@@ -267,11 +280,13 @@ pub fn links_for(agent_id: &str) -> Vec<PersonaLink> {
                 .filter(|f| f.kind == "attachment")
                 .map(|f| f.path.clone())
                 .collect();
-            let (shared_files, own_files) = split_persona_files(files, Some(agent_id));
+            let (shared_files, own_files, memory_files) =
+                split_persona_files(files, Some(agent_id));
             PersonaLink {
                 pool_name: pool.name.clone(),
                 shared_files,
                 own_files,
+                memory_files,
                 attachment_files,
             }
         })

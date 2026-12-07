@@ -35,12 +35,14 @@ export function Screen({
   refreshing,
   onRefresh,
   padded = true,
+  stickyHeaderIndices,
 }: {
   children: ReactNode;
   scroll?: boolean;
   refreshing?: boolean;
   onRefresh?: () => void;
   padded?: boolean;
+  stickyHeaderIndices?: number[];
 }) {
   const { palette } = useApp();
   const insets = useSafeAreaInsets();
@@ -49,7 +51,17 @@ export function Screen({
     [palette.bg, insets.bottom],
   );
   if (!scroll) {
-    return <View style={[styles.flex, style]}>{children}</View>;
+    return (
+      <View
+        style={[
+          styles.flex,
+          style,
+          padded && { paddingHorizontal: space.lg },
+        ]}
+      >
+        {children}
+      </View>
+    );
   }
   return (
     <ScrollView
@@ -59,6 +71,7 @@ export function Screen({
         padded && { paddingHorizontal: space.lg },
       ]}
       keyboardShouldPersistTaps="handled"
+      stickyHeaderIndices={stickyHeaderIndices}
       refreshControl={
         onRefresh ? (
           <RefreshControl
@@ -101,7 +114,12 @@ export function Card({
   );
   if (!onPress) return body;
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => pressed && { opacity: 0.82 }}>
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) =>
+        pressed && { opacity: 0.9, transform: [{ scale: 0.985 }] }
+      }
+    >
       {body}
     </Pressable>
   );
@@ -189,16 +207,21 @@ export function SectionTitle({
   title,
   hint,
   action,
+  icon,
 }: {
   title: string;
   hint?: string;
   action?: ReactNode;
+  icon?: IconName;
 }) {
   const { palette } = useApp();
   return (
     <View style={styles.sectionHead}>
       <View style={{ flex: 1 }}>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>{title}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          {icon ? <Ionicons name={icon} size={15} color={palette.muted} /> : null}
+          <Text style={[styles.sectionTitle, { color: palette.text }]}>{title}</Text>
+        </View>
         {hint ? (
           <Text style={[styles.sectionHint, { color: palette.muted }]} numberOfLines={2}>
             {hint}
@@ -413,6 +436,107 @@ export function useToast(): ToastValue {
   return context;
 }
 
+const AGENT_BRANDS: Record<string, { label: string; color: string }> = {
+  'claude-code': { label: 'C', color: '#d97757' },
+  claude: { label: 'C', color: '#d97757' },
+  codex: { label: 'X', color: '#10a37f' },
+  'copilot-cli': { label: 'G', color: '#7c3aed' },
+  copilot: { label: 'G', color: '#7c3aed' },
+  cursor: { label: '⌘', color: '#3b82f6' },
+  'trae-cn': { label: 'T', color: '#2f9e6f' },
+  trae: { label: 'T', color: '#2f9e6f' },
+  qoder: { label: 'Q', color: '#f59e0b' },
+  'qoder-cn': { label: 'Q', color: '#f59e0b' },
+  workbuddy: { label: 'W', color: '#8b5cf6' },
+  opencode: { label: 'O', color: '#ef4444' },
+  'minimax-code': { label: 'M', color: '#e11d48' },
+  minimax: { label: 'M', color: '#e11d48' },
+  doubao: { label: 'D', color: '#2563eb' },
+  gemini: { label: '✦', color: '#4285f4' },
+  'gemini-cli': { label: '✦', color: '#4285f4' },
+  qwen: { label: 'Qw', color: '#615ced' },
+  'qwen-code': { label: 'Qw', color: '#615ced' },
+  cine: { label: 'C', color: '#0ea5e9' },
+  cindy: { label: 'C', color: '#0ea5e9' },
+};
+
+/** Small branded square so Agent-authored rows are recognisable at a glance. */
+export function AgentBadge({
+  id,
+  name,
+  size = 18,
+}: {
+  id?: string;
+  name?: string;
+  size?: number;
+}) {
+  const key = (id || name || '').toLowerCase();
+  const brand =
+    AGENT_BRANDS[key] ||
+    Object.entries(AGENT_BRANDS).find(([nameKey]) => key.includes(nameKey))?.[1] || {
+      label: (name || id || '?').trim().charAt(0).toUpperCase() || '?',
+      color: '#6b7280',
+    };
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: Math.max(5, size * 0.3),
+        backgroundColor: brand.color,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <Text
+        style={{
+          color: '#fff',
+          fontSize: Math.max(8, size * 0.48),
+          fontWeight: '800',
+        }}
+      >
+        {brand.label}
+      </Text>
+    </View>
+  );
+}
+
+interface DetailItem {
+  title: string;
+  subtitle?: string;
+  text: string;
+}
+
+const DetailContext = createContext<{ open: (item: DetailItem) => void } | null>(null);
+
+/** Global "read the full text" sheet used by truncated rows across screens. */
+export function DetailProvider({ children }: { children: ReactNode }) {
+  const [item, setItem] = useState<DetailItem | null>(null);
+  const open = useCallback((next: DetailItem) => setItem(next), []);
+  const value = useMemo(() => ({ open }), [open]);
+  return (
+    <DetailContext.Provider value={value}>
+      {children}
+      <Sheet visible={!!item} onClose={() => setItem(null)} title={item?.title ?? '详情'}>
+        {item?.subtitle ? (
+          <Text style={styles.detailSub} numberOfLines={1}>
+            {item.subtitle}
+          </Text>
+        ) : null}
+        <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ paddingBottom: 12 }}>
+          <Text style={styles.detailText}>{item?.text}</Text>
+        </ScrollView>
+      </Sheet>
+    </DetailContext.Provider>
+  );
+}
+
+export function useDetail(): { open: (item: DetailItem) => void } {
+  const context = useContext(DetailContext);
+  if (!context) throw new Error('useDetail must be used inside DetailProvider');
+  return context;
+}
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   card: {
@@ -515,4 +639,6 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   toastText: { flex: 1, fontSize: 12.5, lineHeight: 17 },
+  detailSub: { fontSize: 11.5, color: '#8a8a8a', marginBottom: 6 },
+  detailText: { fontSize: 13.5, lineHeight: 21 },
 });

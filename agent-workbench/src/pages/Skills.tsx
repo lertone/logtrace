@@ -4,6 +4,7 @@ import { api, errText } from "../lib/api";
 import type { SkillView, Snapshot } from "../lib/types";
 import { AgentIcon } from "../components/AgentIcon";
 import { useDialog } from "../components/Dialog";
+import { appendAttachmentRefs, useAttachmentIntake } from "../components/Attachments";
 
 const SKILL_TEMPLATE = `# 技能名
 
@@ -33,6 +34,14 @@ export function SkillsLibrary({
   const [draft, setDraft] = useState<SkillView | null>(null);
   const [busy, setBusy] = useState(false);
   const dialog = useDialog();
+  const intake = useAttachmentIntake(
+    (items) =>
+      setDraft((prev) =>
+        prev ? { ...prev, content: appendAttachmentRefs(prev.content, items) } : prev,
+      ),
+    notify,
+    "skill-editor",
+  );
 
   const load = async (prefer?: string) => {
     try {
@@ -142,7 +151,7 @@ export function SkillsLibrary({
     <div className="skills-page">
       <div className="toolbar">
         <div className="toolbar-left">
-          <span className="hint">技能是 SKILL.md 指令包；分配给 Agent 后会出现在项目契约索引里</span>
+          <span className="hint">技能是 SKILL.md 指令包；分配给 Agent 后进入常驻技能索引，正文按需读取</span>
         </div>
         <div className="toolbar-right">
           <button className="btn primary" onClick={() => load()} title="刷新">
@@ -299,8 +308,14 @@ export function SkillsLibrary({
                   <label>SKILL.md 内容</label>
                   <textarea
                     className="textarea persona-textarea skill-textarea"
+                    {...intake.zoneProps}
                     value={draft.content}
                     onChange={(e) => setDraft({ ...draft, content: e.target.value })}
+                    onPaste={intake.onPaste}
+                    onDragOver={intake.onDragOver}
+                    onDragLeave={intake.onDragLeave}
+                    onDrop={intake.onDrop}
+                    placeholder="SKILL.md 内容…（可粘贴或拖入图片、md 等附件）"
                   />
                 </div>
                 <div className="persona-editor-foot">

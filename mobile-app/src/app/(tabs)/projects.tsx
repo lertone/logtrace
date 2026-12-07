@@ -37,8 +37,17 @@ export default function ProjectsScreen() {
   if (!snapshot) return <Loading label="正在同步项目…" />;
 
   return (
-    <Screen refreshing={syncing} onRefresh={() => refresh()}>
-      <View style={{ paddingTop: insets.top + 14 }}>
+    <Screen
+      refreshing={syncing}
+      onRefresh={() => refresh()}
+      stickyHeaderIndices={[0]}
+    >
+      <View
+        style={[
+          styles.stickyHead,
+          { backgroundColor: palette.bg, paddingTop: insets.top + 14 },
+        ]}
+      >
         <Text style={[styles.eyebrow, { color: palette.muted }]}>PROJECTS</Text>
         <Text style={[styles.title, { color: palette.text }]}>项目</Text>
         <Text style={[styles.subtitle, { color: palette.muted }]}>
@@ -50,7 +59,7 @@ export default function ProjectsScreen() {
           onChangeText={setQuery}
           placeholder="搜索项目名、别名或路径"
           autoCapitalize="none"
-          style={{ marginTop: 16 }}
+          style={{ marginTop: 14 }}
         />
 
         <View style={styles.filters}>
@@ -81,7 +90,9 @@ export default function ProjectsScreen() {
             );
           })}
         </View>
+      </View>
 
+      <View style={{ paddingTop: 6 }}>
         {projects.length === 0 ? (
           <EmptyState title="没有匹配的项目" hint="换个关键词或筛选条件试试。" icon="folder-open-outline" />
         ) : (
@@ -139,6 +150,7 @@ export default function ProjectsScreen() {
 }
 
 const styles = StyleSheet.create({
+  stickyHead: { paddingBottom: 8 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   subtitle: { fontSize: 12, marginTop: 5 },

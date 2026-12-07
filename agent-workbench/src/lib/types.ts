@@ -84,12 +84,20 @@ export interface AgentUsage {
   agent: string;
   tokens: number;
   calls: number;
+  gatewayTokens?: number;
+  nativeTokens?: number;
 }
 
 export interface UsagePoint {
   date: string;
   tokens: number;
   calls: number;
+}
+
+export interface UsageReport {
+  projects: ProjectUsage[];
+  providers: string[];
+  models: string[];
 }
 
 export interface ProjectUsage {
@@ -104,6 +112,11 @@ export interface ProjectUsage {
   agents: AgentUsage[];
   lastAt: string;
   series?: UsagePoint[];
+  gatewayTokens?: number;
+  nativeTokens?: number;
+  nativeCalls?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 
 export interface ProjectTiming {
@@ -275,7 +288,7 @@ export interface AssistantStatus {
   baseUrl: string;
   model: string;
   detail: string;
-  keySource: "memory" | "env" | "local" | "none";
+  keySource: "memory" | "keyring" | "env" | "local" | "none";
 }
 
 export interface ManagerAction {

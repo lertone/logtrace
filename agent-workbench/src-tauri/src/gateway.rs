@@ -196,9 +196,10 @@ fn infer_agent(user_agent: &str) -> String {
     "Gateway".to_string()
 }
 
-fn usage_from_value(value: &serde_json::Value) -> (i64, i64, bool) {
+/// Returns (input, output, cache_read, cache_write, observed).
+fn usage_from_value(value: &serde_json::Value) -> (i64, i64, i64, i64, bool) {
     let Some(usage) = value.get("usage") else {
-        return (0, 0, false);
+        return (0, 0, 0, 0, false);
     };
     let input = usage
         .get("prompt_tokens")
@@ -209,19 +210,47 @@ fn usage_from_value(value: &serde_json::Value) -> (i64, i64, bool) {
         .or_else(|| usage.get("output_tokens"))
         .and_then(|x| x.as_i64());
     if input.is_none() && output.is_none() {
-        return (0, 0, false);
+        return (0, 0, 0, 0, false);
     }
-    (input.unwrap_or(0), output.unwrap_or(0), true)
+    let cache_read = usage
+        .get("cache_read_input_tokens")
+        .or_else(|| usage.get("cache_read_tokens"))
+        .or_else(|| {
+            usage
+                .get("prompt_tokens_details")
+                .and_then(|details| details.get("cached_tokens"))
+        })
+        .or_else(|| {
+            usage
+                .get("input_tokens_details")
+                .and_then(|details| details.get("cached_tokens"))
+        })
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
+    let cache_write = usage
+        .get("cache_creation_input_tokens")
+        .or_else(|| usage.get("cache_write_tokens"))
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
+    (
+        input.unwrap_or(0),
+        output.unwrap_or(0),
+        cache_read,
+        cache_write,
+        true,
+    )
 }
 
 /// Parse usage out of a buffered SSE body. OpenAI-compatible providers put the
 /// final usage in the last chunk; Anthropic splits it across `message_start`
 /// (input) and `message_delta` (output). Taking the max of every observed value
 /// covers both shapes, including cumulative deltas.
-fn parse_sse_usage(bytes: &[u8]) -> (i64, i64, String, bool) {
+fn parse_sse_usage(bytes: &[u8]) -> (i64, i64, i64, i64, String, bool) {
     let text = String::from_utf8_lossy(bytes);
     let mut input = 0i64;
     let mut output = 0i64;
+    let mut cache_read = 0i64;
+    let mut cache_write = 0i64;
     let mut model = String::new();
     let mut found = false;
     for line in text.lines() {
@@ -254,15 +283,18 @@ fn parse_sse_usage(bytes: &[u8]) -> (i64, i64, String, bool) {
             .or_else(|| value.get("message").map(|m| m.get("usage").cloned().unwrap_or_default()))
             .or_else(|| response.and_then(|r| r.get("usage")).cloned());
         if let Some(usage_value) = usage_value {
-            let (i, o, ok) = usage_from_value(&serde_json::json!({ "usage": usage_value }));
+            let (i, o, cr, cw, ok) =
+                usage_from_value(&serde_json::json!({ "usage": usage_value }));
             if ok {
                 found = true;
                 input = input.max(i);
                 output = output.max(o);
+                cache_read = cache_read.max(cr);
+                cache_write = cache_write.max(cw);
             }
         }
     }
-    (input, output, model, found)
+    (input, output, cache_read, cache_write, model, found)
 }
 
 fn header_of(response: &reqwest::blocking::Response, name: &str) -> String {
@@ -588,11 +620,15 @@ fn handle(mut request: tiny_http::Request) {
         let mut model = String::new();
         let mut input = 0i64;
         let mut output = 0i64;
+        let mut cache_read = 0i64;
+        let mut cache_write = 0i64;
         let mut observed = false;
         if is_stream {
-            let (i, o, m, found) = parse_sse_usage(&bytes);
+            let (i, o, cr, cw, m, found) = parse_sse_usage(&bytes);
             input = i;
             output = o;
+            cache_read = cr;
+            cache_write = cw;
             model = m;
             observed = found;
         } else if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
@@ -601,9 +637,11 @@ fn handle(mut request: tiny_http::Request) {
                 .and_then(|x| x.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let (i, o, found) = usage_from_value(&value);
+            let (i, o, cr, cw, found) = usage_from_value(&value);
             input = i;
             output = o;
+            cache_read = cr;
+            cache_write = cw;
             observed = found;
         }
         let mut call = usage::new_call();
@@ -622,6 +660,8 @@ fn handle(mut request: tiny_http::Request) {
         call.stream = is_stream;
         call.input_tokens = input;
         call.output_tokens = output;
+        call.cache_read_tokens = cache_read;
+        call.cache_write_tokens = cache_write;
         call.total_tokens = input + output;
         call.observed = observed && (200..300).contains(&status);
         call.estimated = !call.observed && (200..300).contains(&status);
@@ -686,7 +726,7 @@ data: {"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":120,"completion_to
 
 data: [DONE]
 "#;
-        let (input, output, model, found) = parse_sse_usage(body);
+        let (input, output, _cache_read, _cache_write, model, found) = parse_sse_usage(body);
         assert!(found);
         assert_eq!(input, 120);
         assert_eq!(output, 34);
@@ -702,7 +742,7 @@ event: message_delta
 data: {"type":"message_delta","usage":{"output_tokens":210}}
 
 "#;
-        let (input, output, model, found) = parse_sse_usage(body);
+        let (input, output, _cache_read, _cache_write, model, found) = parse_sse_usage(body);
         assert!(found);
         assert_eq!(input, 900);
         assert_eq!(output, 210);
@@ -718,7 +758,7 @@ event: response.completed
 data: {"type":"response.completed","response":{"model":"gpt-5.1","usage":{"input_tokens":36,"output_tokens":87}}}
 
 "#;
-        let (input, output, model, found) = parse_sse_usage(body);
+        let (input, output, _cache_read, _cache_write, model, found) = parse_sse_usage(body);
         assert!(found);
         assert_eq!(input, 36);
         assert_eq!(output, 87);

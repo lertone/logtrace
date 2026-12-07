@@ -4,12 +4,27 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 const KEY_ENV: &str = "LOGTRACE_API_KEY";
+const KEYRING_SERVICE: &str = "com.agentledger.workbench";
+const KEYRING_USER: &str = "assistant-api-key";
 
-/// The key is intentionally kept in memory only. It never touches disk,
-/// project files or the ledger, and disappears when the app exits.
+/// The key lives in memory for the current process and in the OS credential
+/// manager for the next launch. It is never written to project files or the
+/// ledger, so reopening the app no longer asks for it again.
 fn memory_key() -> &'static Mutex<Option<String>> {
     static KEY: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     KEY.get_or_init(|| Mutex::new(None))
+}
+
+fn keyring_entry() -> Option<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()
+}
+
+fn stored_key() -> Option<String> {
+    keyring_entry()?
+        .get_password()
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 pub fn set_key(key: Option<String>) {
@@ -17,7 +32,17 @@ pub fn set_key(key: Option<String>) {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
     if let Ok(mut slot) = memory_key().lock() {
-        *slot = cleaned;
+        *slot = cleaned.clone();
+    }
+    if let Some(entry) = keyring_entry() {
+        match &cleaned {
+            Some(value) => {
+                let _ = entry.set_password(value);
+            }
+            None => {
+                let _ = entry.delete_credential();
+            }
+        }
     }
 }
 
@@ -27,6 +52,9 @@ fn resolve_key() -> Option<String> {
             return Some(key.clone());
         }
     }
+    if let Some(key) = stored_key() {
+        return Some(key);
+    }
     std::env::var(KEY_ENV)
         .ok()
         .map(|v| v.trim().to_string())
@@ -34,12 +62,19 @@ fn resolve_key() -> Option<String> {
 }
 
 fn key_source(config: &Config) -> &'static str {
-    if resolve_key().is_some() {
-        if let Ok(slot) = memory_key().lock() {
-            if slot.is_some() {
-                return "memory";
-            }
+    if let Ok(slot) = memory_key().lock() {
+        if slot.is_some() {
+            return "memory";
         }
+    }
+    if stored_key().is_some() {
+        return "keyring";
+    }
+    if std::env::var(KEY_ENV)
+        .ok()
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
         return "env";
     }
     if is_local_endpoint(&config.assistant_base_url) {
@@ -61,11 +96,13 @@ pub fn status(config: &Config) -> AssistantStatus {
     } else if source == "local" {
         "本地模型端点，无需密钥".to_string()
     } else if source == "memory" {
-        "密钥已保存在本次运行的内存中（重启后需重新输入）".to_string()
+        "密钥已保存到系统凭据管理器，重启后无需重新输入".to_string()
+    } else if source == "keyring" {
+        "密钥已保存在 Windows 凭据管理器".to_string()
     } else if source == "env" {
         format!("使用环境变量 {KEY_ENV}")
     } else {
-        "已启用，但还没有 API Key；在下方填入即可，只保存在内存".to_string()
+        "已启用，但还没有 API Key；填入后会保存到系统凭据管理器".to_string()
     };
     AssistantStatus {
         enabled: config.assistant_enabled,

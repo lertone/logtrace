@@ -2,14 +2,16 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppProvider, useApp } from '../lib/store';
-import { ToastProvider } from '../components/ui';
+import { DetailProvider, ToastProvider } from '../components/ui';
 
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <AppProvider>
         <ToastProvider>
-          <RootNavigator />
+          <DetailProvider>
+            <RootNavigator />
+          </DetailProvider>
         </ToastProvider>
       </AppProvider>
     </SafeAreaProvider>
@@ -38,6 +40,7 @@ function RootNavigator() {
         <Stack.Screen name="personas" options={{ title: '人设与记忆' }} />
         <Stack.Screen name="skills" options={{ title: '技能' }} />
         <Stack.Screen name="ledger" options={{ title: '账本' }} />
+        <Stack.Screen name="settings" options={{ title: '设置' }} />
       </Stack>
     </>
   );

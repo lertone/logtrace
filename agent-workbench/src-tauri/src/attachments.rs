@@ -6,6 +6,7 @@
 
 use crate::models::Attachment;
 use crate::paths;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::fs;
 use std::path::Path;
 
@@ -91,6 +92,78 @@ pub fn import_many(input: &[String]) -> Result<Vec<Attachment>, String> {
         });
     }
     Ok(out)
+}
+
+/// Import an attachment that arrived as bytes instead of a filesystem path.
+/// Clipboard paste and HTML drag-and-drop only expose a `File` blob, so the
+/// webview sends base64 and the bytes are written straight into the ledger
+/// attachments directory.
+pub fn import_bytes(name: &str, mime: &str, data_url_or_b64: &str) -> Result<Attachment, String> {
+    let b64 = data_url_or_b64
+        .split_once(',')
+        .map(|(_, rest)| rest)
+        .unwrap_or(data_url_or_b64)
+        .trim();
+    if b64.is_empty() {
+        return Err("附件内容为空".into());
+    }
+    let bytes = STANDARD
+        .decode(b64)
+        .map_err(|e| format!("附件解码失败：{e}"))?;
+    if bytes.is_empty() {
+        return Err("附件内容为空".into());
+    }
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(format!("附件过大（上限 512 MB）：{name}"));
+    }
+    let root = paths::attachments_dir();
+    fs::create_dir_all(&root).map_err(|e| format!("创建附件目录失败：{e}"))?;
+    let stamp = paths::safe_name(&chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string());
+    let folder = root.join(format!("{stamp}-0"));
+    fs::create_dir_all(&folder).map_err(|e| format!("创建附件目录失败：{e}"))?;
+
+    let fallback = if name.trim().is_empty() { "clipboard" } else { name.trim() };
+    let ext = ext_of(Path::new(fallback));
+    let file_name = if ext.is_empty() {
+        format!("{fallback}.{}", ext_from_mime(mime))
+    } else {
+        fallback.to_string()
+    };
+    let dest = folder.join(paths::safe_name(&file_name));
+    fs::write(&dest, &bytes).map_err(|e| format!("写入附件失败：{e}"))?;
+    let final_ext = ext_of(&dest);
+    Ok(Attachment {
+        name: file_name,
+        path: dest.to_string_lossy().into_owned(),
+        mime: if mime.trim().is_empty() {
+            mime_for(&final_ext).to_string()
+        } else {
+            mime.to_string()
+        },
+        size: bytes.len() as u64,
+        kind: kind_for(&final_ext).to_string(),
+    })
+}
+
+fn ext_from_mime(mime: &str) -> &'static str {
+    match mime.split(';').next().unwrap_or("").trim() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        "image/svg+xml" => "svg",
+        "image/avif" => "avif",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "application/pdf" => "pdf",
+        "application/json" => "json",
+        "text/markdown" => "md",
+        "text/plain" => "txt",
+        "text/csv" => "csv",
+        _ => "bin",
+    }
 }
 
 #[cfg(test)]

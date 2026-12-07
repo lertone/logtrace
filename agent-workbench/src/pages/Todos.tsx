@@ -22,6 +22,8 @@ import { Modal } from "../components/Modal";
 import {
   AttachmentChips,
   AttachmentPreview,
+  appendAttachmentRefs,
+  useAttachmentIntake,
 } from "../components/Attachments";
 import { fmtDateTime, projectLabel, timeAgo } from "../lib/format";
 import { markProjectOpened } from "../lib/recent-projects";
@@ -51,7 +53,11 @@ export function Todos({
 }: {
   snapshot: Snapshot;
   refresh: () => Promise<void>;
-  notify: (kind: "ok" | "error" | "info", message: string) => void;
+  notify: (
+    kind: "ok" | "error" | "info",
+    message: string,
+    action?: { label: string; onClick: () => void },
+  ) => void;
   onQuickCapture: () => void;
 }) {
   const [filter, setFilter] = useState<"all" | "open" | "doing" | "done" | "failed">(
@@ -63,6 +69,11 @@ export function Todos({
   const [busy, setBusy] = useState("");
   const [taskTodo, setTaskTodo] = useState<TodoView | null>(null);
   const [taskContent, setTaskContent] = useState("");
+  const taskIntake = useAttachmentIntake(
+    (items) => setTaskContent((prev) => appendAttachmentRefs(prev, items)),
+    notify,
+    "todo-task-persona",
+  );
   const [taskSkillIds, setTaskSkillIds] = useState<string[]>([]);
   const [skillLibrary, setSkillLibrary] = useState<SkillView[]>([]);
   const [taskSaving, setTaskSaving] = useState(false);
@@ -153,15 +164,32 @@ export function Todos({
   const remove = async (todo: TodoView) => {
     const ok = await dialog.confirm({
       title: "删除待办",
-      message: `删除待办「${todo.content.slice(0, 40)}」？\n会同时从账本移除这条记录（先备份）。`,
+      message: `删除待办「${todo.content.slice(0, 40)}」？\n会同时从账本移除这条记录（先备份），4 秒内可撤销。`,
       confirmText: "删除",
       danger: true,
     });
     if (!ok) return;
     setBusy(todo.id);
     try {
-      await api.deleteTodo(todo.id);
-      notify("ok", "待办已删除");
+      const removed = await api.deleteTodo(todo.id);
+      notify(
+        "ok",
+        "待办已删除",
+        removed
+          ? {
+              label: "撤销",
+              onClick: async () => {
+                try {
+                  await api.restoreEntry(removed);
+                  notify("ok", "待办已恢复");
+                  await refresh();
+                } catch (e) {
+                  notify("error", errText(e));
+                }
+              },
+            }
+          : undefined,
+      );
       await refresh();
     } catch (e) {
       notify("error", errText(e));
@@ -359,7 +387,11 @@ export function Todos({
                     </button>
                   </div>
                 ) : (
-                  <div className={`todo-content${todo.status === "done" ? " done" : ""}`}>
+                  <div
+                    className={`todo-content${todo.status === "done" ? " done" : ""}`}
+                    data-expandable
+                    data-expandable-title="待办详情"
+                  >
                     {todo.content}
                   </div>
                 )}
@@ -492,10 +524,15 @@ export function Todos({
             <label>任务级人设 / 局部指令</label>
             <textarea
               className="textarea"
+              {...taskIntake.zoneProps}
               style={{ minHeight: 150 }}
               placeholder="例如：这次只做审查，不改代码；输出按严重程度排序；不要动数据库迁移。"
               value={taskContent}
               onChange={(e) => setTaskContent(e.target.value)}
+              onPaste={taskIntake.onPaste}
+              onDragOver={taskIntake.onDragOver}
+              onDragLeave={taskIntake.onDragLeave}
+              onDrop={taskIntake.onDrop}
             />
           </div>
           <div className="field">
