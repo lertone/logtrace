@@ -6,7 +6,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -41,10 +40,13 @@ export default function TodosScreen() {
   const { open: openDetail } = useDetail();
   const [filter, setFilter] = useState<'all' | TodoStatus>('all');
   const [busyId, setBusyId] = useState('');
-  const [captureOpen, setCaptureOpen] = useState(false);
-  const [projectId, setProjectId] = useState('');
-  const [content, setContent] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [agentId, setAgentId] = useState('');
+  const [agentPick, setAgentPick] = useState<TodoView | null>(null);
+
+  const installedAgents = useMemo(
+    () => (snapshot?.agents ?? []).filter((agent) => agent.installed),
+    [snapshot?.agents],
+  );
 
   const todos = useMemo(() => {
     const list = snapshot?.todos ?? [];
@@ -65,32 +67,15 @@ export default function TodosScreen() {
     done: snapshot.todos.filter((item) => item.status === 'done').length,
   };
 
-  const openCapture = () => {
-    setProjectId(snapshot.projects[0]?.id || '');
-    setContent('');
-    setCaptureOpen(true);
-  };
-
-  const submitCapture = async () => {
-    if (!api || !projectId || !content.trim()) return;
-    setSaving(true);
-    try {
-      await api.capture(projectId, content.trim(), 'todo');
-      await refresh(true);
-      setCaptureOpen(false);
-      show('已写入待办', 'ok');
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const runAction = async (todo: TodoView, action: 'run' | 'stop' | 'done' | 'open') => {
+  const runAction = async (
+    todo: TodoView,
+    action: 'run' | 'stop' | 'done' | 'open',
+    agent = '',
+  ) => {
     if (!api) return;
     setBusyId(todo.id);
     try {
-      if (action === 'run') await api.runTodo(todo.id);
+      if (action === 'run') await api.runTodo(todo.id, agent || undefined);
       if (action === 'stop') await api.stopTodo(todo.id);
       if (action === 'done') await api.setTodoStatus(todo.id, 'done');
       if (action === 'open') await api.setTodoStatus(todo.id, 'open');
@@ -113,10 +98,13 @@ export default function TodosScreen() {
   };
 
   const confirmRun = (todo: TodoView) => {
-    Alert.alert('启动 Agent', `让电脑上的 Log Trace 执行：\n\n${todo.content}`, [
-      { text: '取消', style: 'cancel' },
-      { text: '启动', onPress: () => runAction(todo, 'run') },
-    ]);
+    setAgentPick(todo);
+  };
+
+  const startWithAgent = (agent: string) => {
+    const todo = agentPick;
+    setAgentPick(null);
+    if (todo) void runAction(todo, 'run', agent);
   };
 
   const confirmStop = (todo: TodoView) => {
@@ -135,6 +123,70 @@ export default function TodosScreen() {
           <Text style={[styles.subtitle, { color: palette.muted }]}>
             {counts.doing} 进行中 · {counts.open} 未开始 · {counts.done} 已完成
           </Text>
+
+          <View style={styles.agentBar}>
+            <Text style={[styles.agentBarLabel, { color: palette.faint }]}>执行 Agent</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 6, paddingRight: 8 }}
+            >
+              <Pressable
+                onPress={() => setAgentId('')}
+                style={[
+                  styles.agentChip,
+                  {
+                    backgroundColor: agentId ? palette.surface : palette.accent,
+                    borderColor: agentId ? palette.border : palette.accent,
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: agentId ? palette.muted : palette.accentText,
+                    fontSize: 10.5,
+                    fontWeight: '600',
+                  }}
+                >
+                  自动选择
+                </Text>
+              </Pressable>
+              {installedAgents.map((agent) => {
+                const active = agentId === agent.id;
+                return (
+                  <Pressable
+                    key={agent.id}
+                    onPress={() => setAgentId(agent.id)}
+                    style={[
+                      styles.agentChip,
+                      {
+                        backgroundColor: active ? palette.accent : palette.surface,
+                        borderColor: active ? palette.accent : palette.border,
+                      },
+                    ]}
+                  >
+                    <AgentBadge id={agent.id} name={agent.name} size={13} />
+                    <Text
+                      style={{
+                        color: active ? palette.accentText : palette.muted,
+                        fontSize: 10.5,
+                        fontWeight: '600',
+                      }}
+                    >
+                      {agent.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+          {agentId ? (
+            <Text style={[styles.agentHint, { color: palette.faint }]}>
+              {installedAgents.find((agent) => agent.id === agentId)?.command
+                ? '将用选中的 Agent 执行；启动前仍会确认。'
+                : '该 Agent 是 IDE 类，可能只打开对话，需要你在电脑上确认后才会开始。'}
+            </Text>
+          ) : null}
 
           <View style={styles.filters}>
             {FILTERS.map((item) => {
@@ -282,70 +334,41 @@ export default function TodosScreen() {
         </View>
       </Screen>
 
-      <Pressable
-        onPress={openCapture}
-        style={[styles.fab, { backgroundColor: palette.accent, bottom: insets.bottom + 78 }]}
+      <Sheet
+        visible={Boolean(agentPick)}
+        onClose={() => setAgentPick(null)}
+        title="选择执行 Agent"
       >
-        <Ionicons name="add" size={26} color={palette.accentText} />
-      </Pressable>
-
-      <Sheet visible={captureOpen} onClose={() => setCaptureOpen(false)} title="速记待办">
-        <ScrollView
-          style={{ maxHeight: 480 }}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ gap: 14, paddingBottom: 10 }}
-        >
-          <Text style={[styles.captureLabel, { color: palette.muted }]}>选择项目</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7 }}>
-            {snapshot.projects.map((project) => {
-              const active = project.id === projectId;
-              return (
-                <Pressable
-                  key={project.id}
-                  onPress={() => setProjectId(project.id)}
-                  style={[
-                    styles.projectChip,
-                    {
-                      backgroundColor: active ? palette.accent : palette.surface2,
-                      borderColor: active ? palette.accent : palette.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color: active ? palette.accentText : palette.muted,
-                      fontSize: 11.5,
-                      fontWeight: '600',
-                    }}
-                  >
-                    {project.alias || project.name}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-
-          <Text style={[styles.captureLabel, { color: palette.muted }]}>内容</Text>
-          <TextInput
-            value={content}
-            onChangeText={setContent}
-            placeholder="例如：修复手机端配对后返回 401 的问题"
-            placeholderTextColor={palette.faint}
-            multiline
-            style={[
-              styles.captureInput,
-              {
-                backgroundColor: palette.surface2,
-                borderColor: palette.border,
-                color: palette.text,
-              },
-            ]}
-          />
-          <Btn
-            title={saving ? '写入中…' : '写入待办'}
-            onPress={submitCapture}
-            disabled={saving || !projectId || !content.trim()}
-          />
+        <Text style={{ color: palette.muted, fontSize: 11.5, lineHeight: 17, marginBottom: 6 }}>
+          {agentPick?.content || ''}
+        </Text>
+        <ScrollView style={{ maxHeight: 400 }} contentContainerStyle={{ paddingBottom: 12 }}>
+          <Pressable
+            onPress={() => startWithAgent('')}
+            style={[styles.pickRow, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border }]}
+          >
+            <Ionicons name="sparkles-outline" size={16} color={palette.muted} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.pickName, { color: palette.text }]}>自动选择</Text>
+              <Text style={{ color: palette.faint, fontSize: 10.5 }}>
+                按项目登记的 Agent 与已安装的 CLI 依次尝试
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={15} color={palette.faint} />
+          </Pressable>
+          {installedAgents.map((agent) => (
+            <Pressable key={agent.id} onPress={() => startWithAgent(agent.id)} style={styles.pickRow}>
+              <AgentBadge id={agent.id} name={agent.name} size={18} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.pickName, { color: palette.text }]}>{agent.name}</Text>
+                <Text style={{ color: palette.faint, fontSize: 10.5 }}>
+                  {agent.command ? 'CLI · 可直接执行' : 'IDE · 需在电脑上确认'}
+                  {agentId === agent.id ? ' · 已选为默认' : ''}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={15} color={palette.faint} />
+            </Pressable>
+          ))}
         </ScrollView>
       </Sheet>
     </>
@@ -356,6 +379,20 @@ const styles = StyleSheet.create({
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   subtitle: { fontSize: 12, marginTop: 5 },
+  agentBar: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 },
+  agentBarLabel: { fontSize: 10, fontWeight: '600' },
+  agentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  agentHint: { fontSize: 10, lineHeight: 15, marginTop: 6 },
+  pickRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 12 },
+  pickName: { fontSize: 13, fontWeight: '600' },
   filters: { flexDirection: 'row', gap: 7, marginTop: 14, marginBottom: 12, flexWrap: 'wrap' },
   filter: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, borderWidth: 1 },
   todoHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
@@ -364,28 +401,4 @@ const styles = StyleSheet.create({
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   time: { fontSize: 10, marginLeft: 'auto' },
   actions: { flexDirection: 'row', gap: 8, marginTop: 2 },
-  fab: {
-    position: 'absolute',
-    right: 20,
-    width: 52,
-    height: 52,
-    borderRadius: 17,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.35,
-    shadowRadius: 12,
-    elevation: 8,
-  },
-  captureLabel: { fontSize: 11.5, fontWeight: '600' },
-  projectChip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill, borderWidth: 1 },
-  captureInput: {
-    minHeight: 120,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 12,
-    fontSize: 13.5,
-    lineHeight: 20,
-    textAlignVertical: 'top',
-  },
 });

@@ -249,6 +249,13 @@ export class CompanionApi {
     });
   }
 
+  setNoteStatus(noteId: string, done: boolean) {
+    return this.request<{ ok?: boolean }>('/companion/v1/note/status', {
+      method: 'POST',
+      body: JSON.stringify({ note_id: noteId, done }),
+    });
+  }
+
   deleteEntry(entryId: string) {
     return this.request<{ ok: boolean }>('/companion/v1/entry/delete', {
       method: 'POST',
@@ -263,10 +270,10 @@ export class CompanionApi {
     });
   }
 
-  runTodo(todoId: string) {
+  runTodo(todoId: string, agentId?: string) {
     return this.request<{ ok: boolean; message: string }>('/companion/v1/run', {
       method: 'POST',
-      body: JSON.stringify({ todo_id: todoId }),
+      body: JSON.stringify({ todo_id: todoId, agent_id: agentId || undefined }),
     });
   }
 
