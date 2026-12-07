@@ -1,0 +1,102 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布标签，例如 v0.7.6"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    name: Windows x64 安装包
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: agent-workbench/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: agent-workbench/src-tauri -> target
+
+      - name: 安装依赖
+        working-directory: agent-workbench
+        run: npm ci
+
+      - name: 构建并创建 Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: agent-workbench
+          tagName: ${{ github.event.inputs.tag || github.ref_name }}
+          releaseName: Log Trace ${{ github.event.inputs.tag || github.ref_name }}
+          releaseBody: |
+            下载对应平台安装包：
+
+            - Windows 10/11 x64：`LogTrace-*-x64-setup.exe`
+            - Android arm64：`LogTrace-*-arm64.apk`（由 Android job 上传）
+
+            Windows 安装包未签名，SmartScreen 可能提示「未知发布者」。
+            完整变更见 CHANGELOG.md。
+          releaseDraft: false
+          prerelease: false
+          args: ""
+
+  android:
+    name: Android arm64 APK
+    needs: desktop
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: mobile-app/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: 安装依赖
+        working-directory: mobile-app
+        run: npm ci
+
+      - name: 生成 Android 原生工程
+        working-directory: mobile-app
+        run: npx expo prebuild --platform android --no-install
+
+      - name: 构建 APK
+        working-directory: mobile-app
+        shell: pwsh
+        run: npm run apk
+
+      - name: 上传到 Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          gh release upload $env:TAG "mobile-app/dist/LogTrace-*-arm64.apk" --clobber --repo ${{ github.repository }}
+
+      - name: 保存构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: mobile-app/dist/*.apk
