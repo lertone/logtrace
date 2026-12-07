@@ -1,8 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { TrendChart } from '../../components/TrendChart';
-import { Card, Chip, EmptyState, Loading, Screen, Stat } from '../../components/ui';
+import {
+  AgentBadge,
+  Card,
+  Chip,
+  EmptyState,
+  Loading,
+  Screen,
+  Stat,
+  useDetail,
+} from '../../components/ui';
 import { fmtDuration, fmtTokens, statusLabel, timeAgo } from '../../lib/format';
 import { useApp } from '../../lib/store';
 
@@ -10,6 +19,7 @@ export default function ProjectDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { width: windowWidth } = useWindowDimensions();
   const { snapshot, palette, syncing, refresh } = useApp();
+  const { open: openDetail } = useDetail();
 
   if (!snapshot) return <Loading label="正在读取项目…" />;
   const project = snapshot.projects.find((item) => item.id === id);
@@ -26,9 +36,12 @@ export default function ProjectDetailScreen() {
   const timing = snapshot.timing?.find(
     (item) => item.projectId === project.id || item.project === project.name,
   );
-  const usage = snapshot.usage?.find(
-    (item) => item.projectId === project.id || item.project === project.name,
-  );
+  const sameName = snapshot.projects.filter((item) => item.name === project.name).length;
+  const usage =
+    snapshot.usage?.find((item) => item.projectId === project.id) ??
+    (sameName === 1
+      ? snapshot.usage?.find((item) => !item.projectId && item.project === project.name)
+      : undefined);
   const gatewaySeries = usage?.series ?? [];
   const hasGateway = gatewaySeries.some((point) => point.tokens > 0);
   const days: string[] = [];
@@ -166,14 +179,23 @@ export default function ProjectDetailScreen() {
                     },
                   ]}
                 />
-                <View style={{ flex: 1, gap: 3 }}>
+                <Pressable
+                  style={{ flex: 1, gap: 3 }}
+                  onPress={() =>
+                    openDetail({
+                      title: '待办详情',
+                      subtitle: `${statusLabel(todo.status)} · ${timeAgo(todo.updatedAt)}`,
+                      text: todo.content,
+                    })
+                  }
+                >
                   <Text style={[styles.todoText, { color: palette.text }]} numberOfLines={2}>
                     {todo.content}
                   </Text>
                   <Text style={[styles.todoMeta, { color: palette.faint }]}>
                     {statusLabel(todo.status)} · {timeAgo(todo.updatedAt)}
                   </Text>
-                </View>
+                </Pressable>
               </View>
             ))}
           </Card>
@@ -185,7 +207,17 @@ export default function ProjectDetailScreen() {
         ) : (
           <View style={{ gap: 8 }}>
             {entries.slice(0, 10).map((entry) => (
-              <Card key={entry.id} style={{ padding: 13, gap: 5 }}>
+              <Card
+                key={entry.id}
+                style={{ padding: 13, gap: 5 }}
+                onPress={() =>
+                  openDetail({
+                    title: entry.kind || '账本记录',
+                    subtitle: `${entry.agent || '未知 Agent'} · ${timeAgo(entry.timestamp)}`,
+                    text: entry.summary || entry.message || '无摘要',
+                  })
+                }
+              >
                 <View style={styles.entryTop}>
                   <Chip label={entry.kind || 'record'} />
                   <Text style={[styles.time, { color: palette.faint }]}>
@@ -195,10 +227,13 @@ export default function ProjectDetailScreen() {
                 <Text style={[styles.entryText, { color: palette.text }]} numberOfLines={3}>
                   {entry.summary || entry.message || '无摘要'}
                 </Text>
-                <Text style={[styles.entryMeta, { color: palette.faint }]}>
-                  {entry.agent || '未知 Agent'}
-                  {entry.versionTag ? ` · ${entry.versionTag}` : ''}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <AgentBadge id={entry.agent} name={entry.agent} size={14} />
+                  <Text style={[styles.entryMeta, { color: palette.faint }]}>
+                    {entry.agent || '未知 Agent'}
+                    {entry.versionTag ? ` · ${entry.versionTag}` : ''}
+                  </Text>
+                </View>
               </Card>
             ))}
           </View>
@@ -210,7 +245,16 @@ export default function ProjectDetailScreen() {
             <Text style={{ color: palette.faint, fontSize: 11.5 }}>还没有关联 Agent</Text>
           ) : (
             project.agents.map((agent) => (
-              <Chip key={agent} label={agent} icon="hardware-chip-outline" />
+              <View
+                key={agent}
+                style={[
+                  styles.agentChip,
+                  { backgroundColor: palette.surface2, borderColor: palette.border },
+                ]}
+              >
+                <AgentBadge id={agent} name={agent} size={14} />
+                <Text style={{ color: palette.muted, fontSize: 10.5 }}>{agent}</Text>
+              </View>
             ))
           )}
         </Card>
@@ -236,4 +280,13 @@ const styles = StyleSheet.create({
   time: { fontSize: 10 },
   entryText: { fontSize: 12.5, lineHeight: 18 },
   entryMeta: { fontSize: 10.5 },
+  agentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
 });
