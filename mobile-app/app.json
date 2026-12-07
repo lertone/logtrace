@@ -35,6 +35,25 @@
         {
           "cameraPermission": "扫描 Log Trace 桌面配对二维码"
         }
+      ],
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "LogTraceWidget",
+              "label": "Log Trace 工作台",
+              "description": "查看进行中的待办、速记与今日用量",
+              "minWidth": "250dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "resizeMode": "horizontal|vertical",
+              "updatePeriodMillis": 1800000,
+              "widgetCategory": "home_screen"
+            }
+          ]
+        }
       ]
     ],
     "extra": {
