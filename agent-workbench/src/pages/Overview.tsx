@@ -881,12 +881,27 @@ export function Overview({
                 <ProjectCard
                   key={p.id}
                   project={p}
-                  usage={(snapshot.usage ?? []).find(
-                    (item) => item.projectId === p.id || item.project === p.name,
-                  )}
-                  timing={(snapshot.timing ?? []).find(
-                    (item) => item.projectId === p.id || item.project === p.name,
-                  )}
+                  usage={(() => {
+                    const sameName = snapshot.projects.filter(
+                      (item) => item.name === p.name,
+                    ).length;
+                    return (
+                      (snapshot.usage ?? []).find((item) => item.projectId === p.id) ??
+                      (sameName === 1
+                        ? (snapshot.usage ?? []).find(
+                            (item) => !item.projectId && item.project === p.name,
+                          )
+                        : undefined)
+                    );
+                  })()}
+                  timing={
+                    (snapshot.timing ?? []).find((item) => item.projectId === p.id) ??
+                    (snapshot.projects.filter((item) => item.name === p.name).length === 1
+                      ? (snapshot.timing ?? []).find(
+                          (item) => !item.projectId && item.project === p.name,
+                        )
+                      : undefined)
+                  }
                   dragging={dragId === p.id}
                   todoCount={
                     snapshot.todos.filter(
