@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppProvider, useApp } from '../lib/store';
 import { DetailProvider, ToastProvider } from '../components/ui';
+import { QuickCaptureFab } from '../components/QuickCapture';
 
 export default function RootLayout() {
   return (
@@ -11,6 +12,7 @@ export default function RootLayout() {
         <ToastProvider>
           <DetailProvider>
             <RootNavigator />
+            <QuickCaptureFab />
           </DetailProvider>
         </ToastProvider>
       </AppProvider>
@@ -19,10 +21,10 @@ export default function RootLayout() {
 }
 
 function RootNavigator() {
-  const { palette, mode } = useApp();
+  const { palette } = useApp();
   return (
     <>
-      <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
+      <StatusBar style={palette.bg === '#0d0d0d' ? 'light' : 'dark'} />
       <Stack
         screenOptions={{
           headerStyle: { backgroundColor: palette.bg },

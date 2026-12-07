@@ -3,7 +3,16 @@ import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Card, Chip, EmptyState, Field, Loading, Screen } from '../../components/ui';
+import {
+  AgentBadge,
+  Card,
+  Chip,
+  EmptyState,
+  Field,
+  Loading,
+  Screen,
+  useDetail,
+} from '../../components/ui';
 import { fmtTokens, shortPath, timeAgo } from '../../lib/format';
 import { useApp } from '../../lib/store';
 import { radius, space } from '../../lib/theme';
@@ -15,6 +24,7 @@ export default function ProjectsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { snapshot, palette, syncing, refresh } = useApp();
+  const { open: openDetail } = useDetail();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('全部');
 
@@ -129,13 +139,26 @@ export default function ProjectsScreen() {
                   ) : null}
                 </View>
 
-                <Text style={[styles.summary, { color: palette.muted }]} numberOfLines={2}>
-                  {project.lastSummary || '还没有账本记录'}
-                </Text>
-                <View style={styles.foot}>
-                  <Text style={[styles.footText, { color: palette.faint }]}>
-                    {project.lastAgent || '未知 Agent'} · {timeAgo(project.lastActivity)}
+                <Pressable
+                  onPress={() =>
+                    openDetail({
+                      title: project.alias || project.name,
+                      subtitle: `${project.lastAgent || '未知 Agent'} · ${timeAgo(project.lastActivity)}`,
+                      text: project.lastSummary || '还没有账本记录',
+                    })
+                  }
+                >
+                  <Text style={[styles.summary, { color: palette.muted }]} numberOfLines={2}>
+                    {project.lastSummary || '还没有账本记录'}
                   </Text>
+                </Pressable>
+                <View style={styles.foot}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
+                    <AgentBadge id={project.lastAgentId} name={project.lastAgent} size={14} />
+                    <Text style={[styles.footText, { color: palette.faint }]} numberOfLines={1}>
+                      {project.lastAgent || '未知 Agent'} · {timeAgo(project.lastActivity)}
+                    </Text>
+                  </View>
                   <Text style={[styles.footText, { color: palette.faint }]}>
                     {project.entryCount} 条记录
                   </Text>

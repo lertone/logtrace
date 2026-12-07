@@ -67,6 +67,19 @@ export default function SettingsScreen() {
               {session?.altUrls?.length ? `${session.altUrls.length} 个` : '无'}
             </Text>
           </View>
+          {session?.altUrls?.length ? (
+            <View style={{ gap: 3 }}>
+              {session.altUrls.map((url) => (
+                <Text
+                  key={url}
+                  style={{ color: palette.faint, fontSize: 10, textAlign: 'right' }}
+                  numberOfLines={1}
+                >
+                  {url}
+                </Text>
+              ))}
+            </View>
+          ) : null}
           <View style={styles.kv}>
             <Text style={[styles.k, { color: palette.muted }]}>上次同步</Text>
             <Text style={[styles.v, { color: palette.text }]}>
