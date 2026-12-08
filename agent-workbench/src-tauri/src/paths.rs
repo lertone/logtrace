@@ -126,32 +126,76 @@ pub fn ensure_dirs() -> io::Result<()> {
     Ok(())
 }
 
-/// Expand `~`, `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%` in a configured path.
+/// Expand `~`, `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%` in a configured
+/// path. 在非 Windows 平台上，这些 Windows 变量会映射到等价的 XDG / macOS 目录，
+/// 这样各 Agent 的候选目录表可以保持一份、跨平台复用。
 pub fn expand(raw: &str) -> PathBuf {
     let mut s = raw.to_string();
+    let sep = if cfg!(windows) { "\\" } else { "/" };
     if s == "~" || s.starts_with("~/") || s.starts_with("~\\") {
-        s = format!(
-            "{}{}",
-            home().to_string_lossy(),
-            &s[1..].replace('/', "\\")
-        );
+        s = format!("{}{}", home().to_string_lossy(), &s[1..].replace('/', sep));
     }
-    for (token, var) in [
-        ("%APPDATA%", "APPDATA"),
-        ("%LOCALAPPDATA%", "LOCALAPPDATA"),
-        ("%USERPROFILE%", "USERPROFILE"),
-        ("%PUBLIC%", "PUBLIC"),
-        ("$APPDATA", "APPDATA"),
-        ("$LOCALAPPDATA", "LOCALAPPDATA"),
-        ("$HOME", "USERPROFILE"),
-    ] {
+    for (token, value) in platform_dirs() {
+        if value.as_os_str().is_empty() {
+            continue;
+        }
         if s.contains(token) {
-            if let Ok(v) = std::env::var(var) {
-                s = s.replace(token, &v);
-            }
+            s = s.replace(token, &value.to_string_lossy());
         }
     }
     PathBuf::from(s)
+}
+
+/// 各平台的等价目录，用于展开 Windows 风格的环境变量。
+fn platform_dirs() -> Vec<(&'static str, PathBuf)> {
+    #[cfg(windows)]
+    {
+        let get = |key: &str| std::env::var(key).ok().map(PathBuf::from);
+        vec![
+            ("%APPDATA%", get("APPDATA").unwrap_or_default()),
+            ("%LOCALAPPDATA%", get("LOCALAPPDATA").unwrap_or_default()),
+            ("%USERPROFILE%", get("USERPROFILE").unwrap_or_default()),
+            ("%PUBLIC%", get("PUBLIC").unwrap_or_default()),
+            ("$APPDATA", get("APPDATA").unwrap_or_default()),
+            ("$LOCALAPPDATA", get("LOCALAPPDATA").unwrap_or_default()),
+            ("$HOME", get("USERPROFILE").unwrap_or_default()),
+        ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let support = home().join("Library/Application Support");
+        vec![
+            ("%APPDATA%", support.clone()),
+            ("%LOCALAPPDATA%", support.clone()),
+            ("%USERPROFILE%", home()),
+            ("%PUBLIC%", PathBuf::from("/tmp")),
+            ("$APPDATA", support.clone()),
+            ("$LOCALAPPDATA", support),
+            ("$HOME", home()),
+        ]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let config = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".config"));
+        let data = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".local").join("share"));
+        vec![
+            ("%APPDATA%", config.clone()),
+            ("%LOCALAPPDATA%", data.clone()),
+            ("%USERPROFILE%", home()),
+            ("%PUBLIC%", PathBuf::from("/tmp")),
+            ("$APPDATA", config.clone()),
+            ("$LOCALAPPDATA", data),
+            ("$HOME", home()),
+        ]
+    }
 }
 
 pub fn now_iso() -> String {
