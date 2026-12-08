@@ -3,7 +3,7 @@
     "name": "Log Trace",
     "slug": "logtrace",
     "scheme": "logtrace",
-    "version": "0.7.6",
+    "version": "0.8.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -14,7 +14,7 @@
     },
     "android": {
       "package": "com.agentledger.logtrace",
-      "versionCode": 706,
+      "versionCode": 800,
       "adaptiveIcon": {
         "backgroundColor": "#0d0d0d",
         "foregroundImage": "./assets/android-icon-foreground.png",
