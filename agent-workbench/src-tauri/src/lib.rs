@@ -17,6 +17,7 @@ mod ops;
 mod paths;
 mod permissions;
 mod personas;
+mod platform;
 mod projects;
 mod relay;
 mod security;
