@@ -380,6 +380,11 @@ export interface TodoView {
   source: "user" | "agent";
   supervised: boolean;
   executorAgent?: string;
+  dependsOn?: string[];
+  blockedBy?: string[];
+  ready?: boolean;
+  attempts?: number;
+  lastError?: string;
 }
 
 export interface PersonaFile {

@@ -10312,3 +10312,13 @@ body.widget-body::before {
 :root[data-theme="light"] .island-note-body em { color: #7a807d; }
 :root[data-theme="light"] .island-note.done .island-note-body span { color: #7a807d; }
 :root[data-theme="light"] .island-grab i { background: rgba(0, 0, 0, 0.18); }
+
+/* Todo dependency editor */
+.dep-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow: auto; margin-top: 8px; }
+.dep-row { display: flex; align-items: flex-start; gap: 9px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
+.dep-row:hover { border-color: var(--border-strong); }
+.dep-row.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.dep-row .todo-check { margin-top: 1px; flex: none; }
+.dep-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dep-main strong { font-size: 12.5px; font-weight: 600; line-height: 1.4; }
+.dep-main em { font-style: normal; font-size: 10.5px; color: var(--muted); }

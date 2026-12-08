@@ -7,6 +7,7 @@ import {
   Circle,
   Fish,
   ListTodo,
+  Link2,
   Pencil,
   Rocket,
   RotateCcw,
@@ -79,6 +80,9 @@ export function Todos({
   const [taskSaving, setTaskSaving] = useState(false);
   const [taskLoading, setTaskLoading] = useState(false);
   const [preview, setPreview] = useState<Attachment | null>(null);
+  const [depTarget, setDepTarget] = useState<TodoView | null>(null);
+  const [depSelected, setDepSelected] = useState<string[]>([]);
+  const [depSaving, setDepSaving] = useState(false);
 
   const counts = useMemo(
     () => ({
@@ -213,6 +217,38 @@ export function Todos({
     } finally {
       setBusy("");
     }
+  };
+
+  const openDependencies = (todo: TodoView) => {
+    setDepTarget(todo);
+    setDepSelected(todo.dependsOn ?? []);
+  };
+
+  const saveDependencies = async () => {
+    if (!depTarget) return;
+    setDepSaving(true);
+    try {
+      await api.setTodoDependencies(depTarget.id, depSelected);
+      notify("ok", depSelected.length ? "依赖已保存" : "已清空依赖");
+      setDepTarget(null);
+      await refresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setDepSaving(false);
+    }
+  };
+
+  const retryRun = async (todo: TodoView) => {
+    if (todo.status === "failed") {
+      try {
+        await api.retryTodo(todo.id);
+      } catch (e) {
+        notify("error", errText(e));
+        return;
+      }
+    }
+    await run(todo);
   };
 
   const dispatch = async (todo: TodoView) => {
@@ -416,6 +452,22 @@ export function Todos({
                   <span className={`todo-status ${todo.status}`}>{STATUS_LABEL[todo.status]}</span>
                   {todo.source === "agent" && <span className="chip violet">Agent 更新</span>}
                   {todo.supervised && <span className="chip violet">AI 监督中</span>}
+                  {todo.blockedBy?.length ? (
+                    <span
+                      className="chip warn"
+                      title={`未完成依赖：${todo.blockedBy.join("、")}`}
+                    >
+                      阻塞 {todo.blockedBy.length}
+                    </span>
+                  ) : null}
+                  {todo.attempts ? (
+                    <span className="chip muted">尝试 {todo.attempts} 次</span>
+                  ) : null}
+                  {todo.lastError ? (
+                    <span className="chip danger" title={todo.lastError}>
+                      上次失败
+                    </span>
+                  ) : null}
                   <span title={fmtDateTime(todo.createdAt)}>创建于 {timeAgo(todo.createdAt)}</span>
                   {todo.updatedAt !== todo.createdAt && (
                     <span>· 更新 {timeAgo(todo.updatedAt)}</span>
@@ -426,9 +478,16 @@ export function Todos({
               <div className="todo-actions">
                 <button
                   className="btn sm ok"
-                  onClick={() => run(todo)}
-                  disabled={busy === todo.id}
-                  title="直接按项目默认 Agent 执行"
+                  onClick={() => retryRun(todo)}
+                  disabled={
+                    busy === todo.id ||
+                    (todo.status === "open" && todo.ready === false)
+                  }
+                  title={
+                    todo.blockedBy?.length
+                      ? `等待依赖完成：${todo.blockedBy.join("、")}`
+                      : "直接按项目默认 Agent 执行"
+                  }
                 >
                   <Rocket size={12} /> {todo.status === "failed" ? "重试" : "执行"}
                 </button>
@@ -448,6 +507,13 @@ export function Todos({
                   title="设置这条待办专属的人设与技能"
                 >
                   <Brain size={12} /> 任务人设
+                </button>
+                <button
+                  className="btn ghost sm"
+                  onClick={() => openDependencies(todo)}
+                  title="设置前置依赖；依赖未完成时不会启动"
+                >
+                  <Link2 size={12} /> 依赖
                 </button>
                 {todo.status === "doing" && (
                   <button
@@ -570,6 +636,63 @@ export function Todos({
           <p className="hint" style={{ marginTop: 4 }}>
             任务人设和技能会在「执行」和「AI 派发」时一起注入；CLI 与 IDE 都会收到。
           </p>
+        </Modal>
+      )}
+      {depTarget && (
+        <Modal
+          title="前置依赖"
+          subtitle="依赖全部完成后这条待办才会被允许执行；可跨项目"
+          onClose={() => setDepTarget(null)}
+          footer={
+            <>
+              <button className="btn ghost" onClick={() => setDepTarget(null)}>
+                取消
+              </button>
+              <button className="btn primary" onClick={saveDependencies} disabled={depSaving}>
+                {depSaving ? "保存中…" : "保存依赖"}
+              </button>
+            </>
+          }
+        >
+          <p className="hint" style={{ marginTop: 0 }}>
+            {depTarget.content}
+          </p>
+          <div className="dep-list">
+            {snapshot.todos.filter((item) => item.id !== depTarget.id).length === 0 ? (
+              <p className="muted small">没有其他待办可以作为依赖。</p>
+            ) : (
+              snapshot.todos
+                .filter((item) => item.id !== depTarget.id)
+                .map((item) => {
+                  const active = depSelected.includes(item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      className={`dep-row${active ? " active" : ""}`}
+                      onClick={() =>
+                        setDepSelected((prev) =>
+                          prev.includes(item.id)
+                            ? prev.filter((id) => id !== item.id)
+                            : [...prev, item.id],
+                        )
+                      }
+                    >
+                      <span className={`todo-check ${active ? "done" : ""}`}>
+                        {active ? <Check size={10} /> : null}
+                      </span>
+                      <span className="dep-main">
+                        <strong>{item.content}</strong>
+                        <em>
+                          {projectLabel(snapshot.projects, item.project)} ·{" "}
+                          {STATUS_LABEL[item.status]}
+                          {item.attempts ? ` · 尝试 ${item.attempts}` : ""}
+                        </em>
+                      </span>
+                    </button>
+                  );
+                })
+            )}
+          </div>
         </Modal>
       )}
       <AttachmentPreview item={preview} onClose={() => setPreview(null)} />

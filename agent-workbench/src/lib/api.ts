@@ -38,6 +38,7 @@ import type {
   ProjectFileHit,
   Permissions,
   HistoryEntry,
+  TodoView,
   ScanReport,
   Snapshot,
 } from "./types";
@@ -109,6 +110,11 @@ export const api = {
   runTodo: (todoId: string, agentId?: string) =>
     invoke<string>("run_todo", { todoId, agentId }),
   stopTodo: (todoId: string) => invoke<string>("stop_todo", { todoId }),
+  setTodoDependencies: (todoId: string, dependsOn: string[]) =>
+    invoke<TodoView[]>("set_todo_dependencies", { todoId, dependsOn }),
+  retryTodo: (todoId: string) => invoke<string>("retry_todo", { todoId }),
+  retryFailedTodos: (maxAttempts = 3) =>
+    invoke<number>("retry_failed_todos", { maxAttempts }),
   getPermissions: () => invoke<Permissions>("get_permissions"),
   setPermission: (capability: string, allowed: boolean) =>
     invoke<Permissions>("set_permission", { capability, allowed }),
