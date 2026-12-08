@@ -641,10 +641,10 @@ pub fn guard_status(project: &Project) -> GuardResult {
 
 #[cfg(windows)]
 fn run_icacls(args: &[&str]) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    let out = std::process::Command::new("icacls")
-        .args(args)
-        .creation_flags(0x08000000)
+    let mut cmd = std::process::Command::new("icacls");
+    cmd.args(args);
+    crate::platform::hide_console(&mut cmd);
+    let out = cmd
         .output()
         .map_err(|e| format!("无法调用 icacls：{e}"))?;
     if out.status.success() {

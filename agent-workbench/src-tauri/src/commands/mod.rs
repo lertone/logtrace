@@ -428,11 +428,7 @@ fn copy_text_to_clipboard(text: &str) {
         "-Command",
         &format!("Get-Content -Raw -Encoding UTF8 -LiteralPath '{escaped}' | Set-Clipboard"),
     ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
+    crate::platform::hide_console(&mut cmd);
     let _ = cmd.status();
 }
 
@@ -637,11 +633,7 @@ pub fn open_companion_firewall(window: tauri::WebviewWindow) -> Result<String, S
             "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped}'"
         ),
     ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
+    crate::platform::hide_console(&mut cmd);
     cmd.spawn().map_err(|e| format!("请求管理员权限失败：{e}"))?;
     Ok("已请求管理员权限；请在 UAC 弹窗中允许，规则只对专用网络开放伴侣端口".into())
 }
@@ -728,55 +720,14 @@ pub fn relay_restart(
     Ok(crate::relay::status())
 }
 
-const AUTOSTART_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const AUTOSTART_NAME: &str = "Log Trace";
-
-fn run_hidden(program: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
-    let mut command = std::process::Command::new(program);
-    command.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    command.output()
-}
-
 #[tauri::command]
 pub fn autostart_status() -> bool {
-    matches!(
-        run_hidden("reg", &["query", AUTOSTART_KEY, "/v", AUTOSTART_NAME]),
-        Ok(output) if output.status.success()
-    )
+    crate::platform::autostart_status()
 }
 
 #[tauri::command]
 pub fn autostart_set(enabled: bool) -> Result<bool, String> {
-    if enabled {
-        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-        let value = format!("\"{}\"", exe.display());
-        let output = run_hidden(
-            "reg",
-            &[
-                "add",
-                AUTOSTART_KEY,
-                "/v",
-                AUTOSTART_NAME,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &value,
-                "/f",
-            ],
-        )
-        .map_err(|error| error.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-        }
-    } else {
-        let _ = run_hidden("reg", &["delete", AUTOSTART_KEY, "/v", AUTOSTART_NAME, "/f"]);
-    }
-    Ok(autostart_status())
+    crate::platform::autostart_set(enabled)
 }
 
 struct RunTodoOutcome {
@@ -2283,13 +2234,10 @@ fn run_shell_command(command: &str, cwd: Option<String>) -> Result<String, Strin
         .filter(|p| p.is_dir())
         .or_else(|| projects::load_projects().first().map(|p| PathBuf::from(&p.path)))
         .unwrap_or_else(paths::home);
-    let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", command])
-        .current_dir(&dir)
+    let mut cmd = crate::platform::shell_command(command);
+    cmd.current_dir(&dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
     let mut child = cmd.spawn().map_err(|e| format!("启动命令失败：{e}"))?;
     let started = std::time::Instant::now();
     let status = loop {
@@ -2333,8 +2281,7 @@ fn fetch_url_text(url: &str) -> Result<String, String> {
     for exe in ["curl.exe", "curl"] {
         let mut cmd = Command::new(exe);
         cmd.args(["-L", "--max-time", "30", "-sS", url]);
-        #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000);
+        crate::platform::hide_console(&mut cmd);
         match cmd.output() {
             Ok(out) if out.status.success() => {
                 let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -4257,27 +4204,7 @@ pub fn open_path(path: String) -> Result<(), String> {
     if !allowed {
         return Err("只能打开本地目录、已登记项目或 Log Trace 数据目录".into());
     }
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("explorer");
-        if canonical.is_dir() {
-            cmd.arg(&canonical);
-        } else {
-            cmd.arg(format!("/select,{}", canonical.display()));
-        }
-        cmd.creation_flags(0x08000000);
-        cmd.spawn().map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(windows))]
-    {
-        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        let target = if canonical.is_dir() {
-            canonical.clone()
-        } else {
-            canonical.parent().unwrap_or(&canonical).to_path_buf()
-        };
-        Command::new(opener).arg(target).spawn().map_err(|e| e.to_string())?;
-    }
+    crate::platform::open_path(&canonical, !canonical.is_dir())?;
     Ok(())
 }
 

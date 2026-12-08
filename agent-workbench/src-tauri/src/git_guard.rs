@@ -30,8 +30,7 @@ fn meta_cache() -> &'static Mutex<HashMap<String, GitMeta>> {
 pub fn git(project: &str, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(project).args(args);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
+    crate::platform::hide_console(&mut cmd);
     let out = cmd.output().map_err(|e| format!("无法调用 git：{e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -501,8 +500,7 @@ pub fn push_project(project: &Project) -> Result<ActionResult, String> {
         cmd.args(["push", "-u", "origin", &branch]);
     }
     cmd.env("LOGTRACE_ALLOW_PUSH", "1");
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
+    crate::platform::hide_console(&mut cmd);
     let out = cmd.output().map_err(|e| format!("无法调用 git：{e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();

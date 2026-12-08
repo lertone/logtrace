@@ -38,53 +38,9 @@ pub(crate) fn interactive_invocation(agent_id: &str, task_file: &str) -> Option<
     }
 }
 
-/// Launch the generated task script in a real terminal window. Windows
-/// Terminal is preferred; a plain PowerShell console is the fallback.
+/// Launch the generated task script in a real terminal window.
 pub(crate) fn spawn_system_terminal(script: &Path, title: &str, cwd: &str) -> Result<(), String> {
-    let script = script.to_string_lossy().into_owned();
-    let mut wt = Command::new("wt.exe");
-    wt.args([
-        "-w",
-        "0",
-        "new-tab",
-        "--title",
-        title,
-        "-d",
-        cwd,
-        "powershell.exe",
-        "-NoProfile",
-        "-NoExit",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        &script,
-    ]);
-    #[cfg(windows)]
-    wt.creation_flags(0x0800_0000);
-    match wt.spawn() {
-        Ok(_) => Ok(()),
-        Err(wt_err) => {
-            let mut cmd = Command::new("cmd");
-            cmd.args([
-                "/C",
-                "start",
-                "",
-                "powershell.exe",
-                "-NoProfile",
-                "-NoExit",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                &script,
-            ])
-            .current_dir(cwd);
-            #[cfg(windows)]
-            cmd.creation_flags(0x0800_0000);
-            cmd.spawn()
-                .map(|_| ())
-                .map_err(|e| format!("Windows Terminal 不可用（{wt_err}），回退 cmd 也失败：{e}"))
-        }
-    }
+    crate::platform::spawn_terminal(script, title, cwd)
 }
 
 pub(crate) fn shell_unsafe(value: &str) -> bool {
@@ -159,22 +115,7 @@ pub fn stop_todo_process(todo_id: &str) -> Result<String, String> {
         .filter(|text| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()));
     let mut killed = false;
     if let Some(pid) = pid.as_deref() {
-        #[cfg(windows)]
-        {
-            killed = std::process::Command::new("taskkill")
-                .args(["/PID", pid, "/T", "/F"])
-                .output()
-                .map(|out| out.status.success())
-                .unwrap_or(false);
-        }
-        #[cfg(not(windows))]
-        {
-            killed = std::process::Command::new("kill")
-                .args(["-TERM", pid])
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(false);
-        }
+        killed = crate::platform::kill_process_tree(pid);
         let _ = fs::remove_file(&pid_path);
     }
     if let Ok(entries) = fs::read_dir(lock_dir()) {

@@ -106,24 +106,7 @@ pub fn trash_project(id: String, delete_files: bool) -> Result<String, String> {
                 }
             }
         }
-        let escaped = raw.replace('\'', "''");
-        let script = format!(
-            "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('{escaped}','OnlyErrorDialogs','SendToRecycleBin')"
-        );
-        let mut cmd = std::process::Command::new("powershell");
-        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        let out = cmd.output().map_err(|e| format!("调用回收站失败：{e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "移入回收站失败：{}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
+        crate::platform::move_to_trash(path)?;
         moved = true;
     }
     let removed = ledger::purge_project(&project.name).unwrap_or(0);

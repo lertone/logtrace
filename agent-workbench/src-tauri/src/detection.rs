@@ -682,11 +682,7 @@ fn match_static(name: &str) -> Option<&'static AgentDef> {
 fn run_capture(program: &str, args: &[&str]) -> String {
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
+    crate::platform::hide_console(&mut cmd);
     match cmd.output() {
         Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
         Err(_) => String::new(),
