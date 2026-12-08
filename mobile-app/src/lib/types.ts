@@ -62,6 +62,11 @@ export interface TodoView {
   source: 'user' | 'agent' | string;
   supervised?: boolean;
   executorAgent?: string;
+  dependsOn?: string[];
+  blockedBy?: string[];
+  ready?: boolean;
+  attempts?: number;
+  lastError?: string;
 }
 
 export interface ProposalView {

@@ -261,6 +261,12 @@ export default function TodosScreen() {
                   <View style={styles.metaRow}>
                     <AgentBadge id={todo.executorAgent} name={todo.executorAgent} size={16} />
                     <Chip label={todo.project} icon="folder-outline" />
+                    {todo.blockedBy?.length ? (
+                      <Chip label={`阻塞 ${todo.blockedBy.length}`} tone="warn" />
+                    ) : null}
+                    {todo.attempts ? (
+                      <Chip label={`尝试 ${todo.attempts}`} tone="muted" />
+                    ) : null}
                     <Chip
                       label={statusLabel(todo.status)}
                       tone={
@@ -284,7 +290,7 @@ export default function TodosScreen() {
                           title="开始"
                           icon="play"
                           small
-                          disabled={busyId === todo.id}
+                          disabled={busyId === todo.id || todo.ready === false}
                           onPress={() => confirmRun(todo)}
                         />
                         <Btn
