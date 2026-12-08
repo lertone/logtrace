@@ -176,6 +176,16 @@ cd src-tauri && cargo test --lib     # 52 项 Rust 测试
 cd mobile-app && npx tsc --noEmit    # 手机端类型检查
 ```
 
+Linux 构建需要系统依赖（Ubuntu）：
+
+```bash
+sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+  librsvg2-dev libdbus-1-dev patchelf
+cd agent-workbench/src-tauri && cargo check --lib
+```
+
+平台差异统一收在 [`src/platform.rs`](agent-workbench/src-tauri/src/platform.rs)：隐藏控制台窗口、结束进程树、打开终端、移入回收站、开机自启、POSIX 任务脚本、剪贴板。业务代码不再直接调用 `taskkill` / `powershell` / `creation_flags`。
+
 **守卫生效**：单次提交超过 400 行或 100 个文件会被 `.git/hooks/pre-commit` 阻断；依赖锁文件（`package-lock.json`、`Cargo.lock` 等）不计入该阈值，但仍会参与密钥扫描。
 
 GitHub Actions：
@@ -185,8 +195,8 @@ GitHub Actions：
 
 ## 已知限制
 
-- 桌面端仅支持 **Windows x64**；macOS / Linux 暂未适配
-- 安装包与 APK 尚未做发布者代码签名
+- 桌面端已在 **Windows x64** 完成构建与真机验收；Linux 已通过平台抽象层与 CI 编译检查；macOS 代码路径已实现，但本仓库的 CI 暂时无法申请 macOS 运行器，需要本地 Mac 验证
+- 安装包与 APK 尚未做发布者代码签名（macOS 需要 Apple 公证，Linux 建议提供 AppImage + deb）
 - 手机端目前仅提供 arm64 APK
 - Trae 等纯云端会话没有本地 Token 日志，只能统计账本时长，不会伪造 Token
 - 只能计量支持自定义 Base URL 的客户端
@@ -206,6 +216,7 @@ GitHub Actions：
 | P1 | 手机实时同步（SSE/重连/确认） | ✅ 事件长轮询 + 指数退避重连 |
 | P2 | 正式发布工程（签名、自动更新、备份恢复） | 🚧 Release 与更新检查已自动化，签名待补 |
 | P2 | 本地崩溃日志、诊断包与 Issue 反馈 | ✅ 崩溃/前端错误落盘、诊断包导出、Issue 模板 |
+| P2 | 跨平台抽象层（Windows / macOS / Linux） | ✅ 平台层 + Linux CI 编译检查，macOS 本地验证与签名待补 |
 
 ## 反馈与诊断
 
