@@ -413,23 +413,7 @@ fn recent_project_agent(project_path: &str) -> Option<String> {
 /// GUI agents paste plain text, not a file. Keep it to the task plus the two
 /// completion writes so the clipboard never carries the full contract/persona.
 fn copy_text_to_clipboard(text: &str) {
-    let scripts = paths::ledger_home().join("scripts");
-    let _ = fs::create_dir_all(&scripts);
-    let tmp = scripts.join("clipboard-task.txt");
-    if fs::write(&tmp, text).is_err() {
-        return;
-    }
-    let escaped = tmp.to_string_lossy().replace('\'', "''");
-    let mut cmd = std::process::Command::new("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        &format!("Get-Content -Raw -Encoding UTF8 -LiteralPath '{escaped}' | Set-Clipboard"),
-    ]);
-    crate::platform::hide_console(&mut cmd);
-    let _ = cmd.status();
+    let _ = crate::platform::copy_text(text);
 }
 
 fn clipboard_task_text(
@@ -1234,46 +1218,10 @@ fn run_todo_inner(
         // whose cursor control cannot be rendered inside Log Trace. Known CLIs
         // start their interactive session with a short pointer to the task
         // file, so the conversation stays open for follow-up work.
-        let exe = exe.replace('\'', "''");
-        let prompt_path = prompt_file.to_string_lossy().replace('\'', "''");
-        let (invoke, start) = if let Some(args) = invocation.as_ref() {
-            let mut argv = String::from("$argv = @(");
-            for (index, arg) in args.iter().enumerate() {
-                if index > 0 {
-                    argv.push(',');
-                }
-                argv.push_str(&format!("'{}'", arg.replace('\'', "''")));
-            }
-            argv.push_str(")\n");
-            let start = format!(
-                "$proc = Start-Process -FilePath '{exe}' -ArgumentList $argv -NoNewWindow -PassThru\n"
-            );
-            (argv, start)
-        } else {
-            // Unknown CLI: never pass the prompt as an argument and never type
-            // into the screen. The task file path is shown in the terminal and
-            // the full task is on the clipboard.
-            copy_text_to_clipboard(&clipboard_text);
-            let invoke = format!(
-                "Write-Host 'Log Trace · 任务文件：{prompt_path}' -ForegroundColor Yellow\nWrite-Host '任务已复制到剪贴板，可在 Agent 中粘贴；完成后按契约回写 todo done。' -ForegroundColor DarkGray\n"
-            );
-            let start = format!(
-                "$proc = Start-Process -FilePath '{exe}' -NoNewWindow -PassThru\n"
-            );
-            (invoke, start)
-        };
-        let marker_lit = marker.to_string_lossy().replace('\'', "''");
-        let pid_lit = pid_file.to_string_lossy().replace('\'', "''");
-        let lock_lit = project_lock_path(&project.id)
-            .to_string_lossy()
-            .replace('\'', "''");
-        let mut env_block = format!(
-            "$env:LOGTRACE_TODO_ID = '{id}'\n$env:LOGTRACE_PROJECT = '{project}'\n",
-            id = todo_id.replace('\'', "''"),
-            project = project.name.replace('\'', "''"),
-        );
+        // 非 Windows 启动脚本需要的环境变量：只注入当前进程里还没设置的那些，
+        // 避免覆盖用户自己的 Base URL。
+        let mut posix_env: Vec<(String, String)> = Vec::new();
         if let Some((openai, anthropic)) = crate::gateway::agent_env(&project.name) {
-            // Keep the user's own base URL; the local gateway is only a default.
             for (key, value) in [
                 ("OPENAI_BASE_URL", openai.clone()),
                 ("OPENAI_API_BASE", openai),
@@ -1286,30 +1234,112 @@ fn run_todo_inner(
                     .map(|value| !value.is_empty())
                     .unwrap_or(false);
                 if !already_set {
-                    env_block.push_str(&format!(
-                        "if (-not $env:{key}) {{ $env:{key} = '{}' }}\n",
-                        value.replace('\'', "''")
-                    ));
+                    posix_env.push((key.to_string(), value));
                 }
             }
-            // Hooks started by the agent can authenticate /logtrace/report.
-            env_block.push_str(&format!(
-                "$env:LOGTRACE_REPORT_TOKEN = '{}'\n",
-                crate::gateway::report_token()
+            posix_env.push((
+                "LOGTRACE_REPORT_TOKEN".to_string(),
+                crate::gateway::report_token().to_string(),
             ));
         }
-        let script = format!(
-            "$ErrorActionPreference = 'Continue'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\nSet-Location -LiteralPath '{path}'\n{env_block}Write-Host 'Log Trace · 正在启动 {name}' -ForegroundColor Cyan\n{invoke}{start}Set-Content -LiteralPath '{pid}' -Value $proc.Id -Encoding ASCII\n$proc.WaitForExit()\n$code = if ($null -ne $proc.ExitCode) {{ $proc.ExitCode }} else {{ 0 }}\nSet-Content -LiteralPath '{marker}' -Value $code -Encoding ASCII\nRemove-Item -LiteralPath '{pid}' -ErrorAction SilentlyContinue\nRemove-Item -LiteralPath '{lock}' -ErrorAction SilentlyContinue\nWrite-Host \"Log Trace · Agent 已退出（exit $code）；待办是否完成以账本中的 todo_update 为准。\" -ForegroundColor DarkGray\n",
-            path = project.path.replace('\'', "''"),
-            name = agent.name.replace('\'', "''"),
-            marker = marker_lit,
-            pid = pid_lit,
-            lock = lock_lit,
-            env_block = env_block,
-            invoke = invoke,
-            start = start,
-        );
-        let script_path = scripts.join(format!("todo-{stem}.ps1"));
+        let script = if cfg!(windows) {
+            let exe = exe.replace('\'', "''");
+            let prompt_path = prompt_file.to_string_lossy().replace('\'', "''");
+            let (invoke, start) = if let Some(args) = invocation.as_ref() {
+                let mut argv = String::from("$argv = @(");
+                for (index, arg) in args.iter().enumerate() {
+                    if index > 0 {
+                        argv.push(',');
+                    }
+                    argv.push_str(&format!("'{}'", arg.replace('\'', "''")));
+                }
+                argv.push_str(")\n");
+                let start = format!(
+                    "$proc = Start-Process -FilePath '{exe}' -ArgumentList $argv -NoNewWindow -PassThru\n"
+                );
+                (argv, start)
+            } else {
+                // Unknown CLI: never pass the prompt as an argument and never type
+                // into the screen. The task file path is shown in the terminal and
+                // the full task is on the clipboard.
+                copy_text_to_clipboard(&clipboard_text);
+                let invoke = format!(
+                    "Write-Host 'Log Trace · 任务文件：{prompt_path}' -ForegroundColor Yellow\nWrite-Host '任务已复制到剪贴板，可在 Agent 中粘贴；完成后按契约回写 todo done。' -ForegroundColor DarkGray\n"
+                );
+                let start = format!(
+                    "$proc = Start-Process -FilePath '{exe}' -NoNewWindow -PassThru\n"
+                );
+                (invoke, start)
+            };
+            let marker_lit = marker.to_string_lossy().replace('\'', "''");
+            let pid_lit = pid_file.to_string_lossy().replace('\'', "''");
+            let lock_lit = project_lock_path(&project.id)
+                .to_string_lossy()
+                .replace('\'', "''");
+            let mut env_block = format!(
+                "$env:LOGTRACE_TODO_ID = '{id}'\n$env:LOGTRACE_PROJECT = '{project}'\n",
+                id = todo_id.replace('\'', "''"),
+                project = project.name.replace('\'', "''"),
+            );
+            if let Some((openai, anthropic)) = crate::gateway::agent_env(&project.name) {
+                // Keep the user's own base URL; the local gateway is only a default.
+                for (key, value) in [
+                    ("OPENAI_BASE_URL", openai.clone()),
+                    ("OPENAI_API_BASE", openai),
+                    ("ANTHROPIC_BASE_URL", anthropic),
+                ] {
+                    if value.is_empty() {
+                        continue;
+                    }
+                    let already_set = std::env::var_os(key)
+                        .map(|value| !value.is_empty())
+                        .unwrap_or(false);
+                    if !already_set {
+                        env_block.push_str(&format!(
+                            "if (-not $env:{key}) {{ $env:{key} = '{}' }}\n",
+                            value.replace('\'', "''")
+                        ));
+                    }
+                }
+                // Hooks started by the agent can authenticate /logtrace/report.
+                env_block.push_str(&format!(
+                    "$env:LOGTRACE_REPORT_TOKEN = '{}'\n",
+                    crate::gateway::report_token()
+                ));
+            }
+            format!(
+                "$ErrorActionPreference = 'Continue'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\nSet-Location -LiteralPath '{path}'\n{env_block}Write-Host 'Log Trace · 正在启动 {name}' -ForegroundColor Cyan\n{invoke}{start}Set-Content -LiteralPath '{pid}' -Value $proc.Id -Encoding ASCII\n$proc.WaitForExit()\n$code = if ($null -ne $proc.ExitCode) {{ $proc.ExitCode }} else {{ 0 }}\nSet-Content -LiteralPath '{marker}' -Value $code -Encoding ASCII\nRemove-Item -LiteralPath '{pid}' -ErrorAction SilentlyContinue\nRemove-Item -LiteralPath '{lock}' -ErrorAction SilentlyContinue\nWrite-Host \"Log Trace · Agent 已退出（exit $code）；待办是否完成以账本中的 todo_update 为准。\" -ForegroundColor DarkGray\n",
+                path = project.path.replace('\'', "''"),
+                name = agent.name.replace('\'', "''"),
+                marker = marker_lit,
+                pid = pid_lit,
+                lock = lock_lit,
+                env_block = env_block,
+                invoke = invoke,
+                start = start,
+            )
+        } else {
+            if invocation.is_none() {
+                copy_text_to_clipboard(&clipboard_text);
+            }
+            crate::platform::posix_launcher(&crate::platform::LauncherSpec {
+                exe,
+                args: invocation.as_deref(),
+                cwd: &project.path,
+                agent_name: &agent.name,
+                todo_id: &todo_id,
+                project_name: &project.name,
+                env: &posix_env,
+                prompt_file: &prompt_file.to_string_lossy(),
+                pid_file: &pid_file,
+                marker: &marker,
+                lock_file: &project_lock_path(&project.id),
+            })
+        };
+        let script_path = scripts.join(format!(
+            "todo-{stem}.{}",
+            crate::platform::script_extension()
+        ));
         fs::write(&script_path, script).map_err(|e| format!("写入执行脚本失败：{e}"))?;
         if let Err(error) =
             spawn_system_terminal(&script_path, &format!("Log Trace · {}", agent.name), &project.path)
@@ -1340,10 +1370,12 @@ fn run_todo_inner(
         // Desktop assistants (Doubao) take no project argument. Passing the
         // folder made the vendor browser open a file:// listing instead of the
         // chat window, so launch them bare.
+        #[cfg(windows)]
         Some(path) if desktop && !shell_unsafe(&path) => std::process::Command::new("cmd")
             .args(["/C", "start", "", &path])
             .spawn()
             .is_ok(),
+        #[cfg(windows)]
         Some(path)
             if path.to_lowercase().ends_with(".lnk")
                 && !shell_unsafe(&project.path)

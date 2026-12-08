@@ -251,8 +251,153 @@ pub fn script_extension() -> &'static str {
     }
 }
 
-const AUTOSTART_NAME: &str = "Log Trace";
+/// 生成任务启动脚本所需的跨平台参数。
+pub struct LauncherSpec<'a> {
+    pub exe: &'a str,
+    /// Some = 已知 CLI 的交互式参数；None = 未知 CLI，只打印任务文件提示。
+    pub args: Option<&'a [String]>,
+    pub cwd: &'a str,
+    pub agent_name: &'a str,
+    pub todo_id: &'a str,
+    pub project_name: &'a str,
+    pub env: &'a [(String, String)],
+    pub prompt_file: &'a str,
+    pub pid_file: &'a Path,
+    pub marker: &'a Path,
+    pub lock_file: &'a Path,
+}
 
+fn sh_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// POSIX sh 版任务启动脚本：等价于 Windows 的 PowerShell 包装器，
+/// 负责记录 PID、等待退出、回写 exit marker 并清理项目锁。
+#[cfg(unix)]
+pub fn posix_launcher(spec: &LauncherSpec<'_>) -> String {
+    let mut script = String::from("#!/bin/sh\n");
+    script.push_str(&format!("cd {} || exit 1\n", sh_quote(spec.cwd)));
+    script.push_str(&format!(
+        "export LOGTRACE_TODO_ID={}\n",
+        sh_quote(spec.todo_id)
+    ));
+    script.push_str(&format!(
+        "export LOGTRACE_PROJECT={}\n",
+        sh_quote(spec.project_name)
+    ));
+    for (key, value) in spec.env {
+        script.push_str(&format!("export {key}={}\n", sh_quote(value)));
+    }
+    script.push_str(&format!(
+        "echo \"Log Trace · 正在启动 {}\"\n",
+        spec.agent_name.replace('"', "")
+    ));
+    match spec.args {
+        Some(args) => {
+            script.push_str(spec.exe);
+            for arg in args {
+                script.push_str(&format!(" {}", sh_quote(arg)));
+            }
+            script.push_str(" &\n");
+        }
+        None => {
+            script.push_str(&format!(
+                "echo \"Log Trace · 任务文件：{}\"\n",
+                spec.prompt_file.replace('"', "")
+            ));
+            script.push_str("echo \"任务已复制到剪贴板，可在 Agent 中粘贴；完成后按契约回写 todo done。\"\n");
+            script.push_str(&format!("{} &\n", spec.exe));
+        }
+    }
+    script.push_str("proc=$!\n");
+    script.push_str(&format!(
+        "echo $proc > {}\n",
+        sh_quote(&spec.pid_file.to_string_lossy())
+    ));
+    script.push_str("wait $proc\n");
+    script.push_str("code=$?\n");
+    script.push_str(&format!(
+        "echo $code > {}\n",
+        sh_quote(&spec.marker.to_string_lossy())
+    ));
+    script.push_str(&format!(
+        "rm -f {} {}\n",
+        sh_quote(&spec.pid_file.to_string_lossy()),
+        sh_quote(&spec.lock_file.to_string_lossy())
+    ));
+    script.push_str("echo \"Log Trace · Agent 已退出（exit $code）；待办是否完成以账本中的 todo_update 为准。\"\n");
+    script
+}
+
+/// Windows 走 PowerShell 分支，这个函数不会被调用，仅保证符号存在。
+#[cfg(windows)]
+pub fn posix_launcher(_spec: &LauncherSpec<'_>) -> String {
+    String::new()
+}
+
+/// 复制文本到系统剪贴板；失败返回 false。
+pub fn copy_text(text: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let tmp = std::env::temp_dir().join("logtrace-clipboard.txt");
+        if std::fs::write(&tmp, text).is_err() {
+            return false;
+        }
+        let escaped = tmp.to_string_lossy().replace('\'', "''");
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &format!("Get-Content -Raw -Encoding UTF8 -LiteralPath '{escaped}' | Set-Clipboard"),
+        ]);
+        hide_console(&mut cmd);
+        return cmd.status().map(|s| s.success()).unwrap_or(false);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        let Ok(mut child) = Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        else {
+            return false;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        return child.wait().map(|s| s.success()).unwrap_or(false);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::io::Write;
+        for (program, args) in [
+            ("wl-copy", vec![]),
+            ("xclip", vec!["-selection", "clipboard"]),
+            ("xsel", vec!["--clipboard", "--input"]),
+        ] {
+            let Ok(mut child) = Command::new(program)
+                .args(&args)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+            else {
+                continue;
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if child.wait().map(|s| s.success()).unwrap_or(false) {
+                return true;
+            }
+        }
+        return false;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+const AUTOSTART_NAME: &str = "Log Trace";
 fn autostart_target() -> Result<std::path::PathBuf, String> {
     #[cfg(windows)]
     return Ok(std::path::PathBuf::from(
