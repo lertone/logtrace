@@ -192,11 +192,11 @@ pub fn spawn_terminal(script: &Path, title: &str, cwd: &str) -> Result<(), Strin
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755));
         }
-        Command::new("open")
+        return Command::new("open")
             .args(["-a", "Terminal", &script.to_string_lossy()])
             .spawn()
             .map(|_| ())
-            .map_err(|e| format!("打开 Terminal 失败：{e}"))
+            .map_err(|e| format!("打开 Terminal 失败：{e}"));
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -219,7 +219,7 @@ pub fn spawn_terminal(script: &Path, title: &str, cwd: &str) -> Result<(), Strin
                 Err(e) => last = format!("{program}: {e}"),
             }
         }
-        Err(format!("没有可用的图形终端（{last}）"))
+        return Err(format!("没有可用的图形终端（{last}）"));
     }
     #[allow(unreachable_code)]
     Err("当前平台不支持打开终端".into())
