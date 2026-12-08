@@ -169,14 +169,18 @@ node scripts/sync-version.mjs 0.7.7
 ```bash
 cd agent-workbench
 npm run build                        # 前端类型检查 + 构建
-cd src-tauri && cargo test --lib     # 47 项 Rust 测试
+npm test                             # Vitest 单元测试（格式化/组件）
+npm run e2e                          # Playwright 浏览器模式冒烟
+cd src-tauri && cargo test --lib     # 52 项 Rust 测试
 
 cd mobile-app && npx tsc --noEmit    # 手机端类型检查
 ```
 
+**守卫生效**：单次提交超过 400 行或 100 个文件会被 `.git/hooks/pre-commit` 阻断；依赖锁文件（`package-lock.json`、`Cargo.lock` 等）不计入该阈值，但仍会参与密钥扫描。
+
 GitHub Actions：
 
-- `ci.yml`：main / PR 上跑桌面构建、Rust 测试与手机端类型检查
+- `ci.yml`：main / PR 上跑桌面构建、前端单元测试、Playwright 冒烟、Rust 测试与手机端类型检查
 - `release.yml`：推送 `v*` 标签自动构建 Windows 安装包与 Android APK，上传到 Release
 
 ## 已知限制
@@ -186,7 +190,8 @@ GitHub Actions：
 - 手机端目前仅提供 arm64 APK
 - Trae 等纯云端会话没有本地 Token 日志，只能统计账本时长，不会伪造 Token
 - 只能计量支持自定义 Base URL 的客户端
-- 多 Agent 依赖图、冲突自动解决、断线实时推送仍在开发中
+- 依赖图只做「谁阻塞谁」的调度，不做跨 Agent 的自动冲突合并
+- 自动更新目前只检查公开仓库 Release 并打开下载页，安装包尚未做签名校验与静默升级
 
 ## 路线图
 
@@ -197,13 +202,22 @@ GitHub Actions：
 | P0 | 安全文档与协议测试 | ✅ 固定向量 + 篡改/重放测试 |
 | P1 | 项目执行锁与并发保护 | ✅ 单项目单运行 |
 | P1 | 上下文版本管理（快照/回滚） | ✅ 人设/技能快照与还原 |
-| P1 | 多 Agent 调度（依赖图、冲突检测、失败恢复） | 🚧 待实现 |
-| P1 | 手机实时同步（SSE/重连/确认） | 🚧 待实现 |
-| P2 | 正式发布工程（签名、自动更新、备份恢复） | 🚧 Release 已自动化，签名待补 |
+| P1 | 多 Agent 调度（依赖图、冲突检测、失败恢复） | ✅ 依赖校验 + 阻塞/就绪 + 失败重试 |
+| P1 | 手机实时同步（SSE/重连/确认） | ✅ 事件长轮询 + 指数退避重连 |
+| P2 | 正式发布工程（签名、自动更新、备份恢复） | 🚧 Release 与更新检查已自动化，签名待补 |
+| P2 | 本地崩溃日志、诊断包与 Issue 反馈 | ✅ 崩溃/前端错误落盘、诊断包导出、Issue 模板 |
+
+## 反馈与诊断
+
+- **Bug**：用 [Bug 模板](https://github.com/lertone/logtrace/issues/new?template=bug_report.yml) 提交，附上版本、系统与复现步骤。
+- **功能建议**：用 [Feature 模板](https://github.com/lertone/logtrace/issues/new?template=feature_request.yml)。
+- **应用内导出**：设置 → 关于 → 「导出诊断包」生成 Markdown 摘要（版本、系统、配置开关、数据规模、最近崩溃/前端错误），不含 Token、密钥或账本正文。
+- **崩溃与前端错误**：写入本机 `~/.agent-ledger/logs/crash.log` 与 `frontend-errors.log`，不会自动上传。
+- **安全漏洞**：按 [SECURITY.md](SECURITY.md) 私下报告，不要公开提交。
 
 ## 贡献
 
-欢迎 Issue 与 PR。提交前请确保 `cargo test --lib` 与 `npx tsc --noEmit` 通过；不要提交 `~/.agent-ledger` 下的真实数据或任何密钥。
+欢迎 Issue 与 PR。提交前请确保 `cargo test --lib`、`npm test`、`npm run e2e` 与 `npx tsc --noEmit` 通过；不要提交 `~/.agent-ledger` 下的真实数据或任何密钥。
 
 ## 许可证
 

@@ -35,6 +35,18 @@ jobs:
         working-directory: agent-workbench
         run: npm run build
 
+      - name: 前端单元测试
+        working-directory: agent-workbench
+        run: npm test
+
+      - name: 安装 Playwright 浏览器
+        working-directory: agent-workbench
+        run: npx playwright install chromium
+
+      - name: 端到端冒烟（浏览器模式）
+        working-directory: agent-workbench
+        run: npm run e2e
+
       - name: Rust 测试
         working-directory: agent-workbench/src-tauri
         run: cargo test --lib
