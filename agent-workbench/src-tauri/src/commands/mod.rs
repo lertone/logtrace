@@ -27,6 +27,9 @@ use tauri::{Emitter, Manager};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+mod depgraph;
+pub use depgraph::*;
+
 /// High-impact commands are only callable from the main window. The desktop
 /// widget is a small always-on-top surface and must not start agents, push,
 /// commit or rewrite global configuration.
