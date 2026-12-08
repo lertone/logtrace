@@ -1,0 +1,58 @@
+name: Bug 反馈
+description: 报告崩溃、数据错误或界面问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请先在「设置 → 关于 → 导出诊断包」生成日志摘要，它会显著加快定位速度。
+        诊断包不会包含 Token、密钥或账本正文。
+  - type: input
+    id: version
+    attributes:
+      label: Log Trace 版本
+      description: 设置 → 关于 里显示的版本号
+      placeholder: 0.7.6
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 系统
+      placeholder: Windows 11 24H2 / macOS 15 / Ubuntu 24.04
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 越具体越好，包含点击了哪个页面、哪个按钮
+      placeholder: |
+        1. 打开「待办」
+        2. 给任务 A 设置依赖 B
+        3. 点击开始
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 可以粘贴诊断包里的崩溃片段
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断包摘要（可选）
+      description: 粘贴 diagnostics-*.md 里与问题相关的部分
+      render: markdown
+    validations:
+      required: false

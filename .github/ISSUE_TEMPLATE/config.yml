@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用问题与讨论
+    url: https://github.com/lertone/logtrace/discussions
+    about: 不确定是不是 Bug，或想先聊聊用法，请走 Discussions。
+  - name: 安全漏洞
+    url: https://github.com/lertone/logtrace/security/policy
+    about: 请不要公开提交安全问题，按 SECURITY.md 私下联系。
