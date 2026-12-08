@@ -28,14 +28,30 @@ use tauri::{Emitter, Manager};
 use std::os::windows::process::CommandExt;
 
 mod depgraph;
+mod notes;
+mod process;
 pub use depgraph::*;
+pub use notes::*;
+pub(crate) use process::*;
+
+/// High-impact commands are only callable from the main window. The desktop
 
 mod depgraph;
 mod notes;
+mod process;
+mod project_contracts;
+mod project_lifecycle;
+mod project_registry;
+mod project_search;
 pub use depgraph::*;
 pub use notes::*;
+pub(crate) use process::*;
+pub use project_contracts::*;
+pub use project_lifecycle::*;
+pub use project_registry::*;
+pub use project_search::*;
+pub(crate) use project_search::search_project_files_blocking;
 
-/// High-impact commands are only callable from the main window. The desktop
 /// widget is a small always-on-top surface and must not start agents, push,
 /// commit or rewrite global configuration.
 fn require_main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -991,6 +1007,7 @@ pub fn import_attachment_data(
     crate::attachments::import_bytes(&name, mime.as_deref().unwrap_or(""), &data)
 }
 
+#[tauri::command]
 
 #[tauri::command]
 pub async fn scan_agent_sessions() -> Vec<AgentSession> {
@@ -1450,204 +1467,6 @@ pub fn list_assistant_tasks() -> Vec<AssistantTaskView> {
     list
 }
 
-/// Launch each known CLI in its interactive TUI with a short pointer to the
-/// task file. One-shot modes (`claude --print`, `codex exec`, `opencode run`)
-/// exit after a single task, leaving the user no chance to continue the
-/// conversation; the TUI stays open and the full task lives in the file.
-///
-/// The ledger home is granted explicitly:
-/// - Claude Code: `--add-dir` lets the sandbox read inbox/personas and append
-///   todo_update records.
-/// - Codex: `--add-dir` makes the ledger writable alongside the workspace.
-fn interactive_invocation(agent_id: &str, task_file: &str) -> Option<Vec<String>> {
-    let ledger = paths::ledger_home().to_string_lossy().into_owned();
-    let pointer = format!(
-        "读取并执行任务文件：{task_file}。完成后按文件要求回写 todo_update done，然后留在会话里等我继续安排。"
-    );
-    match agent_id {
-        "claude-code" => Some(vec![
-            "--dangerously-skip-permissions".into(),
-            // The prompt goes before `--add-dir` because that option is
-            // variadic and would otherwise swallow the prompt as a directory.
-            pointer,
-            "--add-dir".into(),
-            ledger,
-        ]),
-        "codex" => Some(vec!["--add-dir".into(), ledger, pointer]),
-        "opencode" => Some(vec!["--auto".into(), "--prompt".into(), pointer]),
-        // Copilot CLI discovers personal skills in ~/.copilot/skills; the
-        // ledger dir must be trusted so the task can read persona/skill files.
-        "copilot-cli" => Some(vec![
-            "-i".into(),
-            pointer,
-            "--add-dir".into(),
-            ledger,
-        ]),
-        _ => None,
-    }
-}
-
-/// Launch the generated task script in a real terminal window. Windows
-/// Terminal is preferred; a plain PowerShell console is the fallback.
-fn spawn_system_terminal(script: &Path, title: &str, cwd: &str) -> Result<(), String> {
-    let script = script.to_string_lossy().into_owned();
-    let mut wt = Command::new("wt.exe");
-    wt.args([
-        "-w",
-        "0",
-        "new-tab",
-        "--title",
-        title,
-        "-d",
-        cwd,
-        "powershell.exe",
-        "-NoProfile",
-        "-NoExit",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        &script,
-    ]);
-    #[cfg(windows)]
-    wt.creation_flags(0x0800_0000);
-    match wt.spawn() {
-        Ok(_) => Ok(()),
-        Err(wt_err) => {
-            let mut cmd = Command::new("cmd");
-            cmd.args([
-                "/C",
-                "start",
-                "",
-                "powershell.exe",
-                "-NoProfile",
-                "-NoExit",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                &script,
-            ])
-            .current_dir(cwd);
-            #[cfg(windows)]
-            cmd.creation_flags(0x0800_0000);
-            cmd.spawn()
-                .map(|_| ())
-                .map_err(|e| format!("Windows Terminal 不可用（{wt_err}），回退 cmd 也失败：{e}"))
-        }
-    }
-}
-
-fn shell_unsafe(value: &str) -> bool {
-    value
-        .chars()
-        .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '\n' | '\r'))
-}
-
-fn lock_dir() -> std::path::PathBuf {
-    paths::ledger_home().join("locks")
-}
-
-fn project_lock_path(project_id: &str) -> std::path::PathBuf {
-    lock_dir().join(format!("{project_id}.lock"))
-}
-
-/// One running todo per project. A crashed run leaves a stale lock; entries
-/// older than 12 hours are treated as stale and replaced.
-fn acquire_project_lock(project_id: &str, todo_id: &str) -> Result<(), String> {
-    let dir = lock_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("创建锁目录失败：{e}"))?;
-    let path = project_lock_path(project_id);
-    if let Ok(content) = fs::read_to_string(&path) {
-        let existing = content.trim();
-        if !existing.is_empty() && existing != todo_id {
-            let fresh = fs::metadata(&path)
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|time| time.elapsed().ok())
-                .map(|age| age.as_secs() < 12 * 3600)
-                .unwrap_or(false);
-            if fresh {
-                return Err(format!(
-                    "项目已有待办在运行（{existing}）；请先停止它，或等待完成后再启动"
-                ));
-            }
-        }
-    }
-    fs::write(&path, todo_id).map_err(|e| format!("写入项目锁失败：{e}"))
-}
-
-fn release_project_lock(project_id: &str, todo_id: &str) {
-    let path = project_lock_path(project_id);
-    if let Ok(content) = fs::read_to_string(&path) {
-        if content.trim() == todo_id {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
-fn todo_script_stem(todo_id: &str) -> String {
-    let safe: String = todo_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    if safe.is_empty() {
-        "task".to_string()
-    } else {
-        safe
-    }
-}
-
-/// Kill the process tree recorded by the launcher script and mark the todo
-/// failed. The pid file is written by the PowerShell wrapper before the agent
-/// starts, so a GUI "stop" no longer degrades to a status-only change.
-pub fn stop_todo_process(todo_id: &str) -> Result<String, String> {
-    let scripts = paths::ledger_home().join("scripts");
-    let pid_path = scripts.join(format!("todo-{}.pid", todo_script_stem(todo_id)));
-    let pid = fs::read_to_string(&pid_path)
-        .ok()
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()));
-    let mut killed = false;
-    if let Some(pid) = pid.as_deref() {
-        #[cfg(windows)]
-        {
-            killed = std::process::Command::new("taskkill")
-                .args(["/PID", pid, "/T", "/F"])
-                .output()
-                .map(|out| out.status.success())
-                .unwrap_or(false);
-        }
-        #[cfg(not(windows))]
-        {
-            killed = std::process::Command::new("kill")
-                .args(["-TERM", pid])
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(false);
-        }
-        let _ = fs::remove_file(&pid_path);
-    }
-    if let Ok(entries) = fs::read_dir(lock_dir()) {
-        for entry in entries.flatten() {
-            if let Ok(content) = fs::read_to_string(entry.path()) {
-                if content.trim() == todo_id {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
-    }
-    let _ = todos::update(todo_id, "failed", None);
-    Ok(if killed {
-        "已终止进程树并标记待办失败".to_string()
-    } else {
-        "未找到运行中的进程；已标记待办失败".to_string()
-    })
-}
-
-#[tauri::command]
-pub fn stop_todo(todo_id: String) -> Result<String, String> {
-    stop_todo_process(&todo_id)
-}
-
 /// Detected Agent id from the newest ledger record of this project. Used as
 /// the default executor after the "自动" option was removed from the UI.
 fn last_ledger_agent_id(project: &Project) -> Option<String> {
@@ -1902,7 +1721,10 @@ fn watch_manual_todo_exit(
             let code = fs::read_to_string(&marker)
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|_| "?".into());
-            let _ = todos::update(&todo_id, "failed", None);
+            let _ = todos::record_failure(
+                &todo_id,
+                &format!("Agent 退出码 {code}，且未回写完成"),
+            );
             let _ = app.emit(
                 "todo-failed",
                 serde_json::json!({ "id": todo_id, "exitCode": code }),
@@ -1931,6 +1753,12 @@ fn run_todo_inner(
         .into_iter()
         .find(|t| t.id == todo_id)
         .ok_or("待办不存在")?;
+    if !todo.blocked_by.is_empty() {
+        return Err(format!(
+            "待办被依赖阻塞：先完成 {}（或调整依赖）",
+            todo.blocked_by.join(", ")
+        ));
+    }
     let project = projects::load_projects()
         .into_iter()
         .find(|p| p.name == todo.project)
@@ -2055,7 +1883,7 @@ fn run_todo_inner(
         // Nothing runnable: never jump to Explorer on its own. Mark the todo
         // failed so it is visible instead of silently staying "doing".
         copy_text_to_clipboard(&clipboard_text);
-        let _ = todos::update(&todo_id, "failed", None);
+        let _ = todos::record_failure(&todo_id, "项目没有可启动的 Agent");
         return Ok(RunTodoOutcome {
             message: format!(
                 "项目「{}」没有可启动的 Agent。任务已复制到剪贴板（也保存在 {}）；请先在项目页指定执行 Agent，或把待办放到代码项目。",
@@ -2402,7 +2230,10 @@ fn start_todo_supervisor(
                             .map(|s| s.trim().to_string())
                             .unwrap_or_else(|_| "?".into());
                         let _ = todos::set_supervised(&todo_id, false);
-                        let _ = todos::update(&todo_id, "failed", None);
+                        let _ = todos::record_failure(
+                            &todo_id,
+                            &format!("Agent 退出码 {code}，且未回写完成"),
+                        );
                         assistant_task_update(
                             &app,
                             &task_id,
