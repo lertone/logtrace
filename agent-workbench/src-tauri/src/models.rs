@@ -64,6 +64,9 @@ pub struct LedgerEntry {
     pub status: String,
     #[serde(default)]
     pub source: String,
+    /// Todo ids that must finish before this todo can run.
+    #[serde(default, alias = "depends_on")]
+    pub depends_on: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -441,6 +444,18 @@ pub struct TodoView {
     /// Project-level executor; empty means Log Trace auto-selects one.
     #[serde(default)]
     pub executor_agent: String,
+    /// Todo ids this task depends on.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    /// Dependencies that are not done yet; empty means runnable.
+    #[serde(default)]
+    pub blocked_by: Vec<String>,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub last_error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -506,6 +521,12 @@ pub struct TodoState {
     pub updated_at: String,
     #[serde(default)]
     pub supervised: bool,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub last_error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -52,6 +52,11 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
                 },
                 supervised: false,
                 executor_agent: String::new(),
+                depends_on: entry.depends_on.clone(),
+                blocked_by: Vec::new(),
+                ready: false,
+                attempts: 0,
+                last_error: String::new(),
             });
         } else if entry.kind == "todo_update"
             && entry.trusted()
@@ -82,6 +87,13 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
             if !state.content.trim().is_empty() {
                 todo.content = state.content.clone();
             }
+            if !state.depends_on.is_empty() {
+                todo.depends_on = state.depends_on.clone();
+            }
+            todo.attempts = todo.attempts.max(state.attempts);
+            if !state.last_error.trim().is_empty() {
+                todo.last_error = state.last_error.clone();
+            }
             if state_is_newer {
                 todo.updated_at = state.updated_at.clone();
                 todo.source = "user".into();
@@ -95,9 +107,26 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
         "open" => 1,
         _ => 2,
     };
+    // A todo is blocked until every dependency reaches done. Missing ids also
+    // block: silently dropping an unknown dependency is how broken graphs get
+    // executed out of order.
+    let statuses: HashMap<String, String> = todos
+        .iter()
+        .map(|todo| (todo.id.clone(), todo.status.clone()))
+        .collect();
+    for todo in todos.iter_mut() {
+        todo.blocked_by = todo
+            .depends_on
+            .iter()
+            .filter(|id| statuses.get(*id).map(|status| status != "done").unwrap_or(true))
+            .cloned()
+            .collect();
+        todo.ready = todo.status == "open" && todo.blocked_by.is_empty();
+    }
     todos.sort_by(|a, b| {
         rank(&a.status)
             .cmp(&rank(&b.status))
+            .then_with(|| b.ready.cmp(&a.ready))
             .then_with(|| b.created_at.cmp(&a.created_at))
     });
     todos
@@ -144,6 +173,39 @@ pub fn delete_state(id: &str) {
     }
 }
 
+/// Persist the dependency list for a todo. Missing/self/cyclic dependencies are
+/// validated by the command layer before reaching here.
+pub fn set_dependencies(id: &str, depends_on: Vec<String>) -> Result<(), String> {
+    let mut states = load_states();
+    let entry = states.entry(id.to_string()).or_default();
+    entry.depends_on = depends_on;
+    entry.updated_at = paths::now_iso();
+    save_states(&states)
+}
+
+/// Record a failure with its reason and bump the attempt counter, so the UI can
+/// offer a bounded retry instead of losing the error.
+pub fn record_failure(id: &str, reason: &str) -> Result<(), String> {
+    let mut states = load_states();
+    let entry = states.entry(id.to_string()).or_default();
+    entry.status = "failed".into();
+    entry.attempts = entry.attempts.saturating_add(1);
+    entry.last_error = reason.to_string();
+    entry.updated_at = paths::now_iso();
+    entry.supervised = false;
+    save_states(&states)
+}
+
+pub fn retry(id: &str) -> Result<(), String> {
+    let mut states = load_states();
+    let entry = states.entry(id.to_string()).or_default();
+    entry.status = "open".into();
+    entry.last_error.clear();
+    entry.updated_at = paths::now_iso();
+    entry.supervised = false;
+    save_states(&states)
+}
+
 pub fn sync_project_file(project_name: &str, todos: &[TodoView]) -> Result<(), String> {
     let file = paths::project_todos_file(project_name);
     let open: Vec<&TodoView> = todos
@@ -183,5 +245,60 @@ pub fn sync_project_file(project_name: &str, todos: &[TodoView]) -> Result<(), S
 pub fn sync_all(projects: &[crate::models::Project], todos: &[TodoView]) {
     for project in projects {
         let _ = sync_project_file(&project.name, todos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn todo_entry(id: &str, depends_on: Vec<String>) -> LedgerEntry {
+        LedgerEntry {
+            id: id.into(),
+            kind: "todo".into(),
+            timestamp: format!("2026-12-08T10:00:0{}+08:00", id.len()),
+            project: "demo".into(),
+            summary: format!("task {id}"),
+            agent: "Log Trace".into(),
+            depends_on,
+            ..Default::default()
+        }
+    }
+
+    fn done_entry(id: &str) -> LedgerEntry {
+        LedgerEntry {
+            kind: "todo_update".into(),
+            timestamp: "2026-12-08T11:00:00+08:00".into(),
+            project: "demo".into(),
+            todo_id: id.into(),
+            status: "done".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dependency_blocks_until_done() {
+        let entries = vec![todo_entry("a", vec![]), todo_entry("b", vec!["a".into()])];
+        let todos = build(&entries);
+        let b = todos.iter().find(|todo| todo.id == "b").unwrap();
+        assert!(!b.ready);
+        assert_eq!(b.blocked_by, vec!["a".to_string()]);
+
+        let entries = vec![
+            todo_entry("a", vec![]),
+            todo_entry("b", vec!["a".into()]),
+            done_entry("a"),
+        ];
+        let todos = build(&entries);
+        let b = todos.iter().find(|todo| todo.id == "b").unwrap();
+        assert!(b.ready);
+        assert!(b.blocked_by.is_empty());
+    }
+
+    #[test]
+    fn missing_dependency_keeps_task_blocked() {
+        let todos = build(&[todo_entry("x", vec!["missing".into()])]);
+        assert!(!todos[0].ready);
+        assert_eq!(todos[0].blocked_by, vec!["missing".to_string()]);
     }
 }
