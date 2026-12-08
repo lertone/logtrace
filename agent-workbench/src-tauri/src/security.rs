@@ -277,9 +277,12 @@ fn hook_script(config: &Config) -> String {
 MAX_LINES={max_lines}
 MAX_FILES={max_files}
 BACKUP="$(git rev-parse --git-path hooks/pre-commit.agentledger-backup 2>/dev/null)"
+# 依赖锁文件由包管理器生成，行数天然巨大，不参与 diff budget；
+# 它们仍会经过下面的敏感文件/密钥扫描。
+BUDGET='. :(exclude)*package-lock.json :(exclude)*pnpm-lock.yaml :(exclude)*yarn.lock :(exclude)*Cargo.lock :(exclude)*npm-shrinkwrap.json'
 
-FILES_CHANGED=$(git diff --cached --name-only | wc -l | tr -d ' ')
-STAT=$(git diff --cached --shortstat)
+FILES_CHANGED=$(git diff --cached --name-only -- $BUDGET | wc -l | tr -d ' ')
+STAT=$(git diff --cached --shortstat -- $BUDGET)
 INSERTIONS=$(printf '%s' "$STAT" | sed -n 's/.* \([0-9][0-9]*\) insertion.*/\1/p')
 DELETIONS=$(printf '%s' "$STAT" | sed -n 's/.* \([0-9][0-9]*\) deletion.*/\1/p')
 CHANGED_LINES=$(( ${{INSERTIONS:-0}} + ${{DELETIONS:-0}} ))
