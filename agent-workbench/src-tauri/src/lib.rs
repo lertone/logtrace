@@ -13,6 +13,7 @@ mod history;
 mod injector;
 mod ledger;
 mod models;
+mod ops;
 mod paths;
 mod permissions;
 mod personas;
@@ -41,6 +42,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            ops::install_panic_hook();
             paths::ensure_dirs()?;
             setup_tray(app)?;
             prune_old_scripts();
@@ -147,6 +149,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            ops::log_frontend_error,
+            ops::export_diagnostics,
+            ops::check_app_update,
+            ops::logs_dir_path,
             commands::get_snapshot,
             commands::add_project,
             commands::remove_project,
