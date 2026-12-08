@@ -26,6 +26,7 @@ import {
 import type {
   AclStatus,
   AppInfo,
+  AppUpdate,
   AssistantStatus,
   CompanionDevice,
   CompanionStatus,
@@ -257,6 +258,8 @@ export function Settings({
   const [hooksBusy, setHooksBusy] = useState(false);
   const [installingAll, setInstallingAll] = useState(false);
   const [contractFor, setContractFor] = useState<string | null>(null);
+  const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null);
+  const [opsBusy, setOpsBusy] = useState("");
   const [active, setActive] = useState<SettingsGroupId>("approval");
   const rootRef = useRef<HTMLDivElement>(null);
   const dialog = useDialog();
@@ -819,8 +822,46 @@ export function Settings({
     }
   };
 
-  const hardenAcl = async () => {
-    const ok = await dialog.confirm({
+  const runAppUpdateCheck = async () => {
+    setOpsBusy("update");
+    try {
+      const result = await api.checkAppUpdate();
+      setAppUpdate(result);
+      notify(
+        result.hasUpdate ? "info" : "ok",
+        result.hasUpdate
+          ? `发现新版本 ${result.latest}（当前 ${result.current}）`
+          : `已是最新版本 ${result.current}`,
+      );
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setOpsBusy("");
+    }
+  };
+
+  const exportDiagnostics = async () => {
+    setOpsBusy("diag");
+    try {
+      const path = await api.exportDiagnostics();
+      notify("ok", "诊断包已导出，可在打开的目录里附到 Issue");
+      await api.openPath(path);
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setOpsBusy("");
+    }
+  };
+
+  const openLogsDir = async () => {
+    try {
+      await api.openPath(await api.logsDir());
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const hardenAcl = async () => {    const ok = await dialog.confirm({
       title: "加固数据目录 ACL",
       message:
         "加固数据目录 ACL？会禁用 ~/.agent-ledger 的权限继承，并确保当前用户拥有完全控制。不会删除任何数据。",
@@ -2582,27 +2623,71 @@ export function Settings({
                   <div className="row" style={{ marginTop: 12, flexWrap: "wrap" }}>
                     <button
                       className="btn sm"
-                      onClick={checkUpdate}
-                      disabled={ghBusy === "update"}
+                      onClick={runAppUpdateCheck}
+                      disabled={opsBusy === "update"}
                     >
                       <RefreshCw
                         size={12}
-                        className={ghBusy === "update" ? "spin" : ""}
+                        className={opsBusy === "update" ? "spin" : ""}
                       />{" "}
-                      检查更新
+                      检查应用更新
+                    </button>
+                    <button
+                      className="btn sm"
+                      onClick={checkUpdate}
+                      disabled={ghBusy === "update"}
+                    >
+                      <Cloud size={12} /> 检查账本仓库版本
                     </button>
                   </div>
+                  {appUpdate && (
+                    <div className="row" style={{ marginTop: 8, flexWrap: "wrap" }}>
+                      <span className="muted small">
+                        {appUpdate.hasUpdate
+                          ? `新版本 ${appUpdate.latest}（当前 ${appUpdate.current}）`
+                          : `已是最新 ${appUpdate.current}`}
+                      </span>
+                      {appUpdate.url && (
+                        <button
+                          className="btn sm"
+                          onClick={() => api.openUrl(appUpdate.url)}
+                        >
+                          打开发布页下载
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className="row" style={{ marginTop: 8 }}>
                     <span className="muted small">
                       当前版本 {info?.version ?? "—"}
                     </span>
-                    <HelpTip text="检查更新会读取「GitHub 与同步」里的账本同步仓库 Releases/Tags；没有 Release 时回退 Tags。" />
+                    <HelpTip text="「检查应用更新」读取公开仓库 lertone/logtrace 的最新 Release，无需 Token；下载与安装仍由你手动完成。" />
+                  </div>
+                  <div className="row" style={{ marginTop: 12, flexWrap: "wrap" }}>
+                    <button
+                      className="btn sm"
+                      onClick={exportDiagnostics}
+                      disabled={opsBusy === "diag"}
+                    >
+                      <Save size={12} /> 导出诊断包
+                    </button>
+                    <button className="btn sm" onClick={openLogsDir}>
+                      <FolderOpen size={12} /> 打开日志目录
+                    </button>
+                    <button
+                      className="btn sm"
+                      onClick={() =>
+                        api.openUrl("https://github.com/lertone/logtrace/issues/new/choose")
+                      }
+                    >
+                      <Info size={12} /> 反馈问题
+                    </button>
                   </div>
                   <p
                     className="muted small"
                     style={{ lineHeight: 1.7, marginTop: 12 }}
                   >
-                    Log Trace 的账本、备份与配置都保存在本机；更新检查只读取同步仓库的版本信息，不会上传本地数据。
+                    崩溃与前端错误只写入本机 ~/.agent-ledger/logs，不会自动上传；诊断包不含 Token、密钥或账本正文，导出后你可以自己检查再附到 Issue。
                   </p>
                 </div>
               </section>

@@ -5,6 +5,7 @@ import type {
   ActionResult,
   AgentSession,
   AppInfo,
+  AppUpdate,
   AssistantStatus,
   AssistantChatMessage,
   AssistantMode,
@@ -212,6 +213,11 @@ export const api = {
   githubSync: () => invoke<string>("github_sync"),
   githubPull: () => invoke<number>("github_pull"),
   githubCheckUpdate: () => invoke<string>("github_check_update"),
+  checkAppUpdate: () => invoke<AppUpdate>("check_app_update"),
+  exportDiagnostics: () => invoke<string>("export_diagnostics"),
+  logsDir: () => invoke<string>("logs_dir_path"),
+  logFrontendError: (message: string, stack?: string) =>
+    invoke<void>("log_frontend_error", { message, stack }),
   decideProposal: (proposalId: string, action: "approve" | "reject" | "split", message?: string) =>
     invoke<ActionResult>("decide_proposal", { proposalId, action, message }),
   rejectSupersededProposals: () => invoke<number>("reject_superseded_proposals"),

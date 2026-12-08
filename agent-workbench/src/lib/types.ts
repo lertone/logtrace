@@ -488,6 +488,15 @@ export interface AgentSession {
   tokens: number;
 }
 
+export interface AppUpdate {
+  current: string;
+  latest: string;
+  hasUpdate: boolean;
+  url: string;
+  notes: string;
+  publishedAt: string;
+}
+
 export interface Snapshot {
   projects: ProjectView[];
   agents: DetectedAgent[];
