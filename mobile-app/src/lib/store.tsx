@@ -174,13 +174,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!api) return;
-    refresh(true);
-    const timer = setInterval(() => refresh(true), 8_000);
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let revision = 0;
+    let delay = 2_000;
+
+    // 事件驱动同步：先挂一个 20 秒长轮询，桌面端任何写操作都会立刻唤醒，
+    // 然后拉一次快照。没有变化时到期重挂，网络断开则指数退避重连。
+    const loop = async () => {
+      if (closed) return;
+      try {
+        const result = await api.events(revision, 20_000);
+        if (closed) return;
+        revision = result.revision;
+        if (result.changed) {
+          const next = await api.snapshot();
+          if (closed) return;
+          setSnapshot(next);
+          setLastSync(Date.now());
+          setActiveUrl(api.baseUrl);
+        }
+        setOnline(true);
+        setError('');
+        delay = 2_000;
+        void loop();
+      } catch (e) {
+        if (closed) return;
+        setOnline(false);
+        timer = setTimeout(() => void loop(), delay);
+        delay = Math.min(delay * 2, 30_000);
+      }
+    };
+    void loop();
+
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') refresh(true);
+      if (state === 'active') {
+        revision = 0;
+        refresh(true);
+      }
     });
     return () => {
-      clearInterval(timer);
+      closed = true;
+      if (timer) clearTimeout(timer);
       subscription.remove();
     };
   }, [api, refresh]);

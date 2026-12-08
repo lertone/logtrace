@@ -126,7 +126,7 @@ export class CompanionApi {
     );
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+  private async request<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
     const method = (init?.method || 'GET').toUpperCase();
     const bodyText = typeof init?.body === 'string' ? init.body : '';
     const plaintext = utf8(bodyText);
@@ -152,8 +152,9 @@ export class CompanionApi {
       const controller = new AbortController();
       // Give the preferred (usually LAN) address a short window, then move on.
       // The final candidate keeps the full timeout for slow remote links.
-      const timeoutMs = index < candidates.length - 1 ? 8_000 : 20_000;
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const baseTimeout = index < candidates.length - 1 ? 8_000 : 20_000;
+      const limitMs = timeoutMs ?? baseTimeout;
+      const timer = setTimeout(() => controller.abort(), limitMs);
       let response: Response;
       try {
         response = await fetch(`${base}${path}`, {
@@ -231,6 +232,18 @@ export class CompanionApi {
 
   snapshot() {
     return this.request<Snapshot>('/companion/v1/snapshot');
+  }
+
+  /**
+   * 长轮询：桌面端有任何写操作就立刻返回，最多等 waitMs 后返回当前版本号。
+   * 版本号放在未参与签名的提示头里，因此不会改变已有的签名约定。
+   */
+  events(since: number, waitMs = 20_000) {
+    return this.request<{ revision: number; changed: boolean }>(
+      '/companion/v1/events',
+      { headers: { 'x-lt-since': String(since) } },
+      waitMs + 8_000,
+    );
   }
 
   /// Best-effort server-side logout: remove this phone from the desktop's
