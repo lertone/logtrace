@@ -592,34 +592,50 @@ pub fn gateway_hijack_disable(
 /// Ask Windows for an elevated one-shot firewall rule for the companion port.
 #[tauri::command]
 pub fn open_companion_firewall(window: tauri::WebviewWindow) -> Result<String, String> {
-    require_main_window(&window)?;
-    // The companion can fall back to the next free port when another process
-    // owns the configured one; open the port it actually bound.
-    let status = crate::companion::status();
-    let port = if status.running && status.port > 0 {
-        status.port
-    } else {
-        ledger::load_config().companion_port
+    // 非 Windows 平台不使用 netsh/UAC，引导用户按系统方式放行端口。
+    #[cfg(not(windows))]
+    return {
+        let _ = &window;
+        Ok(if cfg!(target_os = "macos") {
+            "macOS 首次监听局域网时会由系统弹窗询问网络权限；若手机仍无法访问，请在「系统设置 → 网络 → 防火墙」中允许 Log Trace。".into()
+        } else {
+            format!(
+                "Linux 不会自动修改防火墙。请按发行版放行伴侣端口，例如：sudo ufw allow {}/tcp",
+                ledger::load_config().companion_port
+            )
+        })
     };
-    let scripts = paths::ledger_home().join("scripts");
-    fs::create_dir_all(&scripts).map_err(|e| format!("创建脚本目录失败：{e}"))?;
-    let script_path = scripts.join("allow-companion-firewall.ps1");
-    let script = format!(
-        "$name = 'Log Trace Companion ({port})'\nRemove-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue\nNew-NetFirewallRule -DisplayName $name -Direction Inbound -LocalPort {port} -Protocol TCP -Action Allow -Profile Private\nWrite-Host 'Log Trace 防火墙规则已添加' -ForegroundColor Green\nStart-Sleep -Seconds 2\n"
-    );
-    fs::write(&script_path, script).map_err(|e| format!("写入防火墙脚本失败：{e}"))?;
-    let escaped = script_path.to_string_lossy().replace('\'', "''");
-    let mut cmd = std::process::Command::new("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-Command",
-        &format!(
-            "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped}'"
-        ),
-    ]);
-    crate::platform::hide_console(&mut cmd);
-    cmd.spawn().map_err(|e| format!("请求管理员权限失败：{e}"))?;
-    Ok("已请求管理员权限；请在 UAC 弹窗中允许，规则只对专用网络开放伴侣端口".into())
+    #[cfg(windows)]
+    {
+        require_main_window(&window)?;
+        // The companion can fall back to the next free port when another process
+        // owns the configured one; open the port it actually bound.
+        let status = crate::companion::status();
+        let port = if status.running && status.port > 0 {
+            status.port
+        } else {
+            ledger::load_config().companion_port
+        };
+        let scripts = paths::ledger_home().join("scripts");
+        fs::create_dir_all(&scripts).map_err(|e| format!("创建脚本目录失败：{e}"))?;
+        let script_path = scripts.join("allow-companion-firewall.ps1");
+        let script = format!(
+            "$name = 'Log Trace Companion ({port})'\nRemove-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue\nNew-NetFirewallRule -DisplayName $name -Direction Inbound -LocalPort {port} -Protocol TCP -Action Allow -Profile Private\nWrite-Host 'Log Trace 防火墙规则已添加' -ForegroundColor Green\nStart-Sleep -Seconds 2\n"
+        );
+        fs::write(&script_path, script).map_err(|e| format!("写入防火墙脚本失败：{e}"))?;
+        let escaped = script_path.to_string_lossy().replace('\'', "''");
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-Command",
+            &format!(
+                "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped}'"
+            ),
+        ]);
+        crate::platform::hide_console(&mut cmd);
+        cmd.spawn().map_err(|e| format!("请求管理员权限失败：{e}"))?;
+        Ok("已请求管理员权限；请在 UAC 弹窗中允许，规则只对专用网络开放伴侣端口".into())
+    }
 }
 
 #[tauri::command]

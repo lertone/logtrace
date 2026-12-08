@@ -397,6 +397,35 @@ pub fn copy_text(text: &str) -> bool {
     false
 }
 
+/// 在 Agent 的 hooks 配置里执行本地脚本所需的命令行。
+pub fn script_command(script: &Path) -> String {
+    if cfg!(windows) {
+        format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+            script.display()
+        )
+    } else {
+        format!("bash \"{}\"", script.display())
+    }
+}
+
+/// 让脚本文件可执行；非 Unix 平台是空操作。
+pub fn make_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(perms.mode() | 0o755);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
 const AUTOSTART_NAME: &str = "Log Trace";
 fn autostart_target() -> Result<std::path::PathBuf, String> {
     #[cfg(windows)]

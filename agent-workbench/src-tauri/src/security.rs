@@ -355,6 +355,7 @@ pub fn install_precommit_hook(project: &Project) -> Result<GuardResult, String> 
 
     fs::write(&hook_path, hook_script(&crate::ledger::load_config()))
         .map_err(|e| format!("写入 pre-commit 失败：{e}"))?;
+    crate::platform::make_executable(&hook_path);
 
     // pre-push guard: deterministic for every agent / terminal, not only Claude.
     let push_path = hooks_dir.join("pre-push");
@@ -366,6 +367,7 @@ pub fn install_precommit_hook(project: &Project) -> Result<GuardResult, String> 
         }
     }
     fs::write(&push_path, push_hook_script()).map_err(|e| format!("写入 pre-push 失败：{e}"))?;
+    crate::platform::make_executable(&push_path);
 
     let message = match action {
         "chained" => "已安装 pre-commit + pre-push 守卫，并保留原有 pre-commit（链式调用）".to_string(),
@@ -487,14 +489,8 @@ pub fn install_claude_hooks() -> Result<HookInstallResult, String> {
         let _ = fs::copy(&settings_path, target);
     }
 
-    let bash_cmd = format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
-        bash_script.display()
-    );
-    let write_cmd = format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
-        write_script.display()
-    );
+    let bash_cmd = crate::platform::script_command(&bash_script);
+    let write_cmd = crate::platform::script_command(&write_script);
 
     let obj = settings
         .as_object_mut()

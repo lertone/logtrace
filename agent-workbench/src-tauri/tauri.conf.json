@@ -50,9 +50,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "nsis"
-    ],
+    "targets": "all",
     "publisher": "Log Trace",
     "windows": {
       "webviewInstallMode": {
