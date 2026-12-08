@@ -19,6 +19,10 @@ src-tauri/gen
 # Screenshots and local scratch
 .screenshots
 
+# 测试产物
+test-results
+playwright-report
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
