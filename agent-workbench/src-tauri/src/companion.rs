@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
@@ -32,6 +32,10 @@ use tauri::Manager;
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static PORT: AtomicU16 = AtomicU16::new(0);
 static ACTIVE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+/// 单调递增的变更版本号：任何一次成功的写操作加一。手机端用长轮询
+/// `GET /companion/v1/events` 等待它变化，从而做到「桌面一变，手机即刷新」，
+/// 不再依赖固定 8 秒轮询。
+static REVISION: AtomicU64 = AtomicU64::new(1);
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_ACTIVE_REQUESTS: usize = 24;
@@ -595,6 +599,10 @@ where
 }
 
 fn respond_json(request: tiny_http::Request, code: u16, auth: Option<&Auth>, value: Value) {
+    // 写操作（全部为 POST）成功后推进版本号，唤醒正在长轮询的手机。
+    if code == 200 && request.method().as_str().eq_ignore_ascii_case("POST") {
+        REVISION.fetch_add(1, Ordering::SeqCst);
+    }
     let plain = value.to_string().into_bytes();
     let (body, nonce) = match auth {
         Some(auth) => match encrypt_response(&auth.secret, &plain) {
@@ -912,6 +920,30 @@ fn dispatch(
     value: Value,
 ) {
     match (method, path) {
+        ("GET", "/companion/v1/events") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            // 手机把上次看到的版本号放在未参与签名的提示头里；它只影响本次
+            // 是否立即返回，读接口本身仍然需要签名鉴权。
+            let since = header(&request, "x-lt-since").and_then(|raw| raw.trim().parse::<u64>().ok());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let revision = REVISION.load(Ordering::SeqCst);
+                let changed = since.map_or(true, |last| last != revision);
+                if changed || std::time::Instant::now() >= deadline {
+                    respond_json(
+                        request,
+                        200,
+                        Some(auth),
+                        json!({ "revision": revision, "changed": changed }),
+                    );
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+        }
         ("GET", "/companion/v1/snapshot") => {
             if !auth.allows("read") {
                 respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
