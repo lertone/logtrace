@@ -25,7 +25,8 @@ export default function PairScreen() {
   const { show } = useToast();
   // A filled, editable default instead of an empty box. Localhost works over
   // USB (`adb reverse`); on Wi-Fi the user replaces it with the PC's LAN IP.
-  const [baseUrl, setBaseUrl] = useState('http://127.0.0.1:8789');
+  // 手机不能用 127.0.0.1 访问电脑，默认留空，避免新用户对着回环地址反复失败。
+  const [baseUrl, setBaseUrl] = useState('');
   const [altUrl, setAltUrl] = useState('');
   const [pairCode, setPairCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -112,7 +113,7 @@ export default function PairScreen() {
             label="服务器地址"
             value={baseUrl}
             onChangeText={setBaseUrl}
-            placeholder="http://电脑IP:8789"
+            placeholder="http://电脑局域网IP:端口（默认 8792）"
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
