@@ -17,7 +17,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: agent-workbench/package-lock.json
 
@@ -59,7 +59,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: mobile-app/package-lock.json
 
@@ -70,3 +70,4 @@ jobs:
       - name: TypeScript 检查
         working-directory: mobile-app
         run: npx tsc --noEmit
+
