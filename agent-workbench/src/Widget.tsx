@@ -1,33 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUpRight, Check, ChevronDown, Plus, X } from "lucide-react";
+import { ArrowUpRight, Check, Plus, X } from "lucide-react";
 import { api } from "./lib/api";
 import type { LedgerEntry, Snapshot } from "./lib/types";
 import { timeAgo } from "./lib/format";
 import { Modal } from "./components/Modal";
-
-function BrandGlyph({ size = 18 }: { size?: number }) {
-  return (
-    <span className="island-logo" style={{ width: size, height: size }}>
-      <svg width={size * 0.62} height={size * 0.62} viewBox="0 0 20 20" fill="none">
-        <path d="M4 15.5V11" stroke="white" strokeWidth="2.6" strokeLinecap="round" />
-        <path d="M10 15.5V7" stroke="white" strokeWidth="2.6" strokeLinecap="round" />
-        <path d="M16 15.5V4" stroke="white" strokeWidth="2.6" strokeLinecap="round" />
-      </svg>
-    </span>
-  );
-}
 
 function noteTitle(note: LedgerEntry) {
   return note.summary || note.message || note.content || "速记";
 }
 
 /**
- * Dynamic island in the style of a phone: one seamless solid shape, no inner
- * card. Collapsed it is a 260×32 pill; dragging it down (or scrolling down over
- * it) unfolds a 340×360 global notebook. Notes are not tied to a project; the
- * circle at the left checks an item off. Drag the handle at the bottom up to
- * collapse.
+ * 贴附屏幕顶部的细条：收起时只显示一根 200×10 的银白条，不带文字和 Logo；
+ * 有未完成速记时整条变成强调色。点击/下拉/滚轮展开为 340×360 记事板。
+ * 速记不归属项目；底部拖拽条上滑收起。
  */
 export function Widget() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -145,33 +131,23 @@ export function Widget() {
     .sort((a, b) => (b.timestamp || "").localeCompare(a.timestamp || ""))
     .slice(0, 30);
   const openCount = notes.filter((note) => !doneState.get(note.id)).length;
-  const latest = notes[0];
 
   const openDetail = (title: string, text: string) => setDetail({ title, text });
 
   return (
     <div className={`island-shell${expanded ? " expanded" : ""}`}>
-      <div
-        className="island-pill"
-        onClick={onPillClick}
-        onPointerDown={startDrag}
-        onPointerMove={moveDrag}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onWheel={onPillWheel}
-        title={expanded ? "上滑收起" : "下拉打开记事板"}
-      >
-        <BrandGlyph size={18} />
-        <span className="island-pill-main">
-          <strong>速记</strong>
-          {latest ? <span className="island-pill-hint">{noteTitle(latest)}</span> : null}
-        </span>
-        {openCount > 0 ? <span className="island-count">{openCount}</span> : null}
-        <ChevronDown
-          size={14}
-          className={`island-pill-chevron${expanded ? " open" : ""}`}
+      {!expanded && (
+        <div
+          className={`island-strip${openCount > 0 ? " has-notes" : ""}`}
+          onClick={onPillClick}
+          onPointerDown={startDrag}
+          onPointerMove={moveDrag}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onWheel={onPillWheel}
+          title={openCount > 0 ? `展开速记（${openCount} 条未完成）` : "展开速记"}
         />
-      </div>
+      )}
 
       {expanded && (
         <div className="island-panel">
