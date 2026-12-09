@@ -2687,7 +2687,7 @@ export function Settings({
                     className="muted small"
                     style={{ lineHeight: 1.7, marginTop: 12 }}
                   >
-                    崩溃与前端错误只写入本机 ~/.agent-ledger/logs，不会自动上传；诊断包不含 Token、密钥或账本正文，导出后你可以自己检查再附到 Issue。
+                    崩溃与前端错误只写入本机 ~/.agent-ledger/logs，不会自动上传；诊断包会把用户目录替换为 ~、替换常见 Token 模式，但日志上下文仍可能包含项目名，公开前请自行检查再附到 Issue。
                   </p>
                 </div>
               </section>

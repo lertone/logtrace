@@ -84,8 +84,28 @@ pub fn logs_dir_path() -> String {
     logs_dir().to_string_lossy().into_owned()
 }
 
+/// 把用户主目录与常见密钥模式替换掉，降低诊断包被贴到公开 Issue 时的泄露面。
+fn scrub(text: &str) -> String {
+    use std::sync::OnceLock;
+    static SECRETS: OnceLock<regex::Regex> = OnceLock::new();
+    let regex = SECRETS.get_or_init(|| {
+        regex::Regex::new(
+            r"(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,}|sk_live_[0-9A-Za-z]{10,})",
+        )
+        .expect("valid redaction regex")
+    });
+    let home = paths::home().to_string_lossy().into_owned();
+    let mut out = text.to_string();
+    if !home.is_empty() {
+        out = out.replace(&home, "~");
+        out = out.replace(&home.replace('/', "\\"), "~");
+    }
+    regex.replace_all(&out, "[已脱敏]").into_owned()
+}
+
 /// 生成一个可直接附到 Issue 的 Markdown 诊断包：版本、系统、配置开关、
-/// 数据规模与最近错误。绝不包含 Token、密钥或账本正文。
+/// 数据规模与最近错误。主目录会替换为 `~`、常见 Token 模式会替换为
+/// `[已脱敏]`；但日志上下文仍可能包含项目名等信息，公开前请自行检查。
 #[tauri::command]
 pub fn export_diagnostics() -> Result<String, String> {
     let dir = ensure_logs_dir()?;
@@ -102,8 +122,9 @@ pub fn export_diagnostics() -> Result<String, String> {
         };
         let lines: Vec<&str> = raw.lines().collect();
         let start = lines.len().saturating_sub(120);
-        lines[start..].join("\n")
+        scrub(&lines[start..].join("\n"))
     };
+    let ledger_path = scrub(&paths::ledger_file().to_string_lossy());
 
     let text = format!(
         "# Log Trace 诊断包\n\n\
@@ -111,6 +132,8 @@ pub fn export_diagnostics() -> Result<String, String> {
 应用版本：{version}\n\
 系统：{os} / {arch}\n\
 账本路径：{ledger}\n\n\
+> 本文件已把用户主目录替换为 `~`，并替换常见 Token 模式；日志上下文仍可能\n\
+> 包含项目名等信息，贴到公开 Issue 前请自行检查。\n\n\
 ## 数据规模\n\n\
 - 项目：{projects}\n\
 - 账本记录：{entries}\n\
@@ -129,7 +152,7 @@ pub fn export_diagnostics() -> Result<String, String> {
         version = env!("CARGO_PKG_VERSION"),
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH,
-        ledger = paths::ledger_file().to_string_lossy(),
+        ledger = ledger_path,
         projects = projects.len(),
         entries = entries.len(),
         open = count("open"),
