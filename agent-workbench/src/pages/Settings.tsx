@@ -2664,7 +2664,7 @@ export function Settings({
                           ? `新版本 ${appUpdate.latest}（当前 ${appUpdate.current}）`
                           : `已是最新 ${appUpdate.current}`}
                       </span>
-                      {appUpdate.hasUpdate && appUpdate.assetUrl && (
+                      {appUpdate.hasUpdate && appUpdate.assetUrl && appUpdate.sha256 && (
                         <button
                           className="btn sm primary"
                           onClick={installUpdate}

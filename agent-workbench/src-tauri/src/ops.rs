@@ -314,6 +314,9 @@ fn download_installer(url: &str, expected: &str) -> Result<std::path::PathBuf, S
     if !url.starts_with(UPDATE_PREFIX) || !url.ends_with(".exe") {
         return Err("更新地址不在受信任的 Release 范围内".to_string());
     }
+    if expected.is_empty() {
+        return Err("该版本没有提供 SHA-256 校验文件，请打开 Release 手动安装".to_string());
+    }
     let dir = std::env::temp_dir().join("logtrace-update");
     fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败：{e}"))?;
     let file_name = url.rsplit('/').next().unwrap_or("LogTrace-setup.exe");
@@ -335,14 +338,12 @@ fn download_installer(url: &str, expected: &str) -> Result<std::path::PathBuf, S
         .copy_to(&mut file)
         .map_err(|e| format!("保存安装包失败：{e}"))?;
     drop(file);
-    if !expected.is_empty() {
-        use sha2::{Digest, Sha256};
-        let bytes = fs::read(&target).map_err(|e| format!("读取安装包失败：{e}"))?;
-        let digest = format!("{:x}", Sha256::digest(&bytes));
-        if !digest.eq_ignore_ascii_case(expected) {
-            let _ = fs::remove_file(&target);
-            return Err("安装包校验失败（SHA-256 不匹配），已删除".to_string());
-        }
+    use sha2::{Digest, Sha256};
+    let bytes = fs::read(&target).map_err(|e| format!("读取安装包失败：{e}"))?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if !digest.eq_ignore_ascii_case(expected) {
+        let _ = fs::remove_file(&target);
+        return Err("安装包校验失败（SHA-256 不匹配），已删除".to_string());
     }
     Ok(target)
 }
