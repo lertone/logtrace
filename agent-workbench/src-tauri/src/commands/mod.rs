@@ -4048,7 +4048,8 @@ fn place_widget(win: &tauri::WebviewWindow, _mini: bool) {
 fn place_widget_sized(win: &tauri::WebviewWindow, width: f64, height: f64) {
     let Some(monitor) = widget_screen(win) else { return };
     let scale = monitor.scale_factor();
-    let gap = (6.0 * scale).round() as i32;
+    // 贴附屏幕顶部：不再留空隙。
+    let gap = 0;
     let width_px = (width * scale).round() as i32;
     let _ = win.set_size(tauri::LogicalSize::new(width, height));
     let pos = monitor.position();
@@ -4058,9 +4059,9 @@ fn place_widget_sized(win: &tauri::WebviewWindow, width: f64, height: f64) {
     let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
-pub const ISLAND_WIDTH: f64 = 260.0;
+pub const ISLAND_WIDTH: f64 = 200.0;
 pub const ISLAND_WIDTH_EXPANDED: f64 = 340.0;
-pub const ISLAND_COLLAPSED: f64 = 32.0;
+pub const ISLAND_COLLAPSED: f64 = 10.0;
 pub const ISLAND_EXPANDED: f64 = 360.0;
 
 pub fn place_widget_top_right(win: &tauri::WebviewWindow) {
