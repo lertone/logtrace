@@ -1,6 +1,30 @@
 # 更新日志
 
-本文件记录 Log Trace 的功能与界面变更。当前版本 **0.7.6**。
+本文件记录 Log Trace 的功能与界面变更。当前版本 **0.8.0**。
+
+## [0.8.0] — 2026-12-09
+
+### 新增
+
+- 多 Agent 依赖图：待办支持 `depends_on`、阻塞/就绪计算、自依赖与环校验；新增 `attempts`、`last_error`、单个重试与批量重试，桌面和手机都会禁止启动未就绪任务。
+- 手机实时同步：桌面端新增变更版本号与 `GET /companion/v1/events` 长轮询（签名鉴权 + 加密响应），手机改为事件驱动刷新并支持 2s→30s 指数退避重连；实测写入后约 0.1 秒推到手机。
+- 本地可观测性：Rust panic 钩子与前端 `ErrorBoundary`/未处理异常写入 `~/.agent-ledger/logs`；设置页新增「导出诊断包」「打开日志目录」「反馈问题」。
+- 自动更新检查：读取公开仓库 `lertone/logtrace` 的最新 Release，展示新版本号并可打开发布页（安装包尚未做签名静默升级）。
+- 外部反馈：新增 Bug / 功能建议 Issue 模板与 Discussions、安全报告入口。
+- 前端测试：引入 Vitest（格式化与组件用例）与 Playwright 浏览器模式冒烟，CI 已接入。
+- 平台抽象层 `src/platform.rs`：隐藏控制台、结束进程树、打开终端、回收站、剪贴板、开机自启、POSIX 任务脚本统一收敛；Linux 通过 CI 编译检查。
+
+### 变更
+
+- `commands.rs` 从单文件拆为 `notes` / `process` / `depgraph` / `project_registry` / `project_lifecycle` / `project_search` / `project_contracts` 七个模块。
+- 提交守卫不再把依赖锁文件（`package-lock.json`、`Cargo.lock` 等）计入 400 行阈值，锁文件仍参与密钥扫描。
+- `keyring` 改为按平台特性依赖；Tauri 打包目标改为 `all`；CI Node 升级到 22 并新增 Linux 编译检查。
+
+### 修复
+
+- 手机配对页默认不再填写回环地址，避免手机连不上电脑。
+- 终止待办时按平台回收进程树（Windows `taskkill /T`，Unix 进程组）。
+- 总览与用量按项目 id 匹配，同名项目不再互相串数据。
 
 ## [0.7.6] — 2026-12-07
 
