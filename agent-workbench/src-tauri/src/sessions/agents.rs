@@ -1,104 +1,5 @@
-use crate::models::AgentSession;
-use crate::paths;
-use serde_json::Value;
-use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use super::*;
 
-fn cache() -> &'static Mutex<Option<(Instant, Vec<AgentSession>)>> {
-    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<AgentSession>)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
-}
-
-fn iso_mtime(path: &Path) -> String {
-    fs::metadata(path)
-        .and_then(|m| m.modified())
-        .map(|t| {
-            let dt: chrono::DateTime<chrono::Local> = t.into();
-            dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-        })
-        .unwrap_or_default()
-}
-
-fn clean_title(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .find(|l| {
-            if l.starts_with('<') || l.starts_with('{') || l.starts_with('}') {
-                return false;
-            }
-            let lower = l.to_lowercase();
-            !(lower.starts_with("os version")
-                || lower.starts_with("shell:")
-                || lower.starts_with("workspace folder")
-                || lower.starts_with("note:")
-                || lower.starts_with("identity")
-                || lower.starts_with("the following identity")
-                || lower.starts_with("project context")
-                || lower.starts_with("ide theme")
-                || lower.starts_with("available tools")
-                || lower.starts_with("[session handoff")
-                || lower.starts_with("== conversation replay")
-                || lower.starts_with("chronological records")
-                || lower.starts_with("some records omitted")
-                || lower.starts_with("the host")
-                || lower.starts_with("this conversation was previously driven")
-                || lower.starts_with("this session is being continued")
-                || lower.starts_with("=====")
-                || lower.starts_with("</"))
-        })
-        .unwrap_or("");
-    let mut out: String = line.chars().take(120).collect();
-    if line.chars().count() > 120 {
-        out.push('…');
-    }
-    out
-}
-
-/// Token counters recorded by agents in their session logs. Claude/Qoder put
-/// them on `message.usage`; Codex uses a separate `token_usage_record`.
-/// Missing counters stay 0 instead of being guessed from text length.
-fn usage_tokens(value: &Value) -> i64 {
-    let usage = value
-        .get("message")
-        .and_then(|m| m.get("usage"))
-        .or_else(|| value.get("usage"));
-    let Some(usage) = usage else { return 0 };
-    let pick = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
-    pick("input_tokens")
-        + pick("output_tokens")
-        + pick("cache_creation_input_tokens")
-        + pick("cache_read_input_tokens")
-}
-
-fn text_of(value: &Value) -> Option<String> {
-    if let Some(s) = value.as_str() {
-        if !s.trim().is_empty() {
-            return Some(s.to_string());
-        }
-        return None;
-    }
-    if let Some(arr) = value.as_array() {
-        for item in arr {
-            if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
-                if !t.trim().is_empty() {
-                    return Some(t.to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Claude logs usage on every assistant message. Reading only the head would
-/// undercount long sessions, so totals are computed from the full file and
-/// cached by mtime+size to keep rescans cheap.
 fn claude_total_tokens(path: &Path) -> i64 {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64, i64)>>> = OnceLock::new();
     let Ok(meta) = fs::metadata(path) else {
@@ -138,7 +39,7 @@ fn claude_total_tokens(path: &Path) -> i64 {
     total
 }
 
-fn parse_claude_file(path: &Path) -> Option<AgentSession> {
+pub(super) fn parse_claude_file(path: &Path) -> Option<AgentSession> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file.take(256 * 1024));
     let mut title = String::new();
@@ -280,7 +181,7 @@ fn parse_qoder_file(path: &Path, agent_id: &str, agent_name: &str) -> Option<Age
     })
 }
 
-fn newest_files(dir: &Path, ext: &str, limit: usize) -> Vec<PathBuf> {
+pub(super) fn newest_files(dir: &Path, ext: &str, limit: usize) -> Vec<PathBuf> {
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
     while let Some((folder, depth)) = stack.pop() {
@@ -347,7 +248,7 @@ fn each_jsonl(path: &Path, mut visit: impl FnMut(&Value)) {
     }
 }
 
-fn sum_workbuddy_tokens(path: &Path) -> i64 {
+pub(super) fn sum_workbuddy_tokens(path: &Path) -> i64 {
     let mut total = 0i64;
     each_jsonl(path, |value| {
         let Some(provider) = value.get("providerData") else {
@@ -369,7 +270,7 @@ fn sum_workbuddy_tokens(path: &Path) -> i64 {
     total
 }
 
-fn sum_cindy_tokens(path: &Path) -> i64 {
+pub(super) fn sum_cindy_tokens(path: &Path) -> i64 {
     let mut total = 0i64;
     each_jsonl(path, |value| {
         let usage = value
@@ -470,7 +371,7 @@ fn parse_workbuddy_file(path: &Path, agent_id: &str, agent_name: &str) -> Option
     })
 }
 
-fn scan_workbuddy(out: &mut Vec<AgentSession>, dir: PathBuf, agent_id: &str, agent_name: &str) {
+pub(super) fn scan_workbuddy(out: &mut Vec<AgentSession>, dir: PathBuf, agent_id: &str, agent_name: &str) {
     if !dir.is_dir() {
         return;
     }
@@ -598,7 +499,7 @@ fn codex_usage_map() -> HashMap<String, (String, i64)> {
     map
 }
 
-fn scan_codex(out: &mut Vec<AgentSession>) {
+pub(super) fn scan_codex(out: &mut Vec<AgentSession>) {
     let path = paths::home().join(".codex").join("session_index.jsonl");
     let Ok(file) = File::open(&path) else { return };
     let usage = codex_usage_map();
@@ -647,7 +548,7 @@ fn ms_to_iso(ms: i64) -> String {
 }
 
 /// OpenCode and ZCode share the same session schema (ZCode is a fork).
-fn scan_opencode_db(
+pub(super) fn scan_opencode_db(
     out: &mut Vec<AgentSession>,
     db_path: PathBuf,
     agent_id: &str,
@@ -732,7 +633,7 @@ fn scan_opencode_db(
 /// keeps the two products from being merged into one list.
 /// GitHub Copilot CLI/Desktop stores sessions, turns and usage in one SQLite
 /// file. This is where the local conversation history and token totals live.
-fn scan_copilot(out: &mut Vec<AgentSession>) {
+pub(super) fn scan_copilot(out: &mut Vec<AgentSession>) {
     use rusqlite::OpenFlags;
     let db_path = paths::home().join(".copilot").join("session-store.db");
     let Ok(conn) = rusqlite::Connection::open_with_flags(
@@ -809,7 +710,7 @@ fn scan_copilot(out: &mut Vec<AgentSession>) {
     }
 }
 
-fn scan_codebuddy_db(
+pub(super) fn scan_codebuddy_db(
     out: &mut Vec<AgentSession>,
     db_path: PathBuf,
     seen_ids: &mut HashSet<String>,
@@ -871,7 +772,7 @@ fn scan_codebuddy_db(
     }
 }
 
-fn scan_dsh(out: &mut Vec<AgentSession>) {
+pub(super) fn scan_dsh(out: &mut Vec<AgentSession>) {
     let dir = paths::home()
         .join(".dsh")
         .join("storages")
@@ -939,7 +840,7 @@ fn scan_dsh(out: &mut Vec<AgentSession>) {
     }
 }
 
-fn scan_cindy(out: &mut Vec<AgentSession>) {
+pub(super) fn scan_cindy(out: &mut Vec<AgentSession>) {
     let dirs = [
         paths::expand("%APPDATA%/Cindy/pi-agent-home/sessions"),
         paths::expand("%APPDATA%/CindyGlobal/pi-agent-home/sessions"),
@@ -1058,7 +959,7 @@ fn cursor_slug_path(slug: &str) -> String {
     }
 }
 
-fn scan_cursor(out: &mut Vec<AgentSession>) {
+pub(super) fn scan_cursor(out: &mut Vec<AgentSession>) {
     let root = paths::home().join(".cursor").join("projects");
     for file in newest_files(&root, "jsonl", 80) {
         let Ok(file_handle) = File::open(&file) else { continue };
@@ -1134,7 +1035,7 @@ fn scan_cursor(out: &mut Vec<AgentSession>) {
     }
 }
 
-fn scan_antigravity(out: &mut Vec<AgentSession>) {    let root = paths::home()
+pub(super) fn scan_antigravity(out: &mut Vec<AgentSession>) {    let root = paths::home()
         .join(".gemini")
         .join("antigravity")
         .join("brain");
@@ -1247,7 +1148,7 @@ fn modified_iso(path: &Path) -> String {
 /// `~/.minimax/sessions/mvs_*`. The chat itself is often server-side, but the
 /// workspace and its markdown files are local and good enough for a session
 /// entry and project discovery.
-fn scan_minimax(out: &mut Vec<AgentSession>) {
+pub(super) fn scan_minimax(out: &mut Vec<AgentSession>) {
     let root = paths::home().join(".minimax").join("sessions");
     let Ok(entries) = fs::read_dir(&root) else {
         return;
@@ -1317,7 +1218,7 @@ fn scan_minimax(out: &mut Vec<AgentSession>) {
 /// Doubao chat history lives on its server, but the desktop app writes files
 /// produced in each chat under `~/Doubao/chats/<date>/<chat>`. Those folders
 /// are surfaced as "workspace" entries rather than pretending to be chats.
-fn scan_doubao(out: &mut Vec<AgentSession>) {
+pub(super) fn scan_doubao(out: &mut Vec<AgentSession>) {
     let root = paths::home().join("Doubao").join("chats");
     let Ok(dates) = fs::read_dir(&root) else { return };
     for date in dates.flatten().take(40) {
@@ -1375,7 +1276,7 @@ fn scan_doubao(out: &mut Vec<AgentSession>) {
     }
 }
 
-fn scan_qoder(out: &mut Vec<AgentSession>) {
+pub(super) fn scan_qoder(out: &mut Vec<AgentSession>) {
     for (home_dir, id, name) in [
         (".qoder-cn", "qoder-cn", "Qoder CN"),
         (".qoder", "qoder", "Qoder"),
@@ -1423,7 +1324,7 @@ fn decode_file_uri(raw: &str) -> String {
 /// Trae keeps chat responses on its server, but each workspace has a local
 /// `state.vscdb` with the input history. We surface one entry per workspace
 /// using the latest user input, clearly labelled as a workspace.
-fn scan_trae(
+pub(super) fn scan_trae(
     out: &mut Vec<AgentSession>,
     root: PathBuf,
     agent_id: &str,
@@ -1513,7 +1414,7 @@ fn scan_trae(
 /// trust model. The trust list is the only local source for solo/temp
 /// workspaces (for example `E:\Trae-CN\temp_*`), so merge it in instead of
 /// pretending they do not exist.
-fn scan_trae_trust(
+pub(super) fn scan_trae_trust(
     out: &mut Vec<AgentSession>,
     seen: &mut HashSet<String>,
     db_path: PathBuf,
@@ -1609,635 +1510,3 @@ fn scan_trae_trust(
         });
     }
 }
-
-#[derive(Debug, Clone)]
-pub struct ChatMessage {
-    pub role: String,
-    pub text: String,
-}
-
-fn clean_chat_text(text: &str, role: &str) -> String {
-    let mut body = text.to_string();
-    if let Some(start) = body.find("<user_query>") {
-        let rest = &body[start + "<user_query>".len()..];
-        body = rest.split("</user_query>").next().unwrap_or(rest).to_string();
-    }
-    while let (Some(start), Some(end)) =
-        (body.find("<system-reminder>"), body.find("</system-reminder>"))
-    {
-        if end <= start {
-            break;
-        }
-        body.replace_range(start..end + "</system-reminder>".len(), "");
-    }
-    let trimmed = body.trim();
-    if trimmed.is_empty() || (role == "user" && trimmed.contains("<system-reminder")) {
-        return String::new();
-    }
-    let mut out: String = trimmed.chars().take(8000).collect();
-    if trimmed.chars().count() > 8000 {
-        out.push_str("\n…（已截断）");
-    }
-    out
-}
-
-/// Best-effort transcript reader for local session stores. Server-only agents
-/// (Trae cloud chats, Doubao) have no local message body and return empty.
-pub fn read_messages(session: &AgentSession, limit: usize) -> Vec<ChatMessage> {
-    let source = Path::new(&session.source);
-    let extension = source
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    match session.agent_id.as_str() {
-        "copilot-cli" if extension == "db" => copilot_messages(source, &session.id, limit),
-        "opencode" | "zcode" if extension == "db" => {
-            opencode_messages(source, &session.id, limit)
-        }
-        "codex" | "trae-cn" | "trae" | "doubao" | "minimax-code" => Vec::new(),
-        _ if extension == "jsonl" => jsonl_messages(source, limit),
-        _ => Vec::new(),
-    }
-}
-
-fn jsonl_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
-    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
-    let reader = BufReader::new(file);
-    let mut out = Vec::new();
-    for line in reader.lines().flatten() {
-        if out.len() >= limit {
-            break;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let role = ["type", "role"]
-            .iter()
-            .find_map(|key| value.get(key).and_then(|x| x.as_str()))
-            .or_else(|| {
-                value
-                    .get("message")
-                    .and_then(|m| m.get("role"))
-                    .and_then(|x| x.as_str())
-            });
-        let Some(role) = role.filter(|r| *r == "user" || *r == "assistant") else {
-            continue;
-        };
-        let content = value
-            .get("content")
-            .or_else(|| value.get("message").and_then(|m| m.get("content")));
-        let Some(content) = content else { continue };
-        let Some(text) = text_of(content) else { continue };
-        let text = clean_chat_text(&text, role);
-        if text.is_empty() {
-            continue;
-        }
-        out.push(ChatMessage {
-            role: role.to_string(),
-            text,
-        });
-    }
-    out
-}
-
-fn copilot_messages(db_path: &Path, session_id: &str, limit: usize) -> Vec<ChatMessage> {
-    use rusqlite::OpenFlags;
-    let Ok(conn) = rusqlite::Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return Vec::new();
-    };
-    let _ = conn.busy_timeout(Duration::from_millis(500));
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT user_message, assistant_response FROM turns WHERE session_id = ?1 ORDER BY turn_index ASC",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map([session_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    }) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (user, assistant) in rows.flatten() {
-        if out.len() >= limit {
-            break;
-        }
-        let user = clean_chat_text(&user, "user");
-        if !user.is_empty() {
-            out.push(ChatMessage {
-                role: "user".into(),
-                text: user,
-            });
-        }
-        let assistant = clean_chat_text(&assistant, "assistant");
-        if !assistant.is_empty() {
-            out.push(ChatMessage {
-                role: "assistant".into(),
-                text: assistant,
-            });
-        }
-    }
-    out
-}
-
-fn opencode_messages(db_path: &Path, session_id: &str, limit: usize) -> Vec<ChatMessage> {
-    use rusqlite::OpenFlags;
-    let Ok(conn) = rusqlite::Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return Vec::new();
-    };
-    let _ = conn.busy_timeout(Duration::from_millis(500));
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT m.data, p.data FROM part p JOIN message m ON m.id = p.message_id \
-         WHERE p.session_id = ?1 ORDER BY p.time_created ASC, p.id ASC",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map([session_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    }) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (message_raw, part_raw) in rows.flatten() {
-        if out.len() >= limit {
-            break;
-        }
-        let Ok(message) = serde_json::from_str::<Value>(&message_raw) else {
-            continue;
-        };
-        let Ok(part) = serde_json::from_str::<Value>(&part_raw) else {
-            continue;
-        };
-        if part.get("type").and_then(|x| x.as_str()) != Some("text") {
-            continue;
-        }
-        let role = message
-            .get("role")
-            .and_then(|x| x.as_str())
-            .unwrap_or("assistant");
-        let Some(text) = part.get("text").and_then(|x| x.as_str()) else {
-            continue;
-        };
-        let text = clean_chat_text(text, role);
-        if text.is_empty() {
-            continue;
-        }
-        out.push(ChatMessage {
-            role: role.to_string(),
-            text,
-        });
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn jsonl_transcript_is_extracted() {
-        let path = std::env::temp_dir().join("logtrace-session-test.jsonl");
-        let body = r#"{"type":"user","message":{"role":"user","content":"帮我改登录页"}}
-{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"已改好"}]}}
-{"type":"user","message":{"role":"user","content":"<system-reminder>noise</system-reminder>"}}
-"#;
-        fs::write(&path, body).unwrap();
-        let messages = jsonl_messages(&path, 10);
-        let _ = fs::remove_file(&path);
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].role, "user");
-        assert!(messages[1].text.contains("已改好"));
-    }
-
-    #[test]
-    fn copilot_turns_are_extracted() {
-        let path = std::env::temp_dir().join("logtrace-copilot-test.db");
-        let _ = fs::remove_file(&path);
-        {
-            let conn = rusqlite::Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE turns (session_id TEXT, turn_index INTEGER, user_message TEXT, assistant_response TEXT);
-                 INSERT INTO turns VALUES ('s1', 0, '你好', '你好呀');",
-            )
-            .unwrap();
-        }
-        let messages = copilot_messages(&path, "s1", 10);
-        let _ = fs::remove_file(&path);
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[1].text, "你好呀");
-    }
-
-    #[test]
-    fn workbuddy_uses_last_cumulative_total_and_cindy_sums_messages() {
-        let workbuddy = std::env::temp_dir().join("logtrace-workbuddy-test.jsonl");
-        fs::write(
-            &workbuddy,
-            r#"{"providerData":{"usage":{"totalTokens":100}}}
-{"providerData":{"rawUsage":{"total_tokens":50}}}
-{"providerData":{}}
-"#,
-        )
-        .unwrap();
-        // WorkBuddy repeats a cumulative counter; only the largest counts.
-        assert_eq!(sum_workbuddy_tokens(&workbuddy), 100);
-        let _ = fs::remove_file(&workbuddy);
-
-        let cindy = std::env::temp_dir().join("logtrace-cindy-test.jsonl");
-        fs::write(
-            &cindy,
-            r#"{"message":{"usage":{"totalTokens":30}}}
-{"message":{"usage":{"input":10,"output":5}}}
-"#,
-        )
-        .unwrap();
-        assert_eq!(sum_cindy_tokens(&cindy), 45);
-        let _ = fs::remove_file(&cindy);
-    }
-
-    #[test]
-    fn session_minutes_exclude_idle_gaps_over_ten_minutes() {
-        let path = std::env::temp_dir().join(format!(
-            "logtrace-idle-{}-{}.jsonl",
-            std::process::id(),
-            chrono::Local::now().timestamp_millis()
-        ));
-        let body = concat!(
-            "{\"timestamp\":\"2026-12-06T10:00:00Z\"}\n",
-            "{\"timestamp\":\"2026-12-06T10:05:00Z\"}\n",
-            "{\"timestamp\":\"2026-12-06T10:35:00Z\"}\n"
-        );
-        fs::write(&path, body).unwrap();
-        // 5 minutes in the first cluster + 1 minute credit for each of the two
-        // clusters; the 30-minute gap itself is dropped.
-        assert_eq!(active_minutes(&path, 35), 7);
-        let _ = fs::remove_file(&path);
-    }
-}
-
-pub fn scan() -> Vec<AgentSession> {
-    if let Ok(c) = cache().lock() {
-        if let Some((at, list)) = c.as_ref() {
-            if at.elapsed() < Duration::from_secs(30) {
-                return list.clone();
-            }
-        }
-    }
-    let mut out: Vec<AgentSession> = Vec::new();
-    let claude_dir = paths::home().join(".claude").join("projects");
-    for file in newest_files(&claude_dir, "jsonl", 100) {
-        if let Some(s) = parse_claude_file(&file) {
-            out.push(s);
-        }
-    }
-    scan_codex(&mut out);
-    scan_copilot(&mut out);
-    // Different installs use different data roots. Try the common per-user
-    // locations instead of assuming this machine's layout.
-    let mut workbuddy_dirs: HashSet<String> = HashSet::new();
-    for (dir, id, name) in [
-        (
-            paths::home().join(".workbuddy").join("projects"),
-            "workbuddy",
-            "WorkBuddy",
-        ),
-        (
-            paths::expand("%APPDATA%/WorkBuddy/projects"),
-            "workbuddy",
-            "WorkBuddy",
-        ),
-        (
-            paths::expand("%LOCALAPPDATA%/WorkBuddy/projects"),
-            "workbuddy",
-            "WorkBuddy",
-        ),
-        (
-            paths::home().join(".workbuddy-ai").join("projects"),
-            "workbuddy-ai",
-            "WorkBuddy AI",
-        ),
-        (
-            paths::home().join(".codebuddy").join("projects"),
-            "codebuddy",
-            "CodeBuddy",
-        ),
-        (
-            paths::expand("%APPDATA%/CodeBuddy/projects"),
-            "codebuddy",
-            "CodeBuddy",
-        ),
-        (
-            paths::expand("%LOCALAPPDATA%/CodeBuddy/projects"),
-            "codebuddy",
-            "CodeBuddy",
-        ),
-    ] {
-        if dir.is_dir() && workbuddy_dirs.insert(dir.to_string_lossy().to_lowercase()) {
-            scan_workbuddy(&mut out, dir, id, name);
-        }
-    }
-    let mut codebuddy_ids: HashSet<String> = HashSet::new();
-    for db in [
-        paths::expand("%APPDATA%/CodeBuddy CN/codebuddy-sessions.vscdb"),
-        paths::expand("%APPDATA%/CodeBuddy/codebuddy-sessions.vscdb"),
-        paths::expand("%LOCALAPPDATA%/CodeBuddy/codebuddy-sessions.vscdb"),
-        paths::home()
-            .join(".codebuddy")
-            .join("codebuddy-sessions.vscdb"),
-    ] {
-        if db.is_file() {
-            scan_codebuddy_db(&mut out, db, &mut codebuddy_ids);
-        }
-    }
-    scan_opencode_db(
-        &mut out,
-        paths::home().join(".zcode").join("cli").join("db").join("db.sqlite"),
-        "zcode",
-        "ZCode",
-    );
-    scan_opencode_db(
-        &mut out,
-        paths::home()
-            .join(".local")
-            .join("share")
-            .join("opencode")
-            .join("opencode.db"),
-        "opencode",
-        "OpenCode",
-    );
-    scan_dsh(&mut out);
-    scan_cindy(&mut out);
-    scan_cursor(&mut out);
-    scan_antigravity(&mut out);
-    scan_minimax(&mut out);
-    scan_qoder(&mut out);
-    scan_doubao(&mut out);
-    for (root, id, name) in [
-        (
-            paths::expand("%APPDATA%/Trae CN/User/workspaceStorage"),
-            "trae-cn",
-            "Trae CN",
-        ),
-        (
-            paths::expand("%APPDATA%/Trae/User/workspaceStorage"),
-            "trae",
-            "Trae",
-        ),
-    ] {
-        scan_trae(&mut out, root, id, name);
-    }
-    let mut trae_seen: HashSet<String> = out
-        .iter()
-        .filter(|s| s.agent_id == "trae-cn" || s.agent_id == "trae")
-        .map(|s| s.cwd.replace('/', "\\").to_lowercase())
-        .collect();
-    for (db, id, name) in [
-        (
-            paths::expand("%APPDATA%/Trae CN/User/globalStorage/state.vscdb"),
-            "trae-cn",
-            "Trae CN",
-        ),
-        (
-            paths::expand("%APPDATA%/Trae/User/globalStorage/state.vscdb"),
-            "trae",
-            "Trae",
-        ),
-    ] {
-        if db.is_file() {
-            scan_trae_trust(&mut out, &mut trae_seen, db, id, name);
-        }
-    }
-    // Keep the displayed agent name in sync with its id. This prevents a
-    // session from showing "Codex" (and the OpenAI logo) under ZCode/OpenCode
-    // just because the underlying store used a shared schema.
-    for session in &mut out {
-        let name = crate::detection::agent_name(&session.agent_id);
-        if !name.is_empty() && name != session.agent_id {
-            session.agent = name;
-        }
-    }
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    out.truncate(800);
-    if let Ok(mut c) = cache().lock() {
-        *c = Some((Instant::now(), out.clone()));
-    }
-    out
-}
-
-/// Non-blocking session list for snapshot builds. A cold cache returns an empty
-/// list while a background thread scans; stale data is returned immediately
-/// and refreshed asynchronously. This keeps the workbench responsive instead of
-/// freezing for 10-15 seconds on the first snapshot.
-pub fn scan_fast() -> Vec<AgentSession> {
-    static REFRESHING: AtomicBool = AtomicBool::new(false);
-    let cached = cache().lock().ok().and_then(|guard| guard.as_ref().cloned());
-    if let Some((at, list)) = &cached {
-        if at.elapsed() < Duration::from_secs(30) {
-            return list.clone();
-        }
-    }
-    if !REFRESHING.swap(true, Ordering::Relaxed) {
-        std::thread::spawn(|| {
-            let _ = scan();
-            REFRESHING.store(false, Ordering::Relaxed);
-        });
-    }
-    cached.map(|(_, list)| list).unwrap_or_default()
-}
-
-/// One local session's wall-clock duration, used for project work-time totals.
-pub struct SessionWork {
-    pub project: String,
-    pub cwd: String,
-    pub minutes: i64,
-    pub updated_at: String,
-    /// Wall-clock window of the session file, used to avoid counting parallel
-    /// sessions twice in project work-time totals.
-    pub start_at: i64,
-    pub end_at: i64,
-}
-
-/// Project processing time is the sum of local Agent session durations, not
-/// the todo lifecycle. File creation time marks the session start; modification
-/// time marks the last write. Database-backed sessions are skipped because the
-/// DB file is shared by many sessions and would overstate the span.
-pub fn work_spans_fast() -> Vec<SessionWork> {
-    work_spans_from(scan_fast())
-}
-
-/// A gap longer than this is treated as away-from-keyboard and not counted.
-const IDLE_GAP_SECONDS: i64 = 600;
-/// Parsed session files are cached by (mtime, size) because snapshot builds
-/// happen often and transcripts can be large.
-fn work_cache() -> &'static Mutex<HashMap<String, (u64, u64, i64)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (u64, u64, i64)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn timestamp_of(line: &str) -> Option<i64> {
-    for key in ["timestamp", "created_at", "createdAt", "time", "updated_at"] {
-        let pattern = format!("\"{key}\"");
-        let Some(pos) = line.find(&pattern) else {
-            continue;
-        };
-        let rest = &line[pos + pattern.len()..];
-        let Some(rest) = rest.trim_start().strip_prefix(':') else {
-            continue;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix('"') else {
-            continue;
-        };
-        let Some(end) = rest.find('"') else {
-            continue;
-        };
-        let raw = &rest[..end];
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
-            return Some(dt.timestamp());
-        }
-        for shape in [
-            "%Y-%m-%dT%H:%M:%S%.f",
-            "%Y-%m-%d %H:%M:%S%.f",
-            "%Y-%m-%dT%H:%M:%S",
-            "%Y-%m-%d %H:%M:%S",
-        ] {
-            if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(raw, shape) {
-                return Some(dt.and_utc().timestamp());
-            }
-        }
-    }
-    None
-}
-
-/// Count only active minutes: merge messages that are at most 10 minutes apart
-/// and drop the gaps in between. A file without readable timestamps keeps its
-/// wall-clock span so unknown formats still produce a number.
-fn active_minutes(path: &Path, span_minutes: i64) -> i64 {
-    if span_minutes <= 0 {
-        return 0;
-    }
-    let Ok(meta) = fs::metadata(path) else {
-        return span_minutes;
-    };
-    let size = meta.len();
-    let stamp = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let key = path.to_string_lossy().to_string();
-    if let Ok(cache) = work_cache().lock() {
-        if let Some((cached_stamp, cached_size, minutes)) = cache.get(&key) {
-            if *cached_stamp == stamp && *cached_size == size {
-                return *minutes;
-            }
-        }
-    }
-    let minutes = if size == 0 || size > 64 * 1024 * 1024 {
-        span_minutes
-    } else {
-        let mut stamps: Vec<i64> = Vec::new();
-        if let Ok(file) = File::open(path) {
-            for line in BufReader::new(file).lines().map_while(Result::ok) {
-                if let Some(value) = timestamp_of(&line) {
-                    stamps.push(value);
-                    if stamps.len() > 200_000 {
-                        break;
-                    }
-                }
-            }
-        }
-        if stamps.len() < 2 {
-            span_minutes
-        } else {
-            stamps.sort_unstable();
-            let mut active = 0i64;
-            let mut clusters = 1i64;
-            let mut cluster_start = stamps[0];
-            let mut previous = stamps[0];
-            for current in stamps.iter().skip(1).copied() {
-                if current - previous > IDLE_GAP_SECONDS {
-                    active += (previous - cluster_start).max(0);
-                    clusters += 1;
-                    cluster_start = current;
-                }
-                previous = current;
-            }
-            active += (previous - cluster_start).max(0);
-            // One minute of credit per active cluster keeps short prompts from
-            // collapsing to zero without inflating long conversations.
-            let total = active / 60 + clusters;
-            total.clamp(1, span_minutes.min(720))
-        }
-    };
-    if let Ok(mut cache) = work_cache().lock() {
-        cache.insert(key, (stamp, size, minutes));
-        if cache.len() > 2000 {
-            cache.clear();
-        }
-    }
-    minutes
-}
-
-fn work_spans_from(sessions: Vec<AgentSession>) -> Vec<SessionWork> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out = Vec::new();
-    for session in sessions {
-        let path = Path::new(&session.source);
-        if !path.is_file() {
-            continue;
-        }
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        if matches!(ext.as_str(), "db" | "sqlite" | "sqlite3" | "vscdb") {
-            continue;
-        }
-        let key = path.to_string_lossy().to_lowercase();
-        if !seen.insert(key) {
-            continue;
-        }
-        let Ok(meta) = fs::metadata(path) else {
-            continue;
-        };
-        let (Ok(created), Ok(modified)) = (meta.created(), meta.modified()) else {
-            continue;
-        };
-        let Ok(span) = modified.duration_since(created) else {
-            continue;
-        };
-        let minutes = (span.as_secs() / 60) as i64;
-        // A session file copied from elsewhere can report days; ignore those
-        // outliers instead of inflating the project total.
-        if !(1..=720).contains(&minutes) {
-            continue;
-        }
-        let minutes = active_minutes(path, minutes);
-        let start_at = created
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_secs() as i64)
-            .unwrap_or(0);
-        let end_at = modified
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_secs() as i64)
-            .unwrap_or(0);
-        out.push(SessionWork {
-            project: session.project,
-            cwd: session.cwd,
-            minutes,
-            updated_at: session.updated_at,
-            start_at,
-            end_at,
-        });
-    }
-    out
-}
-
-
