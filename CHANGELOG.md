@@ -1,6 +1,18 @@
 # 更新日志
 
-本文件记录 Log Trace 的功能与界面变更。当前版本 **0.8.0**。
+本文件记录 Log Trace 的功能与界面变更。当前版本 **0.8.1**。
+
+## [0.8.1] — 2026-12-09
+
+### 修复
+
+- 锁文件回退到 npm 官方源：`agent-workbench/package-lock.json` 253 条、`mobile-app/package-lock.json` 1 条 `npmmirror` 地址全部还原，避免受限网络下 `npm ci` 失败。
+- 手机长轮询改用条件变量等待：桌面写入后立即唤醒，单次最长等待 10 秒；事件等待者独立上限 8，总并发上限 48，多台手机在线时不再挤占普通请求线程。
+- 诊断包改为实际脱敏：用户主目录替换为 `~`，常见 Token 模式替换为 `[已脱敏]`；说明改为「日志上下文仍可能包含项目名，公开前请自查」。
+- 桌面灵动岛收起态改为贴附屏幕顶部的 200×10 细条，去掉文字与 Logo；默认银白色，存在未完成速记时变为强调蓝。
+- 设备密钥迁移到系统钥匙串（Windows 凭据管理器 / macOS Keychain / Linux secret-service），JSON 只保留空值；不可用时回退并设 Unix 0600。
+- SSH 反向隧道的主机指纹固定到 `~/.agent-ledger/ssh_known_hosts`，不再依赖全局 known_hosts。
+- 公开仓库移除本机账本数据 `ledger/*.jsonl` 并加入 `.gitignore`；`agent-workbench/README.md` 版本更新到 0.8.1。
 
 ## [0.8.0] — 2026-12-09
 

@@ -267,6 +267,7 @@ pub struct LauncherSpec<'a> {
     pub lock_file: &'a Path,
 }
 
+#[cfg(unix)]
 fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -520,3 +521,4 @@ pub fn autostart_set(enabled: bool) -> Result<bool, String> {
     #[allow(unreachable_code)]
     Err("当前平台不支持开机自启".into())
 }
+
