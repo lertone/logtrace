@@ -113,9 +113,14 @@ export function Widget() {
   const toggleNote = async (note: LedgerEntry, done: boolean) => {
     try {
       await api.setNoteStatus(note.id, done);
+      if (done) {
+        // 打勾即完成：删除对应速记，组件里不再保留已完成项。
+        await api.deleteEntry(note.id);
+      }
       await load();
     } catch {
-      // Ignore; the list refresh will show the persisted state.
+      // 删除失败时也重新拉取，避免界面停在旧状态。
+      await load();
     }
   };
 
@@ -127,10 +132,10 @@ export function Widget() {
     }
   }
   const notes = entries
-    .filter((entry) => entry.kind === "quick_note")
+    .filter((entry) => entry.kind === "quick_note" && !doneState.get(entry.id))
     .sort((a, b) => (b.timestamp || "").localeCompare(a.timestamp || ""))
     .slice(0, 30);
-  const openCount = notes.filter((note) => !doneState.get(note.id)).length;
+  const openCount = notes.length;
 
   const openDetail = (title: string, text: string) => setDetail({ title, text });
 

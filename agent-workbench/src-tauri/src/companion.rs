@@ -856,18 +856,30 @@ fn touch_device(id: &str, peer: &str) {
         return;
     };
     let mut store = load_store_unlocked();
-    let Some(device) = store.devices.iter_mut().find(|item| item.id == id) else {
+    let Some(index) = store.devices.iter().position(|item| item.id == id) else {
         return;
     };
     let mut changed = false;
-    if !device.paired {
-        device.paired = true;
-        device.expires_at = now + SESSION_TTL_MS;
+    let first_auth = !store.devices[index].paired;
+    if first_auth {
+        store.devices[index].paired = true;
+        store.devices[index].expires_at = now + SESSION_TTL_MS;
         changed = true;
-    } else if device.expires_at - now < RENEW_WINDOW_MS {
-        device.expires_at = now + SESSION_TTL_MS;
+    } else if store.devices[index].expires_at - now < RENEW_WINDOW_MS {
+        store.devices[index].expires_at = now + SESSION_TTL_MS;
         changed = true;
     }
+    // 单设备策略：新手机第一次认证成功时踢掉此前所有已配对设备，
+    // 避免多台设备同时在线、数据被多个屏幕共享。旧设备会收到 401 并提示重新扫码。
+    if first_auth {
+        for (i, other) in store.devices.iter_mut().enumerate() {
+            if i != index && other.paired && !other.revoked {
+                other.revoked = true;
+                changed = true;
+            }
+        }
+    }
+    let device = &mut store.devices[index];
     if now - device.last_seen_at > 60_000 {
         device.last_seen_at = now;
         changed = true;
