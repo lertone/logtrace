@@ -23,3 +23,6 @@ agent-workbench/src-tauri/gen/
 # OS / editor
 .DS_Store
 Thumbs.db
+
+# 本机账本同步数据，不入公开仓库
+/ledger/

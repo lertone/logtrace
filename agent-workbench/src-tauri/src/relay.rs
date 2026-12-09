@@ -124,9 +124,19 @@ pub fn start(config: &Config) -> Result<(), String> {
     std::thread::spawn(move || {
         let mut backoff = 2u64;
         while ENABLED.load(Ordering::SeqCst) && GENERATION.load(Ordering::SeqCst) == generation {
+            // 首次连接把主机指纹固定到账本目录下的 known_hosts；之后同一主机
+            // 指纹不一致会直接拒绝，不再依赖全局 ~/.ssh/known_hosts 是否存在。
+            let known_hosts = paths::ledger_home().join("ssh_known_hosts");
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&known_hosts);
+            let known_hosts_arg = format!("UserKnownHostsFile={}", known_hosts.display());
             let mut command = Command::new("ssh");
             command.args([
                 "-N",
+                "-o",
+                &known_hosts_arg,
                 "-o",
                 "ExitOnForwardFailure=yes",
                 "-o",
