@@ -79,6 +79,26 @@ jobs:
           }
           gh release upload $env:TAG $dest --clobber --repo ${{ github.repository }}
 
+      # 自动更新清单：应用读取 latest.json 里的 sha256 校验安装包，
+      # 校验通过后静默安装并重启。
+      - name: 生成校验文件与更新清单
+        shell: pwsh
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          $version = (Get-Content agent-workbench/package.json -Raw | ConvertFrom-Json).version
+          $asset = "LogTrace-$version-x64-setup.exe"
+          $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
+          "$hash  $asset" | Out-File -FilePath SHA256SUMS.txt -Encoding ascii
+          $manifest = [ordered]@{
+            version   = $version
+            asset     = $asset
+            sha256    = $hash
+            publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          }
+          $manifest | ConvertTo-Json | Out-File -FilePath latest.json -Encoding utf8
+          gh release upload $env:TAG SHA256SUMS.txt latest.json --clobber --repo ${{ github.repository }}
+
   android:
     name: Android arm64 APK
     needs: desktop

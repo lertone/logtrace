@@ -37,7 +37,7 @@
 - **执行与复盘**：待办交给项目指定 Agent 启动，支持 CLI / GUI；CLI 进程可被真正终止
 - **人设 / 记忆 / 技能**：按各 Agent 真实注入面写入（`AGENTS.md`、`SOUL.md`、rules 等），改写前自动快照、可回滚
 - **手机端**：扫码配对、概览、项目、待办启停、通知、速记与主屏小组件
-- **灵动岛**：桌面顶部纯色胶囊，全局速记记事板，可勾选完成
+- **灵动岛**：贴顶银白细条，有未完成速记时变色；展开为速记面板，勾选后立即删除对应速记
 
 ## 架构
 
@@ -73,14 +73,52 @@ flowchart LR
 ```
 .
 ├─ agent-workbench/          # 桌面端（Tauri 2 + Rust + React/Vite）
-│  ├─ src/                   # 页面、灵动岛、样式
-│  └─ src-tauri/             # Rust 后端、网关、会话扫描、companion
+│  ├─ src/                   # React 工作台、灵动岛、样式
+│  ├─ src-tauri/src/         # Rust 后端（模块见下表）
+│  ├─ src-tauri/tests/       # 后端集成测试
+│  └─ e2e/                   # Playwright 浏览器冒烟
 ├─ mobile-app/               # Android 手机端（Expo Router + React Native）
-├─ scripts/                  # 版本同步、Android 构建
+├─ scripts/                  # 版本同步、Android 打包
 ├─ docs/                     # 设计、协议、历史文档与截图
-├─ ledger/                   # 账本示例与工具
 └─ benchmarks/               # 契约开销基准
 ```
+
+### 后端模块地图
+
+| 模块 | 职责 |
+|---|---|
+| `lib.rs` | Tauri 启动、托盘、全局快捷键、插件注册、命令注册表 |
+| `commands/` | 前端 `invoke` 命令层：项目、待办、注入、设置、手机配对、组件窗口 |
+| `sessions.rs` | Claude/Codex 等原生会话扫描与 Token 归属 |
+| `usage.rs` | 网关与原生用量的聚合、按 cwd 最长路径归属 |
+| `gateway.rs` / `gateway_hijack.rs` | 本地计量网关与各客户端 Base URL 接管 |
+| `companion.rs` | 手机端 HTTP 服务：签名认证、AES-GCM、长轮询事件、配对与吊销 |
+| `relay.rs` | 反向 SSH 中继，让手机在异地也能连回桌面 |
+| `ledger.rs` | 账本读写、配置、备份与 Git 同步 |
+| `projects.rs` | 项目登记、路径归一、Git 仓库映射 |
+| `todos.rs` | 待办、依赖图、执行锁、启动/终止进程树 |
+| `injector.rs` | 按 Agent 真实注入面写入人设/记忆/技能，写前快照 |
+| `personas.rs` / `task_personas.rs` / `skills.rs` | 人设、任务人设与技能库 |
+| `detection.rs` | 扫描注册表/开始菜单/进程识别已安装 Agent |
+| `assistant.rs` | 侧边栏助手状态与建议动作 |
+| `attachments.rs` | 速记附件与本地资源协议 |
+| `security.rs` / `permissions.rs` | 密钥脱敏、提交守卫与能力授权 |
+| `platform.rs` | 平台差异封装（当前交付以 Windows 为准） |
+| `ops.rs` | 崩溃日志、诊断包、更新检查与自动安装 |
+| `history.rs` | 上下文快照与回滚 |
+| `github.rs` / `git_guard.rs` | GitHub 同步与提交守卫安装 |
+| `watcher.rs` / `workspace_watcher.rs` | 会话与工作区变更监听 |
+
+### 前端结构
+
+| 路径 | 职责 |
+|---|---|
+| `src/App.tsx` | 路由、侧边栏、全局状态 |
+| `src/Widget.tsx` | 灵动岛：贴顶细条 + 速记面板 |
+| `src/pages/` | 概览、项目、待办、用量、人设、技能、设置等页面 |
+| `src/components/` | 对话框、契约弹窗、编辑器等通用组件 |
+| `src/lib/api.ts` | 所有 `invoke` 命令的类型化封装 |
+| `src/styles.css` | 设计令牌与全局样式（含唯一一套灵动岛样式） |
 
 ## 快速开始
 
@@ -105,6 +143,8 @@ flowchart LR
 ### 开发者
 
 依赖：Node.js 20+、Rust stable（MSVC）、Visual Studio Build Tools（C++）、WebView2。
+
+> 当前只交付 **Windows x64**。Linux/macOS 的代码路径仍保留在 `platform.rs`，但不再构建、不提供安装包，也不承诺可用性。
 
 ```bash
 # 桌面端
@@ -171,20 +211,19 @@ cd agent-workbench
 npm run build                        # 前端类型检查 + 构建
 npm test                             # Vitest 单元测试（格式化/组件）
 npm run e2e                          # Playwright 浏览器模式冒烟
-cd src-tauri && cargo test --lib     # 52 项 Rust 测试
+cd src-tauri && cargo test --lib     # Rust 单元测试
 
 cd mobile-app && npx tsc --noEmit    # 手机端类型检查
 ```
 
-Linux 构建需要系统依赖（Ubuntu）：
+平台差异统一收在 [`src/platform.rs`](agent-workbench/src-tauri/src/platform.rs)：隐藏控制台窗口、结束进程树、打开终端、移入回收站、开机自启、剪贴板。业务代码不再直接调用 `taskkill` / `powershell` / `creation_flags`。
 
-```bash
-sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-  librsvg2-dev libdbus-1-dev patchelf
-cd agent-workbench/src-tauri && cargo check --lib
-```
+### 自动更新
 
-平台差异统一收在 [`src/platform.rs`](agent-workbench/src-tauri/src/platform.rs)：隐藏控制台窗口、结束进程树、打开终端、移入回收站、开机自启、POSIX 任务脚本、剪贴板。业务代码不再直接调用 `taskkill` / `powershell` / `creation_flags`。
+- 设置 → 关于 →「检查应用更新」读取公开 Release；发现新版本后可直接「下载并安装」。
+- 安装包下载到临时目录，先与 Release 附带的 `latest.json` 做 SHA-256 比对，校验通过才执行静默安装。
+- 安装由临时批处理接手：等待主进程退出 → `安装包 /S` → 重新启动 `%LOCALAPPDATA%\Log Trace\Log Trace.exe`。
+- Release 同时上传 `latest.json` 与 `SHA256SUMS.txt`，便于手动核对。
 
 **守卫生效**：单次提交超过 400 行或 100 个文件会被 `.git/hooks/pre-commit` 阻断；依赖锁文件（`package-lock.json`、`Cargo.lock` 等）不计入该阈值，但仍会参与密钥扫描。
 
@@ -195,13 +234,12 @@ GitHub Actions：
 
 ## 已知限制
 
-- 桌面端已在 **Windows x64** 完成构建与真机验收；Linux 已通过平台抽象层与 CI 编译检查；macOS 代码路径已实现，但本仓库的 CI 暂时无法申请 macOS 运行器，需要本地 Mac 验证
-- 安装包与 APK 尚未做发布者代码签名（macOS 需要 Apple 公证，Linux 建议提供 AppImage + deb）
-- 手机端目前仅提供 arm64 APK
+- 当前仅支持 **Windows 10/11 x64**；Linux/macOS 已暂停构建与发布，源码中的相关分支未经验证
+- 安装包与 APK 尚未做发布者代码签名，Windows SmartScreen 可能提示「未知发布者」
+- 手机端目前仅提供 arm64 APK；同一时间只允许一台手机在线，新设备首次认证会让旧设备下线，需要重新扫码
 - Trae 等纯云端会话没有本地 Token 日志，只能统计账本时长，不会伪造 Token
 - 只能计量支持自定义 Base URL 的客户端
 - 依赖图只做「谁阻塞谁」的调度，不做跨 Agent 的自动冲突合并
-- 自动更新目前只检查公开仓库 Release 并打开下载页，安装包尚未做签名校验与静默升级
 
 ## 路线图
 
@@ -214,9 +252,9 @@ GitHub Actions：
 | P1 | 上下文版本管理（快照/回滚） | ✅ 人设/技能快照与还原 |
 | P1 | 多 Agent 调度（依赖图、冲突检测、失败恢复） | ✅ 依赖校验 + 阻塞/就绪 + 失败重试 |
 | P1 | 手机实时同步（SSE/重连/确认） | ✅ 事件长轮询 + 指数退避重连 |
-| P2 | 正式发布工程（签名、自动更新、备份恢复） | 🚧 Release 与更新检查已自动化，签名待补 |
+| P2 | 正式发布工程（签名、自动更新、备份恢复） | ✅ 静默更新 + SHA-256 校验，代码签名待补 |
 | P2 | 本地崩溃日志、诊断包与 Issue 反馈 | ✅ 崩溃/前端错误落盘、诊断包导出、Issue 模板 |
-| P2 | 跨平台抽象层（Windows / macOS / Linux） | ✅ 平台层 + Linux CI 编译检查，macOS 本地验证与签名待补 |
+| P2 | 跨平台抽象层（Windows / macOS / Linux） | ⏸ 当前只交付 Windows，其余平台暂停 |
 
 ## 反馈与诊断
 
