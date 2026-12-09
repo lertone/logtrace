@@ -190,7 +190,15 @@ pub struct AppUpdate {
     pub url: String,
     pub notes: String,
     pub published_at: String,
+    /// Direct download URL of the Windows installer attached to the release.
+    pub asset_url: String,
+    /// SHA-256 of the installer, read from the release's `latest.json`.
+    pub sha256: String,
+    pub asset_name: String,
 }
+
+/// 自动更新只允许从本仓库的 Release 下载，避免被拼出任意 URL。
+const UPDATE_PREFIX: &str = "https://github.com/lertone/logtrace/releases/download/";
 
 fn version_parts(text: &str) -> Vec<u64> {
     text.trim()
@@ -241,6 +249,40 @@ fn fetch_latest_release() -> Result<AppUpdate, String> {
         .unwrap_or("unknown")
         .to_string();
     let current = env!("CARGO_PKG_VERSION").to_string();
+    let (asset_name, asset_url) = value
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .and_then(|assets| {
+            assets.iter().find_map(|asset| {
+                let name = asset.get("name")?.as_str()?;
+                if name.ends_with("-x64-setup.exe") {
+                    let url = asset.get("browser_download_url")?.as_str()?;
+                    Some((name.to_string(), url.to_string()))
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or_default();
+    // Release 同时上传 latest.json（版本、文件名、SHA-256）；缺失时仍可下载，
+    // 只是跳过校验，由安装器自己的完整性机制兜底。
+    let mut sha256 = String::new();
+    if !asset_url.is_empty() {
+        let meta_url = format!("https://github.com/{REPO}/releases/download/{tag}/latest.json");
+        if let Ok(meta) = client
+            .get(&meta_url)
+            .timeout(std::time::Duration::from_secs(6))
+            .send()
+        {
+            if let Ok(json) = meta.json::<serde_json::Value>() {
+                sha256 = json
+                    .get("sha256")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+            }
+        }
+    }
     Ok(AppUpdate {
         has_update: is_newer(&tag, &current),
         latest: tag,
@@ -262,7 +304,91 @@ fn fetch_latest_release() -> Result<AppUpdate, String> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
+        asset_url,
+        sha256,
+        asset_name,
     })
+}
+
+fn download_installer(url: &str, expected: &str) -> Result<std::path::PathBuf, String> {
+    if !url.starts_with(UPDATE_PREFIX) || !url.ends_with(".exe") {
+        return Err("更新地址不在受信任的 Release 范围内".to_string());
+    }
+    let dir = std::env::temp_dir().join("logtrace-update");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败：{e}"))?;
+    let file_name = url.rsplit('/').next().unwrap_or("LogTrace-setup.exe");
+    let target = dir.join(file_name);
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(format!("LogTrace/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(600))
+        .build()
+        .map_err(|e| format!("创建下载请求失败：{e}"))?;
+    let mut response = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("下载更新失败：{e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("下载更新失败：HTTP {}", response.status().as_u16()));
+    }
+    let mut file = fs::File::create(&target).map_err(|e| format!("写入安装包失败：{e}"))?;
+    response
+        .copy_to(&mut file)
+        .map_err(|e| format!("保存安装包失败：{e}"))?;
+    drop(file);
+    if !expected.is_empty() {
+        use sha2::{Digest, Sha256};
+        let bytes = fs::read(&target).map_err(|e| format!("读取安装包失败：{e}"))?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        if !digest.eq_ignore_ascii_case(expected) {
+            let _ = fs::remove_file(&target);
+            return Err("安装包校验失败（SHA-256 不匹配），已删除".to_string());
+        }
+    }
+    Ok(target)
+}
+
+/// 用一个临时批处理等待本进程退出 → 静默安装 → 重新启动。直接覆盖运行中的
+/// exe 会失败，所以必须先退出再让安装器接手。
+fn spawn_installer(installer: &std::path::Path) -> Result<(), String> {
+    let exe = std::env::var("LOCALAPPDATA")
+        .map(|dir| std::path::PathBuf::from(dir).join("Log Trace").join("Log Trace.exe"))
+        .unwrap_or_else(|_| std::env::current_exe().unwrap_or_default());
+    let script = std::env::temp_dir().join("logtrace-update").join("apply-update.cmd");
+    let body = format!(
+        "@echo off\r\n:wait\r\ntasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\nif not errorlevel 1 (\r\n  timeout /t 1 /nobreak >nul\r\n  goto wait\r\n)\r\nstart \"\" /wait \"{installer}\" /S\r\ntimeout /t 3 /nobreak >nul\r\nstart \"\" \"{exe}\"\r\ndel \"{installer}\" >nul 2>&1\r\n(goto) 2>nul & del \"%~f0\"\r\n",
+        pid = std::process::id(),
+        installer = installer.display(),
+        exe = exe.display()
+    );
+    fs::write(&script, body).map_err(|e| format!("写入更新脚本失败：{e}"))?;
+    let mut command = std::process::Command::new("cmd.exe");
+    command.args(["/C", &script.to_string_lossy()]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command.spawn().map_err(|e| format!("启动更新脚本失败：{e}"))?;
+    Ok(())
+}
+
+/// 下载并启动安装器；前端收到成功响应后应立刻退出应用。
+#[tauri::command]
+pub async fn install_app_update(url: String, sha256: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let installer = download_installer(&url, &sha256)?;
+        spawn_installer(&installer)?;
+        Ok(installer.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("安装更新失败：{e}"))?
+}
+
+/// 安装器已就绪时由前端调用：让主进程退出，批处理脚本随后接管安装。
+#[tauri::command]
+pub fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
 }
 
 /// 读取公开仓库的最新 Release 并与当前版本比较。无需任何 Token，

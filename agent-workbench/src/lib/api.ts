@@ -214,6 +214,9 @@ export const api = {
   githubPull: () => invoke<number>("github_pull"),
   githubCheckUpdate: () => invoke<string>("github_check_update"),
   checkAppUpdate: () => invoke<AppUpdate>("check_app_update"),
+  installAppUpdate: (url: string, sha256: string) =>
+    invoke<string>("install_app_update", { url, sha256 }),
+  quitApp: () => invoke<void>("quit_app"),
   exportDiagnostics: () => invoke<string>("export_diagnostics"),
   logsDir: () => invoke<string>("logs_dir_path"),
   logFrontendError: (message: string, stack?: string) =>

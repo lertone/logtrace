@@ -495,6 +495,9 @@ export interface AppUpdate {
   url: string;
   notes: string;
   publishedAt: string;
+  assetUrl: string;
+  sha256: string;
+  assetName: string;
 }
 
 export interface Snapshot {

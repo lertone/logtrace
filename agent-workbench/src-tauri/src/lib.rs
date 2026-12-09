@@ -153,6 +153,8 @@ pub fn run() {
             ops::log_frontend_error,
             ops::export_diagnostics,
             ops::check_app_update,
+            ops::install_app_update,
+            ops::quit_app,
             ops::logs_dir_path,
             commands::get_snapshot,
             commands::add_project,

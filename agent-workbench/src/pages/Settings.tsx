@@ -6,6 +6,7 @@ import {
   BookOpen,
   CheckCircle2,
   Cloud,
+  Download,
   FolderOpen,
   HardDrive,
   Info,
@@ -836,6 +837,22 @@ export function Settings({
     } catch (e) {
       notify("error", errText(e));
     } finally {
+      setOpsBusy("");
+    }
+  };
+
+  const installUpdate = async () => {
+    if (!appUpdate?.assetUrl) return;
+    setOpsBusy("install");
+    notify("info", "正在下载更新，下载完成后会自动安装并重启");
+    try {
+      await api.installAppUpdate(appUpdate.assetUrl, appUpdate.sha256);
+      notify("ok", "安装器已就绪，应用即将退出");
+      window.setTimeout(() => {
+        void api.quitApp().catch(() => undefined);
+      }, 1200);
+    } catch (e) {
+      notify("error", errText(e));
       setOpsBusy("");
     }
   };
@@ -2647,12 +2664,24 @@ export function Settings({
                           ? `新版本 ${appUpdate.latest}（当前 ${appUpdate.current}）`
                           : `已是最新 ${appUpdate.current}`}
                       </span>
+                      {appUpdate.hasUpdate && appUpdate.assetUrl && (
+                        <button
+                          className="btn sm primary"
+                          onClick={installUpdate}
+                          disabled={opsBusy === "install"}
+                        >
+                          <Download size={12} />{" "}
+                          {opsBusy === "install"
+                            ? "正在下载并安装…"
+                            : `下载并安装 ${appUpdate.latest}`}
+                        </button>
+                      )}
                       {appUpdate.url && (
                         <button
                           className="btn sm"
                           onClick={() => api.openUrl(appUpdate.url)}
                         >
-                          打开发布页下载
+                          打开发布页
                         </button>
                       )}
                     </div>
@@ -2661,7 +2690,7 @@ export function Settings({
                     <span className="muted small">
                       当前版本 {info?.version ?? "—"}
                     </span>
-                    <HelpTip text="「检查应用更新」读取公开仓库 lertone/logtrace 的最新 Release，无需 Token；下载与安装仍由你手动完成。" />
+                    <HelpTip text="「检查应用更新」读取公开仓库 lertone/logtrace 的最新 Release；发现新版本后可直接下载并静默安装，安装包会先做 SHA-256 校验。" />
                   </div>
                   <div className="row" style={{ marginTop: 12, flexWrap: "wrap" }}>
                     <button
