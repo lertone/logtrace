@@ -238,7 +238,7 @@ export class CompanionApi {
    * 长轮询：桌面端有任何写操作就立刻返回，最多等 waitMs 后返回当前版本号。
    * 版本号放在未参与签名的提示头里，因此不会改变已有的签名约定。
    */
-  events(since: number, waitMs = 20_000) {
+  events(since: number, waitMs = 10_000) {
     return this.request<{ revision: number; changed: boolean }>(
       '/companion/v1/events',
       { headers: { 'x-lt-since': String(since) } },

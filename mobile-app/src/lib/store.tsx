@@ -184,7 +184,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const loop = async () => {
       if (closed) return;
       try {
-        const result = await api.events(revision, 20_000);
+        const result = await api.events(revision, 10_000);
         if (closed) return;
         revision = result.revision;
         if (result.changed) {
@@ -193,6 +193,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setSnapshot(next);
           setLastSync(Date.now());
           setActiveUrl(api.baseUrl);
+        } else {
+          // 桌面端没有变化（或事件等待名额已满）：稍等再重新挂起，避免空转。
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          if (closed) return;
         }
         setOnline(true);
         setError('');

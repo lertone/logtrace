@@ -24,21 +24,71 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static PORT: AtomicU16 = AtomicU16::new(0);
 static ACTIVE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
-/// 单调递增的变更版本号：任何一次成功的写操作加一。手机端用长轮询
-/// `GET /companion/v1/events` 等待它变化，从而做到「桌面一变，手机即刷新」，
-/// 不再依赖固定 8 秒轮询。
-static REVISION: AtomicU64 = AtomicU64::new(1);
+
+/// 变更信号：写操作成功后版本号 +1 并唤醒所有等待者。长轮询不再靠
+/// sleep 轮询版本号，桌面一变，正在等待的手机请求会立刻返回。
+struct ChangeSignal {
+    revision: Mutex<u64>,
+    cv: Condvar,
+}
+
+fn change_signal() -> &'static ChangeSignal {
+    static SIGNAL: OnceLock<ChangeSignal> = OnceLock::new();
+    SIGNAL.get_or_init(|| ChangeSignal {
+        revision: Mutex::new(1),
+        cv: Condvar::new(),
+    })
+}
+
+fn bump_revision() {
+    let signal = change_signal();
+    let mut revision = signal.revision.lock().unwrap_or_else(|e| e.into_inner());
+    *revision = revision.wrapping_add(1);
+    signal.cv.notify_all();
+}
+
+fn current_revision() -> u64 {
+    let signal = change_signal();
+    *signal.revision.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
-const MAX_ACTIVE_REQUESTS: usize = 24;
+/// 长轮询本身不做事，只占一个等待线程；并发上限留出余量给普通请求。
+const MAX_ACTIVE_REQUESTS: usize = 48;
+/// 事件等待者的独立上限，避免多台手机把工作线程占满。
+const MAX_EVENT_WAITERS: usize = 8;
+/// 单次长轮询的最长等待时间；到期返回 changed=false，客户端重新挂起。
+const EVENT_WAIT_SECS: u64 = 10;
+static EVENT_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+/// 事件等待者名额；超出时立即返回「无变化」，让客户端稍后重试。
+struct EventWaiter;
+
+impl EventWaiter {
+    fn enter() -> Option<Self> {
+        let previous = EVENT_WAITERS.fetch_add(1, Ordering::SeqCst);
+        if previous >= MAX_EVENT_WAITERS {
+            EVENT_WAITERS.fetch_sub(1, Ordering::SeqCst);
+            None
+        } else {
+            Some(Self)
+        }
+    }
+}
+
+impl Drop for EventWaiter {
+    fn drop(&mut self) {
+        EVENT_WAITERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 /// A newly generated QR code can be scanned for thirty minutes. The secret is
 /// one-time and only becomes a 30-day session after the phone proves it.
@@ -193,6 +243,53 @@ fn random_secret() -> Result<String, String> {
     Ok(B64.encode(random_bytes::<32>()?))
 }
 
+const KEYRING_SERVICE: &str = "com.agentledger.workbench";
+
+fn secret_entry(id: &str) -> Option<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("companion-{id}")).ok()
+}
+
+/// 设备密钥写入系统钥匙串；失败时返回 false，由调用方决定是否回退明文。
+fn store_secret(id: &str, secret: &str) -> bool {
+    secret_entry(id)
+        .map(|entry| entry.set_password(secret).is_ok())
+        .unwrap_or(false)
+}
+
+fn load_secret(id: &str) -> Option<String> {
+    secret_entry(id)
+        .and_then(|entry| entry.get_password().ok())
+        .filter(|value| !value.is_empty())
+}
+
+fn device_secret(device: &Device) -> Option<Vec<u8>> {
+    let raw = if device.secret.is_empty() {
+        load_secret(&device.id)?
+    } else {
+        device.secret.clone()
+    };
+    B64.decode(&raw).ok()
+}
+
+/// 启动时把旧版本留下的明文密钥迁移进钥匙串；钥匙串不可用时保持原样，
+/// 只依赖文件权限保护。
+fn migrate_device_secrets() {
+    let Ok(_guard) = store_lock().lock() else {
+        return;
+    };
+    let mut store = load_store_unlocked();
+    let mut changed = false;
+    for device in &mut store.devices {
+        if !device.secret.is_empty() && store_secret(&device.id, &device.secret) {
+            device.secret.clear();
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = save_store_unlocked(&store);
+    }
+}
+
 fn load_store_unlocked() -> DeviceStore {
     let Ok(raw) = fs::read_to_string(paths::companion_file()) else {
         return DeviceStore::default();
@@ -201,10 +298,23 @@ fn load_store_unlocked() -> DeviceStore {
 }
 
 fn save_store_unlocked(store: &DeviceStore) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    // 密钥优先写入系统钥匙串，JSON 里只留空字符串；钥匙串不可用时回退明文，
+    // 并通过 Unix 0600 权限限制可读范围。
+    let mut persisted = store.clone();
+    for device in &mut persisted.devices {
+        if !device.secret.is_empty() && store_secret(&device.id, &device.secret) {
+            device.secret.clear();
+        }
+    }
+    let text = serde_json::to_string_pretty(&persisted).map_err(|e| e.to_string())?;
     let target = paths::companion_file();
     let tmp = target.with_extension("json.tmp");
     fs::write(&tmp, text).map_err(|e| format!("写入配对信息失败：{e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
     fs::rename(&tmp, &target).map_err(|e| format!("保存配对信息失败：{e}"))
 }
 
@@ -513,6 +623,7 @@ pub fn start(app: tauri::AppHandle, preferred: u16, lan: bool) -> Result<u16, St
     if RUNNING.load(Ordering::Relaxed) {
         return Ok(PORT.load(Ordering::Relaxed));
     }
+    migrate_device_secrets();
     let _ = app_slot().set(app);
     let host = if lan { "0.0.0.0" } else { "127.0.0.1" };
     let mut last_err = String::new();
@@ -601,7 +712,7 @@ where
 fn respond_json(request: tiny_http::Request, code: u16, auth: Option<&Auth>, value: Value) {
     // 写操作（全部为 POST）成功后推进版本号，唤醒正在长轮询的手机。
     if code == 200 && request.method().as_str().eq_ignore_ascii_case("POST") {
-        REVISION.fetch_add(1, Ordering::SeqCst);
+        bump_revision();
     }
     let plain = value.to_string().into_bytes();
     let (body, nonce) = match auth {
@@ -799,7 +910,7 @@ fn authenticate(
         record_failure(peer);
         return Err(401);
     }
-    let Ok(secret) = B64.decode(&device.secret) else {
+    let Some(secret) = device_secret(&device) else {
         record_failure(peer);
         return Err(401);
     };
@@ -928,21 +1039,45 @@ fn dispatch(
             // 手机把上次看到的版本号放在未参与签名的提示头里；它只影响本次
             // 是否立即返回，读接口本身仍然需要签名鉴权。
             let since = header(&request, "x-lt-since").and_then(|raw| raw.trim().parse::<u64>().ok());
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            loop {
-                let revision = REVISION.load(Ordering::SeqCst);
-                let changed = since.map_or(true, |last| last != revision);
-                if changed || std::time::Instant::now() >= deadline {
-                    respond_json(
-                        request,
-                        200,
-                        Some(auth),
-                        json!({ "revision": revision, "changed": changed }),
-                    );
-                    return;
+            let Some(_waiter) = EventWaiter::enter() else {
+                // 等待名额已满：立即返回「无变化」，避免占满工作线程。
+                respond_json(
+                    request,
+                    200,
+                    Some(auth),
+                    json!({ "revision": current_revision(), "changed": false, "busy": true }),
+                );
+                return;
+            };
+            let signal = change_signal();
+            let mut guard = signal.revision.lock().unwrap_or_else(|e| e.into_inner());
+            let mut revision = *guard;
+            let mut changed = since.map_or(true, |last| last != revision);
+            let deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(EVENT_WAIT_SECS);
+            while !changed {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(400));
+                let (next, status) = signal
+                    .cv
+                    .wait_timeout(guard, remaining)
+                    .unwrap_or_else(|e| e.into_inner());
+                guard = next;
+                revision = *guard;
+                changed = since.map_or(true, |last| last != revision);
+                if status.timed_out() {
+                    break;
+                }
             }
+            drop(guard);
+            respond_json(
+                request,
+                200,
+                Some(auth),
+                json!({ "revision": revision, "changed": changed }),
+            );
         }
         ("GET", "/companion/v1/snapshot") => {
             if !auth.allows("read") {
