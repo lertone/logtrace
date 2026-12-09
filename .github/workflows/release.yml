@@ -84,6 +84,7 @@ jobs:
       - name: 生成校验文件与更新清单
         shell: pwsh
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           $version = (Get-Content agent-workbench/package.json -Raw | ConvertFrom-Json).version
