@@ -6,9 +6,6 @@
 Log Trace_*.exe
 .trae-html-share-packages/
 
-# Generated persona rules (user-specific)
-.trae/rules/logtrace-persona-*.md
-
 # Local agent tool settings
 mobile-app/.claude/
 
