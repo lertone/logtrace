@@ -14,50 +14,20 @@ pub fn push_project_cli(path: &str) -> Result<String, String> {
     Ok(result.message)
 }
 
-/// Remove every Log Trace contract section from a project before the project
-/// disappears from the workbench. Injection records are included so contracts
-/// written for Agents that are no longer listed in `project.agents` are also
-/// cleaned instead of lingering in AGENTS.md / CLAUDE.md.
+/// Remove everything Log Trace wrote into a project before the project
+/// disappears from the workbench: Git guards, injected contract sections and
+/// resident persona rule files. A stale `.git/hooks` guard or an emptied
+/// `.trae/rules/agent-ledger.md` would otherwise keep constraining Agents even
+/// though the project is no longer monitored.
 fn purge_project_contracts(project: &Project) {
-    let prefix = project.path.replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    let mut ids = project.agents.clone();
-    for record in injector::load_records() {
-        let file = record.file.replace('/', "\\").to_lowercase();
-        if file.starts_with(&format!("{prefix}\\")) && !ids.contains(&record.agent_id) {
-            ids.push(record.agent_id);
-        }
-    }
-    for id in ids {
-        let _ = injector::remove_contract(project, &id);
-    }
-    // Resident persona rule files are also Log Trace-owned. Remove both
-    // plain-markdown and Cursor `.mdc` variants so an unregistered project
-    // stops receiving persona text on the next Agent session.
-    for id in project
-        .agents
-        .iter()
-        .chain(
-            injector::load_records()
-                .iter()
-                .filter(|record| {
-                    record
-                        .file
-                        .replace('/', "\\")
-                        .to_lowercase()
-                        .starts_with(&format!("{prefix}\\"))
-                })
-                .map(|record| &record.agent_id),
-        )
-    {
-        for rel in crate::agent_profiles::project_rule_dirs(id) {
-            for ext in ["md", "mdc"] {
-                let file = Path::new(&project.path)
-                    .join(&rel)
-                    .join(format!("logtrace-persona-{}.{ext}", paths::safe_name(id)));
-                let _ = fs::remove_file(file);
-            }
-        }
-    }
+    // Restore the user's original hook when a backup exists, otherwise delete
+    // the guard Log Trace installed.
+    let _ = security::uninstall_hooks(project);
+    // Strip contract blocks from every known instruction file, including files
+    // for Agents that are no longer listed in `project.agents`.
+    let _ = injector::purge_all_contracts(project);
+    // Delete persona rule files across every rule directory we might have used.
+    let _ = injector::purge_persona_rules(project);
 }
 
 #[tauri::command]

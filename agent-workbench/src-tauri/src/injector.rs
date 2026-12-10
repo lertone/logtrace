@@ -1554,8 +1554,93 @@ pub fn remove_contract(project: &Project, agent_id: &str) -> Result<(InjectionRe
         .ok_or_else(|| "目标指令文件不存在或没有契约标记，已放弃自动删除".into())
 }
 
-pub fn cleanup_backups(keep: usize) -> crate::models::CleanupResult {
-    let keep = keep.max(1);
+/// Strip the managed contract block from every instruction file known to the
+/// registry, regardless of which Agents are still listed on the project. Used
+/// when a project leaves the workbench: a leftover file such as
+/// `.trae/rules/agent-ledger.md` would otherwise keep instructing Agents after
+/// the project is gone. Empty files are deleted instead of left behind.
+pub fn purge_all_contracts(project: &Project) -> usize {
+    let mut instructions: Vec<String> = detection::AGENTS
+        .iter()
+        .map(|agent| agent.instruction.to_string())
+        .collect();
+    instructions.push("AGENTS.md".into());
+    instructions.sort();
+    instructions.dedup();
+
+    let mut touched = 0usize;
+    for instruction in instructions {
+        let file = Path::new(&project.path).join(instruction.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let Ok(existing) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let Some((start, end)) = managed_range(&existing) else {
+            continue;
+        };
+        let _ = backup(project, &file);
+        let before = existing[..start].trim_end();
+        let after = existing[end..].trim_start();
+        let mut rest = String::new();
+        if !before.is_empty() {
+            rest.push_str(before);
+        }
+        if !after.is_empty() {
+            if !rest.is_empty() {
+                rest.push_str("\n\n");
+            }
+            rest.push_str(after);
+        }
+        let ok = if rest.trim().is_empty() {
+            fs::remove_file(&file).is_ok()
+        } else {
+            fs::write(&file, format!("{}\n", rest.trim_end())).is_ok()
+        };
+        if ok {
+            touched += 1;
+        }
+    }
+    touched
+}
+
+/// Delete resident persona rule files from every rule directory declared by a
+/// known Agent profile. Registered agents, injection records and the profile
+/// registry are all scanned, so persona text does not survive project removal.
+pub fn purge_persona_rules(project: &Project) -> usize {
+    let prefix = project
+        .path
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase();
+    let mut ids: Vec<String> = project.agents.clone();
+    for record in load_records() {
+        let file = record.file.replace('/', "\\").to_lowercase();
+        if file.starts_with(&format!("{prefix}\\")) {
+            ids.push(record.agent_id);
+        }
+    }
+    for profile in crate::agent_profiles::all() {
+        ids.push(profile.id);
+    }
+    ids.sort();
+    ids.dedup();
+
+    let mut removed = 0usize;
+    for id in ids {
+        for rel in crate::agent_profiles::project_rule_dirs(&id) {
+            for ext in ["md", "mdc"] {
+                let file = Path::new(&project.path)
+                    .join(&rel)
+                    .join(format!("logtrace-persona-{}.{ext}", paths::safe_name(&id)));
+                if fs::remove_file(file).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+    }
+    removed
+}
+
+pub fn cleanup_backups(keep: usize) -> crate::models::CleanupResult {    let keep = keep.max(1);
     let Ok(entries) = fs::read_dir(paths::backups_dir()) else {
         return crate::models::CleanupResult::default();
     };
