@@ -348,6 +348,10 @@ pub struct Config {
     pub relay_remote_port: u16,
     #[serde(default)]
     pub relay_public_url: String,
+    /// True when the relay slot is managed by the built-in official relay.
+    /// Host, port and key are still stored, but the UI only shows a switch.
+    #[serde(default)]
+    pub relay_official: bool,
     /// Optional private mesh address (Tailscale / WireGuard / ZeroTier).
     /// Included in the pairing QR so remote phones can connect without a relay.
     #[serde(default)]
@@ -362,7 +366,7 @@ fn default_companion_port() -> u16 {
 }
 
 fn default_relay_remote_port() -> u16 {
-    18789
+    19000
 }
 
 fn default_gateway_port() -> u16 {
@@ -416,8 +420,9 @@ impl Default for Config {
             relay_host: String::new(),
             relay_user: String::new(),
             relay_key: String::new(),
-            relay_remote_port: 18789,
+            relay_remote_port: 19000,
             relay_public_url: String::new(),
+            relay_official: false,
             mesh_url: String::new(),
             widget_mini: false,
         }

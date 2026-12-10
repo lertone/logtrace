@@ -13,6 +13,7 @@ mod history;
 mod injector;
 mod ledger;
 mod models;
+mod official_relay;
 mod ops;
 mod paths;
 mod permissions;
@@ -155,6 +156,9 @@ pub fn run() {
             ops::check_app_update,
             ops::install_app_update,
             ops::quit_app,
+            official_relay::official_relay_available,
+            official_relay::official_relay_enable,
+            official_relay::official_relay_disable,
             ops::logs_dir_path,
             commands::get_snapshot,
             commands::add_project,

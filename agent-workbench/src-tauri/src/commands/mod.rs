@@ -47,7 +47,7 @@ pub(crate) use project_search::search_project_files_blocking;
 
 /// widget is a small always-on-top surface and must not start agents, push,
 /// commit or rewrite global configuration.
-fn require_main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+pub(crate) fn require_main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
     if window.label() == "main" {
         Ok(())
     } else {

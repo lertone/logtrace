@@ -42,6 +42,8 @@ pub struct RelayStatus {
     pub local_port: u16,
     pub public_url: String,
     pub detail: String,
+    /// 官方中继模式下所有服务器字段都会脱敏，只留一个开关。
+    pub official: bool,
 }
 
 pub fn status() -> RelayStatus {
@@ -54,18 +56,25 @@ pub fn status() -> RelayStatus {
         }
     };
     let local_port = companion_local_port(&config);
+    let official = config.relay_official;
+    let detail = detail_slot()
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
     RelayStatus {
         enabled: config.relay_enabled,
         running,
-        host: config.relay_host,
-        user: config.relay_user,
-        remote_port: config.relay_remote_port,
+        host: if official { "官方中继".into() } else { config.relay_host },
+        user: if official { String::new() } else { config.relay_user },
+        remote_port: if official { 0 } else { config.relay_remote_port },
         local_port,
-        public_url: config.relay_public_url,
-        detail: detail_slot()
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default(),
+        public_url: if official { String::new() } else { config.relay_public_url },
+        detail: if official {
+            if running { "官方中继已连接".into() } else { "官方中继连接中…".into() }
+        } else {
+            detail
+        },
+        official,
     }
 }
 
