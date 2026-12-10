@@ -114,6 +114,8 @@ export function Usage({
   const [providerFilter, setProviderFilter] = useState("");
   const [modelFilter, setModelFilter] = useState("");
   const [report, setReport] = useState<UsageReport | null>(null);
+  // 调用明细可能上千条，默认折叠；否则会把「按项目」等真正要看的模块顶到很下面。
+  const [showCalls, setShowCalls] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -602,18 +604,23 @@ export function Usage({
 
         <div className="section-head">
           <h2>网关调用明细</h2>
-          <span className="muted small">
-            最近 {filteredCalls.length} 次 · 每行是一次上游请求，显示实际 Agent 与模型
-          </span>
+          <div className="row">
+            <span className="muted small">{filteredCalls.length} 次请求，默认折叠</span>
+            {filteredCalls.length > 0 && (
+              <button className="btn sm" onClick={() => setShowCalls((value) => !value)}>
+                {showCalls ? "收起明细" : "展开明细"}
+              </button>
+            )}
+          </div>
         </div>
         {filteredCalls.length === 0 ? (
           <div className="empty">
             <h3>还没有网关调用</h3>
             <p>开启网关接管后，Agent 的每次请求都会记录在这里。</p>
           </div>
-        ) : (
+        ) : !showCalls ? null : (
           <div style={{ display: "grid", gap: 6, marginBottom: 18 }}>
-            {filteredCalls.map((call) => (
+            {filteredCalls.slice(0, 200).map((call) => (
               <div
                 key={call.callId}
                 style={{

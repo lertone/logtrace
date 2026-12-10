@@ -9,12 +9,19 @@ import {
   type ReactNode,
 } from 'react';
 import { AppState, Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { CompanionApi, type PairPayload } from './api';
+import {
+  readPending,
+  writePending,
+  type PendingAction,
+  type PendingInput,
+} from './pending';
 import type { Snapshot } from './types';
 import { paletteFor, type Palette, type ThemeMode } from './theme';
+import { SESSION_KEY, SNAPSHOT_KEY, WIDGET_TAB_KEY } from './keys';
 
-const SESSION_KEY = 'logtrace.session.v2';
 const LEGACY_SESSION_KEY = 'logtrace.session.v1';
 const THEME_KEY = 'logtrace.theme.v1';
 
@@ -54,11 +61,40 @@ interface AppContextValue {
   lastSync: number | null;
   /// Address that actually answered the last request (LAN / mesh / relay).
   activeUrl: string;
+  /// Actions saved offline and waiting for the next successful sync.
+  pending: PendingAction[];
   toggleTheme: () => Promise<void>;
   pair: (payload: PairPayload) => Promise<void>;
   refresh: (silent?: boolean) => Promise<void>;
   act: <T>(run: (api: CompanionApi) => Promise<T>) => Promise<T>;
+  /// Persist an action for replay and show it optimistically in the snapshot.
+  queueAction: (action: PendingInput) => void;
+  /// Optimistically patch the cached snapshot (offline capture / status).
+  patchSnapshot: (update: (snapshot: Snapshot) => Snapshot) => void;
   disconnect: () => Promise<void>;
+}
+
+async function replayPending(client: CompanionApi, action: PendingAction) {
+  switch (action.kind) {
+    case 'capture':
+      await client.capture(action.projectId, action.content, action.noteKind);
+      return;
+    case 'note_status':
+      await client.setNoteStatus(action.noteId, action.done);
+      return;
+    case 'todo_status':
+      await client.setTodoStatus(action.todoId, action.status);
+      return;
+    case 'run':
+      await client.runTodo(action.todoId, action.agentId);
+      return;
+    case 'stop':
+      await client.stopTodo(action.todoId);
+      return;
+    case 'delete_entry':
+      await client.deleteEntry(action.entryId);
+      return;
+  }
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -73,7 +109,69 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState('');
   const [lastSync, setLastSync] = useState<number | null>(null);
   const [activeUrl, setActiveUrl] = useState('');
+  const [pending, setPending] = useState<PendingAction[]>([]);
   const mounted = useRef(true);
+  const pendingRef = useRef<PendingAction[]>([]);
+  const flushing = useRef(false);
+
+  /// Single write path for snapshots: React state, offline cache and the
+  /// Android widget all follow the same data.
+  const applySnapshot = useCallback((next: Snapshot) => {
+    setSnapshot(next);
+    if (Platform.OS !== 'web') {
+      AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(next)).catch(() => {});
+    }
+  }, []);
+
+  const patchSnapshot = useCallback(
+    (update: (current: Snapshot) => Snapshot) => {
+      setSnapshot((current) => {
+        if (!current) return current;
+        const next = update(current);
+        if (Platform.OS !== 'web') {
+          AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(next)).catch(() => {});
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const queueAction = useCallback((action: PendingInput) => {
+    const existing = pendingRef.current;
+    // A note/todo that only exists on the phone has no server id yet. Deleting
+    // it offline should cancel the queued capture instead of queueing an id the
+    // desktop will never know.
+    if (
+      (action.kind === 'delete_entry' && action.entryId.startsWith('local-')) ||
+      (action.kind === 'note_status' && action.noteId.startsWith('local-')) ||
+      ((action.kind === 'todo_status' || action.kind === 'run' || action.kind === 'stop') &&
+        action.todoId.startsWith('local-todo-'))
+    ) {
+      const target =
+        action.kind === 'delete_entry'
+          ? action.entryId
+          : action.kind === 'note_status'
+            ? action.noteId
+            : action.todoId;
+      const kept = existing.filter(
+        (item) => !(item.kind === 'capture' && item.localId === target),
+      );
+      pendingRef.current = kept;
+      setPending(kept);
+      void writePending(kept);
+      return;
+    }
+    const saved = {
+      ...action,
+      id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      at: Date.now(),
+    } as PendingAction;
+    const next = [...existing, saved];
+    pendingRef.current = next;
+    setPending(next);
+    void writePending(next);
+  }, []);
 
   const api = useMemo(
     () =>
@@ -99,7 +197,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (async () => {
       try {
         const { buildWidgetData, writeWidgetData, WIDGET_NAME } = await import('../widget/data');
-        const data = buildWidgetData(snapshot);
+        const tab = (await AsyncStorage.getItem(WIDGET_TAB_KEY)) === 'todos' ? 'todos' : 'notes';
+        const data = buildWidgetData(snapshot, pending.length, tab);
         await writeWidgetData(data);
         if (!alive) return;
         const { requestWidgetUpdate } = await import('react-native-android-widget');
@@ -115,15 +214,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => {
       alive = false;
     };
-  }, [snapshot]);
+  }, [snapshot, pending.length]);
 
   useEffect(() => {
     mounted.current = true;
     (async () => {
       try {
-        const [rawSession, storedTheme] = await Promise.all([
+        const [rawSession, storedTheme, rawSnapshot] = await Promise.all([
           storage.get(SESSION_KEY),
           storage.get(THEME_KEY),
+          Platform.OS === 'web' ? Promise.resolve(null) : AsyncStorage.getItem(SNAPSHOT_KEY),
         ]);
         if (rawSession) {
           const parsed = JSON.parse(rawSession) as Session;
@@ -133,8 +233,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
               altUrls: Array.isArray(parsed.altUrls) ? parsed.altUrls : [],
             });
             setActiveUrl(parsed.baseUrl);
+            // Show the last known data immediately; the event loop will
+            // replace it once the desktop answers.
+            if (rawSnapshot) {
+              try {
+                const cached = JSON.parse(rawSnapshot) as Snapshot;
+                if (cached && Array.isArray(cached.projects)) setSnapshot(cached);
+              } catch {
+                // Ignore a corrupt cache.
+              }
+            }
           }
         }
+        const queued = await readPending();
+        pendingRef.current = queued;
+        setPending(queued);
         // The old global-token session is not accepted by the desktop any more.
         storage.remove(LEGACY_SESSION_KEY).catch(() => {});
         if (storedTheme === 'light' || storedTheme === 'dark') setMode(storedTheme);
@@ -156,7 +269,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         const next = await api.snapshot();
         if (!mounted.current) return;
-        setSnapshot(next);
+        applySnapshot(next);
         setOnline(true);
         setLastSync(Date.now());
         setActiveUrl(api.baseUrl);
@@ -169,8 +282,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (mounted.current) setSyncing(false);
       }
     },
-    [api],
+    [api, applySnapshot],
   );
+
+  // Replay offline actions as soon as the desktop becomes reachable.
+  useEffect(() => {
+    if (!api || !online || pending.length === 0 || flushing.current) return;
+    let cancelled = false;
+    (async () => {
+      flushing.current = true;
+      const queue = [...pendingRef.current];
+      const failed: PendingAction[] = [];
+      for (const action of queue) {
+        try {
+          await replayPending(api, action);
+        } catch {
+          failed.push(action);
+        }
+      }
+      if (cancelled) return;
+      pendingRef.current = failed;
+      setPending(failed);
+      void writePending(failed);
+      if (failed.length !== queue.length) {
+        try {
+          const next = await api.snapshot();
+          if (!cancelled) applySnapshot(next);
+        } catch {
+          // Keep the optimistic copy; the next sync will reconcile.
+        }
+      }
+      flushing.current = false;
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [api, online, pending.length, applySnapshot]);
 
   useEffect(() => {
     if (!api) return;
@@ -190,7 +337,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (result.changed) {
           const next = await api.snapshot();
           if (closed) return;
-          setSnapshot(next);
+          applySnapshot(next);
           setLastSync(Date.now());
           setActiveUrl(api.baseUrl);
         } else {
@@ -222,7 +369,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (timer) clearTimeout(timer);
       subscription.remove();
     };
-  }, [api, refresh]);
+  }, [api, refresh, applySnapshot]);
 
   const pair = useCallback(async (payload: PairPayload) => {
     const primary = payload.urls[0];
@@ -243,12 +390,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
     await storage.set(SESSION_KEY, JSON.stringify(next));
     setSession(next);
-    setSnapshot(first);
+    applySnapshot(first);
     setOnline(true);
     setError('');
     setLastSync(Date.now());
     setActiveUrl(nextApi.baseUrl);
-  }, []);
+  }, [applySnapshot]);
 
   const act = useCallback(
     async <T,>(run: (client: CompanionApi) => Promise<T>) => {
@@ -274,6 +421,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     }
     await storage.remove(SESSION_KEY);
+    if (Platform.OS !== 'web') {
+      AsyncStorage.removeItem(SNAPSHOT_KEY).catch(() => {});
+    }
+    pendingRef.current = [];
+    setPending([]);
+    void writePending([]);
     setSession(null);
     setSnapshot(null);
     setOnline(false);
@@ -300,10 +453,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     error,
     lastSync,
     activeUrl,
+    pending,
     toggleTheme,
     pair,
     refresh,
     act,
+    queueAction,
+    patchSnapshot,
     disconnect,
   };
 
