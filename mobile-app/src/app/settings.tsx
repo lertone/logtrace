@@ -1,12 +1,23 @@
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Btn, Card, Chip, Divider, Screen } from '../components/ui';
+import { Text } from '../components/Text';
+import { Btn, Card, Chip, Divider, Field, Screen, Sheet } from '../components/ui';
 import { timeAgo } from '../lib/format';
 import { useApp } from '../lib/store';
-import { radius } from '../lib/theme';
+import {
+  COLOR_FAMILIES,
+  FONT_OPTIONS,
+  SIZE_OPTIONS,
+  fontFamilyFor,
+  normalizeHex,
+  radius,
+  swatchColors,
+} from '../lib/theme';
 
 function linkKind(url: string): string {
   if (!url) return '未连接';
@@ -25,8 +36,12 @@ function linkKind(url: string): string {
 export default function SettingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { palette, mode, toggleTheme, session, activeUrl, lastSync, disconnect } = useApp();
+  const { palette, appearance, setAppearance, session, activeUrl, lastSync, disconnect } = useApp();
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customHex, setCustomHex] = useState(appearance.custom);
   const currentUrl = activeUrl || session?.baseUrl || '';
+  // 官方中继的地址与端口只用于建连，不显示在界面上，避免截图泄露。
+  const publicRelay = currentUrl !== '' && linkKind(currentUrl).startsWith('公网中转');
 
   const confirmDisconnect = () => {
     Alert.alert(
@@ -54,7 +69,7 @@ export default function SettingsScreen() {
           <View style={styles.kv}>
             <Text style={[styles.k, { color: palette.muted }]}>服务器</Text>
             <Text style={[styles.v, { color: palette.text }]} numberOfLines={1}>
-              {currentUrl || '未连接'}
+              {publicRelay ? '官方中继 · 已加密' : currentUrl || '未连接'}
             </Text>
           </View>
           <View style={styles.kv}>
@@ -64,10 +79,14 @@ export default function SettingsScreen() {
           <View style={styles.kv}>
             <Text style={[styles.k, { color: palette.muted }]}>备用地址</Text>
             <Text style={[styles.v, { color: palette.text }]}>
-              {session?.altUrls?.length ? `${session.altUrls.length} 个` : '无'}
+              {session?.altUrls?.length
+                ? publicRelay
+                  ? '已隐藏'
+                  : `${session.altUrls.length} 个`
+                : '无'}
             </Text>
           </View>
-          {session?.altUrls?.length ? (
+          {!publicRelay && session?.altUrls?.length ? (
             <View style={{ gap: 3 }}>
               {session.altUrls.map((url) => (
                 <Text
@@ -88,48 +107,210 @@ export default function SettingsScreen() {
           </View>
           <Divider />
           <Text style={[styles.hint, { color: palette.faint }]}>
-            请求会签名并加密；中转服务器只能看到密文。
+            请求会签名并加密；中转服务器只能看到密文。公网中转的地址与端口不在界面显示，避免截图泄露。
           </Text>
         </Card>
 
         <Card style={{ marginTop: 12, gap: 12 }}>
           <Text style={[styles.cardTitle, { color: palette.text }]}>外观</Text>
-          <View style={styles.themeRow}>
-            {(['dark', 'light'] as const).map((item) => {
-              const active = mode === item;
+
+          <View style={styles.modeRow}>
+            <Text style={[styles.subLabel, { color: palette.faint }]}>明暗模式</Text>
+            <View
+              style={[
+                styles.modeToggle,
+                { borderColor: palette.border, backgroundColor: palette.surface2 },
+              ]}
+            >
+              {(['dark', 'light'] as const).map((item) => {
+                const active = appearance.mode === item;
+                return (
+                  <Pressable
+                    key={item}
+                    onPress={() => setAppearance({ mode: item })}
+                    style={[styles.modeBtn, active && { backgroundColor: palette.surface }]}
+                  >
+                    <Ionicons
+                      name={item === 'dark' ? 'moon-outline' : 'sunny-outline'}
+                      size={12}
+                      color={active ? palette.text : palette.faint}
+                    />
+                    <Text
+                      style={[
+                        styles.modeLabel,
+                        { color: active ? palette.text : palette.faint },
+                      ]}
+                    >
+                      {item === 'dark' ? '深色' : '浅色'}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <Text style={[styles.subLabel, { color: palette.faint }]}>配色</Text>
+          <View style={styles.swatchRow}>
+            {COLOR_FAMILIES.map((family) => {
+              const { dark, light } = swatchColors(family);
+              const active = appearance.color === family.id;
               return (
                 <Pressable
-                  key={item}
-                  onPress={() => {
-                    if (!active) toggleTheme();
-                  }}
+                  key={family.id}
+                  onPress={() => setAppearance({ color: family.id })}
+                  accessibilityRole="button"
+                  accessibilityLabel={family.name}
+                  accessibilityState={{ selected: active }}
                   style={[
-                    styles.themeOption,
+                    styles.swatchRing,
+                    { borderColor: active ? palette.accent : 'transparent' },
+                  ]}
+                >
+                  <LinearGradient
+                    colors={[dark, dark, light, light] as const}
+                    locations={[0, 0.5, 0.5, 1]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={styles.swatchCircle}
+                  />
+                </Pressable>
+              );
+            })}
+            <Pressable
+              onPress={() => {
+                setCustomHex(appearance.custom);
+                setCustomOpen(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="自定义颜色"
+              style={[
+                styles.swatchRing,
+                { borderColor: appearance.color === 'custom' ? palette.accent : 'transparent' },
+              ]}
+            >
+              <View
+                style={[
+                  styles.swatchCircle,
+                  styles.swatchCustom,
+                  {
+                    backgroundColor:
+                      appearance.color === 'custom' ? appearance.custom : palette.surface3,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="eyedrop-outline"
+                  size={15}
+                  color={appearance.color === 'custom' ? '#ffffff' : palette.muted}
+                />
+              </View>
+            </Pressable>
+          </View>
+
+          <Text style={[styles.subLabel, { color: palette.faint }]}>字体</Text>
+          <View style={styles.choiceRow}>
+            {FONT_OPTIONS.map((option) => {
+              const active = appearance.font === option.id;
+              return (
+                <Pressable
+                  key={option.id}
+                  onPress={() => setAppearance({ font: option.id })}
+                  style={[
+                    styles.choiceChip,
                     {
-                      backgroundColor: active ? palette.accent : palette.surface2,
                       borderColor: active ? palette.accent : palette.border,
+                      backgroundColor: active ? palette.accentSoft : palette.surface2,
                     },
                   ]}
                 >
-                  <Ionicons
-                    name={item === 'dark' ? 'moon-outline' : 'sunny-outline'}
-                    size={15}
-                    color={active ? palette.accentText : palette.muted}
-                  />
                   <Text
-                    style={{
-                      color: active ? palette.accentText : palette.muted,
-                      fontSize: 12,
-                      fontWeight: '600',
-                    }}
+                    style={[
+                      styles.choiceLabel,
+                      {
+                        color: active ? palette.text : palette.muted,
+                        fontFamily: fontFamilyFor({ ...appearance, font: option.id }, 400),
+                      },
+                    ]}
                   >
-                    {item === 'dark' ? '暗色' : '浅色'}
+                    {option.name}
                   </Text>
                 </Pressable>
               );
             })}
           </View>
+
+          <Text style={[styles.subLabel, { color: palette.faint }]}>字号</Text>
+          <View style={styles.choiceRow}>
+            {SIZE_OPTIONS.map((option) => {
+              const active = appearance.size === option.id;
+              return (
+                <Pressable
+                  key={option.id}
+                  onPress={() => setAppearance({ size: option.id })}
+                  style={[
+                    styles.choiceChip,
+                    {
+                      borderColor: active ? palette.accent : palette.border,
+                      backgroundColor: active ? palette.accentSoft : palette.surface2,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.choiceLabel, { color: active ? palette.text : palette.muted }]}>
+                    {option.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text style={[styles.hint, { color: palette.faint }]}>
+            15 套色系 + 自定义颜色；「跟随主题」会按色系自动配对 Avenir 或 Charter。配色与字体只作用于手机。
+          </Text>
         </Card>
+
+        <Sheet
+          visible={customOpen}
+          onClose={() => setCustomOpen(false)}
+          title="自定义颜色"
+        >
+          <View style={{ gap: 10, paddingBottom: 8 }}>
+            <Text style={[styles.hint, { color: palette.faint }]}>
+              输入 #RRGGBB，例如 #3b82f6。手机会据此生成整套深浅配色。
+            </Text>
+            <Field
+              label="颜色值"
+              value={customHex}
+              onChangeText={setCustomHex}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="#3b82f6"
+            />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 16,
+                  backgroundColor: normalizeHex(customHex) ?? palette.surface3,
+                  borderWidth: 1,
+                  borderColor: palette.border,
+                }}
+              />
+              <Text style={{ color: palette.muted, fontSize: 11 }}>
+                {normalizeHex(customHex) ? '有效颜色' : '格式不正确'}
+              </Text>
+            </View>
+            <Btn
+              title="应用颜色"
+              onPress={() => {
+                const hex = normalizeHex(customHex);
+                if (!hex) return;
+                setAppearance({ color: 'custom', custom: hex });
+                setCustomOpen(false);
+              }}
+            />
+          </View>
+        </Sheet>
 
         <Card style={{ marginTop: 12, gap: 8 }}>
           <View style={styles.kv}>
@@ -176,15 +357,49 @@ const styles = StyleSheet.create({
   k: { fontSize: 11.5 },
   v: { fontSize: 12, fontWeight: '500', flexShrink: 1, textAlign: 'right', maxWidth: '72%' },
   hint: { fontSize: 10.5, lineHeight: 16 },
-  themeRow: { flexDirection: 'row', gap: 8 },
-  themeOption: {
-    flex: 1,
-    height: 42,
-    borderRadius: radius.md,
+  subLabel: { fontSize: 10, lineHeight: 14, fontWeight: '600', letterSpacing: 0.06 },
+  modeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  modeToggle: {
+    flexDirection: 'row',
+    gap: 3,
+    padding: 3,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  modeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 26,
+    paddingHorizontal: 9,
+    borderRadius: radius.pill,
+  },
+  modeLabel: { fontSize: 10.5, fontWeight: '600' },
+  swatchRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  swatchRing: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 2,
+    padding: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  swatchCircle: { width: 32, height: 32, borderRadius: 16 },
+  swatchCustom: { alignItems: 'center', justifyContent: 'center' },
+  choiceRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  choiceChip: {
+    height: 30,
+    paddingHorizontal: 10,
+    borderRadius: radius.pill,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    flexDirection: 'row',
-    gap: 6,
   },
+  choiceLabel: { fontSize: 11, fontWeight: '600' },
 });

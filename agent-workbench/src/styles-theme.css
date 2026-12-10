@@ -103,99 +103,7 @@
 
 /* ---------- appearance picker ---------- */
 
-.theme-options {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  max-width: 540px;
-}
-
-.theme-option {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-2);
-  color: var(--text-2);
-  text-align: left;
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
-}
-
-.theme-option:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
-.theme-option.active {
-  border-color: var(--accent);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--accent);
-  color: var(--text);
-}
-
-.theme-swatch {
-  position: relative;
-  width: 58px;
-  height: 40px;
-  flex-shrink: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: 7px;
-  overflow: hidden;
-}
-
-.theme-swatch::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 12px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.28);
-}
-
-.theme-swatch::after {
-  content: "";
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  top: 20px;
-  height: 5px;
-  border-radius: 3px;
-  background: currentColor;
-  box-shadow: 0 9px 0 currentColor;
-  opacity: 0.3;
-}
-
-.theme-swatch.dark {
-  background: #0d0d0d;
-  color: #ededed;
-}
-
-.theme-swatch.dark::before {
-  background: #202020;
-}
-
-.theme-swatch.light {
-  background: #f3f5f8;
-  color: #191c22;
-}
-
-.theme-swatch.light::before {
-  background: #ffffff;
-  border-bottom-color: #dfe2e8;
-}
-
-.theme-option-text strong {
-  display: block;
-  font-size: 12.5px;
-}
-
-.theme-option-text span {
-  display: block;
-  margin-top: 1px;
-  font-size: 10.5px;
-  color: var(--text-3);
-}
+/* （旧的深色/浅色二选一样式已由文件末尾的预设与控件样式取代。） */
 
 /* ---------- usage page: fixed stats + internal scrolling ---------- */
 
@@ -723,4 +631,468 @@
 
 :root[data-theme="light"] .pty-output {
   color: #2c333f;
+}
+
+/* ---------- appearance presets ---------- */
+
+/* 深色预设。默认石墨使用 :root 的变量，其余预设覆盖同名 token。 */
+:root[data-preset="midnight"] {
+  --bg: #0a0f1c;
+  --bg-elev: #0f1526;
+  --bg-sidebar: #101728;
+  --surface: #141c30;
+  --surface-2: #182138;
+  --surface-3: #1d2843;
+  --border: #22304d;
+  --border-strong: #33456a;
+  --text: #e9eefb;
+  --text-2: #a9b6d3;
+  --text-3: #7586a8;
+  --accent: #6ea8fe;
+  --accent-2: #8b7cff;
+  --accent-contrast: #07101f;
+  --accent-soft: rgba(110, 168, 254, 0.14);
+  --ok: #4ade80;
+  --ok-soft: rgba(74, 222, 128, 0.12);
+  --warn: #f0b26b;
+  --warn-soft: rgba(240, 178, 107, 0.13);
+  --danger: #f16d6d;
+  --danger-soft: rgba(241, 109, 109, 0.13);
+  --violet: #a78bfa;
+  --violet-soft: rgba(167, 139, 250, 0.12);
+  --info: #7dd3fc;
+  --info-soft: rgba(125, 211, 252, 0.11);
+  --scroll-thumb: rgba(233, 238, 251, 0.16);
+  --scroll-thumb-hover: rgba(233, 238, 251, 0.28);
+}
+
+:root[data-preset="moss"] {
+  --bg: #0b1210;
+  --bg-elev: #101a16;
+  --bg-sidebar: #101a16;
+  --surface: #14201b;
+  --surface-2: #182620;
+  --surface-3: #1d2d26;
+  --border: #23372e;
+  --border-strong: #335040;
+  --text: #e8f2ec;
+  --text-2: #a8c0b2;
+  --text-3: #748c7f;
+  --accent: #5fd3a1;
+  --accent-2: #34c98c;
+  --accent-contrast: #04231a;
+  --accent-soft: rgba(95, 211, 161, 0.14);
+  --ok: #74e0a8;
+  --ok-soft: rgba(116, 224, 168, 0.12);
+  --warn: #e5b567;
+  --warn-soft: rgba(229, 181, 103, 0.13);
+  --danger: #ef7d72;
+  --danger-soft: rgba(239, 125, 114, 0.13);
+  --violet: #9d8cff;
+  --violet-soft: rgba(157, 140, 255, 0.12);
+  --info: #79c7e8;
+  --info-soft: rgba(121, 199, 232, 0.11);
+  --scroll-thumb: rgba(232, 242, 236, 0.16);
+  --scroll-thumb-hover: rgba(232, 242, 236, 0.28);
+}
+
+:root[data-preset="ember"] {
+  --bg: #141010;
+  --bg-elev: #1a1514;
+  --bg-sidebar: #1a1514;
+  --surface: #211a18;
+  --surface-2: #27201d;
+  --surface-3: #2f2622;
+  --border: #3a2e28;
+  --border-strong: #554238;
+  --text: #f4ece6;
+  --text-2: #c3b0a5;
+  --text-3: #8f7b70;
+  --accent: #f0b26b;
+  --accent-2: #e88b7a;
+  --accent-contrast: #241408;
+  --accent-soft: rgba(240, 178, 107, 0.14);
+  --ok: #6fd39a;
+  --ok-soft: rgba(111, 211, 154, 0.12);
+  --warn: #e5b567;
+  --warn-soft: rgba(229, 181, 103, 0.13);
+  --danger: #ef7d72;
+  --danger-soft: rgba(239, 125, 114, 0.13);
+  --violet: #c39bff;
+  --violet-soft: rgba(195, 155, 255, 0.12);
+  --info: #7fc5e0;
+  --info-soft: rgba(127, 197, 224, 0.11);
+  --scroll-thumb: rgba(244, 236, 230, 0.16);
+  --scroll-thumb-hover: rgba(244, 236, 230, 0.28);
+}
+
+/* 浅色预设。data-theme 仍为 light，沿用现有的浅色结构覆盖规则。 */
+:root[data-preset="blossom"] {
+  --bg: #faf5f6;
+  --bg-elev: #ffffff;
+  --bg-sidebar: #f5ecef;
+  --surface: #fffdfd;
+  --surface-2: #f8f0f2;
+  --surface-3: #f1e5e9;
+  --border: #e9dce1;
+  --border-strong: #d4bfc8;
+  --text: #251d21;
+  --text-2: #5d4a52;
+  --text-3: #8b737d;
+  --accent: #b4546e;
+  --accent-2: #8f4560;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(180, 84, 110, 0.1);
+  --ok: #2e8b5e;
+  --ok-soft: rgba(46, 139, 94, 0.1);
+  --warn: #a0660b;
+  --warn-soft: rgba(160, 102, 11, 0.1);
+  --danger: #c23f32;
+  --danger-soft: rgba(194, 63, 50, 0.09);
+  --violet: #7b5bb5;
+  --violet-soft: rgba(123, 91, 181, 0.09);
+  --info: #4d6b8a;
+  --info-soft: rgba(77, 107, 138, 0.08);
+  --scroll-thumb: rgba(37, 29, 33, 0.16);
+  --scroll-thumb-hover: rgba(37, 29, 33, 0.28);
+}
+
+:root[data-preset="jade"] {
+  --bg: #f2f7f6;
+  --bg-elev: #ffffff;
+  --bg-sidebar: #e9f1ef;
+  --surface: #ffffff;
+  --surface-2: #f3f8f6;
+  --surface-3: #e7f0ec;
+  --border: #d9e5e0;
+  --border-strong: #b9cdc5;
+  --text: #17211e;
+  --text-2: #46564f;
+  --text-3: #74877e;
+  --accent: #1f8a70;
+  --accent-2: #166e59;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(31, 138, 112, 0.1);
+  --ok: #1f8a5a;
+  --ok-soft: rgba(31, 138, 90, 0.1);
+  --warn: #9a6a12;
+  --warn-soft: rgba(154, 106, 18, 0.1);
+  --danger: #c23f32;
+  --danger-soft: rgba(194, 63, 50, 0.09);
+  --violet: #5b57c9;
+  --violet-soft: rgba(91, 87, 201, 0.09);
+  --info: #3f6b74;
+  --info-soft: rgba(63, 107, 116, 0.08);
+  --scroll-thumb: rgba(23, 33, 30, 0.16);
+  --scroll-thumb-hover: rgba(23, 33, 30, 0.28);
+}
+
+/* 字体：只替换界面文字，代码块继续用 --mono。 */
+:root[data-font="yahei"] {
+  --font: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+}
+
+:root[data-font="mono"] {
+  --font: "Cascadia Code", "JetBrains Mono", Consolas, "Microsoft YaHei", monospace;
+}
+
+/* 字号：用页面缩放实现，图标、间距与文字一起放大，避免只放大文字导致错位。 */
+:root[data-size="sm"] {
+  zoom: 0.92;
+}
+
+:root[data-size="lg"] {
+  zoom: 1.08;
+}
+
+:root[data-size="xl"] {
+  zoom: 1.16;
+}
+
+/* ---------- appearance picker ---------- */
+
+.section-sub {
+  margin-bottom: 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.palette-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 10px;
+}
+
+.palette-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.palette-card:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.palette-card.active {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--text);
+}
+
+.palette-preview {
+  position: relative;
+  display: block;
+  height: 52px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+}
+
+.palette-preview .pp-head {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 12px;
+  opacity: 0.85;
+}
+
+.palette-preview .pp-card {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 18px;
+  height: 22px;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+}
+
+.palette-preview .pp-line {
+  height: 4px;
+  border-radius: 2px;
+  flex: 1;
+  opacity: 0.55;
+}
+
+.palette-preview .pp-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.palette-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.palette-meta strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.palette-meta em {
+  font-style: normal;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+
+.palette-meta span {
+  display: block;
+  margin-top: 1px;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.choice-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 104px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.choice-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.choice-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.choice-btn strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: inherit;
+}
+
+.choice-btn span {
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.choice-btn.size-btn {
+  min-width: 64px;
+  align-items: center;
+  gap: 0;
+}
+
+.choice-btn.size-btn strong {
+  line-height: 1.1;
+}
+
+.appearance-note {
+  margin-top: 10px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--text-3);
+}
+
+/* ---------- appearance v2: split color swatches ---------- */
+
+.swatch-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.swatch {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px var(--border-strong), inset 0 0 0 3px var(--surface-2);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.swatch:hover {
+  transform: translateY(-1px) scale(1.04);
+}
+
+.swatch.active {
+  box-shadow:
+    inset 0 0 0 1px var(--border-strong),
+    inset 0 0 0 3px var(--surface-2),
+    0 0 0 2px var(--bg),
+    0 0 0 4px var(--accent);
+}
+
+.swatch.custom {
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  background: repeating-linear-gradient(
+    135deg,
+    var(--surface-2) 0 4px,
+    var(--surface-3) 4px 8px
+  );
+}
+
+.swatch.custom.active {
+  color: var(--text);
+}
+
+.swatch.custom input[type="color"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.mode-toggle {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+
+.mode-toggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.mode-toggle button:hover {
+  color: var(--text);
+}
+
+.mode-toggle button.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), inset 0 0 0 1px var(--border-strong);
+}
+
+.font-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.font-chip {
+  padding: 7px 13px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.font-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.font-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }

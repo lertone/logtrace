@@ -19,11 +19,31 @@ import {
   type PendingInput,
 } from './pending';
 import type { Snapshot } from './types';
-import { paletteFor, type Palette, type ThemeMode } from './theme';
+import {
+  DEFAULT_APPEARANCE,
+  normalizeAppearance,
+  paletteForAppearance,
+  type Appearance,
+  type Palette,
+  type ThemeMode,
+} from './theme';
 import { SESSION_KEY, SNAPSHOT_KEY, WIDGET_TAB_KEY } from './keys';
 
 const LEGACY_SESSION_KEY = 'logtrace.session.v1';
-const THEME_KEY = 'logtrace.theme.v1';
+const LEGACY_THEME_KEY = 'logtrace.theme.v1';
+const APPEARANCE_KEY = 'logtrace.appearance.v2';
+const PREVIOUS_APPEARANCE_KEY = 'logtrace.appearance.v1';
+
+/// 旧版 7 套预设 → 新版色系 + 明暗。
+const LEGACY_PRESET_MAP: Record<string, { color: Appearance['color']; mode: ThemeMode }> = {
+  graphite: { color: 'graphite', mode: 'dark' },
+  midnight: { color: 'midnight', mode: 'dark' },
+  moss: { color: 'moss', mode: 'dark' },
+  ember: { color: 'amber', mode: 'dark' },
+  paper: { color: 'graphite', mode: 'light' },
+  blossom: { color: 'rose', mode: 'light' },
+  jade: { color: 'pine', mode: 'light' },
+};
 
 const storage = {
   get: (key: string): Promise<string | null> =>
@@ -54,6 +74,7 @@ interface AppContextValue {
   snapshot: Snapshot | null;
   palette: Palette;
   mode: ThemeMode;
+  appearance: Appearance;
   loading: boolean;
   syncing: boolean;
   online: boolean;
@@ -63,7 +84,7 @@ interface AppContextValue {
   activeUrl: string;
   /// Actions saved offline and waiting for the next successful sync.
   pending: PendingAction[];
-  toggleTheme: () => Promise<void>;
+  setAppearance: (patch: Partial<Appearance>) => void;
   pair: (payload: PairPayload) => Promise<void>;
   refresh: (silent?: boolean) => Promise<void>;
   act: <T>(run: (api: CompanionApi) => Promise<T>) => Promise<T>;
@@ -98,11 +119,14 @@ async function replayPending(client: CompanionApi, action: PendingAction) {
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
+/// Typography lives in its own context so the ~150 Text nodes in the app do
+/// not re-render every time the desktop pushes a new snapshot.
+const AppearanceContext = createContext<Appearance>(DEFAULT_APPEARANCE);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [mode, setMode] = useState<ThemeMode>('dark');
+  const [appearance, setAppearanceState] = useState<Appearance>(DEFAULT_APPEARANCE);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [online, setOnline] = useState(false);
@@ -185,10 +209,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         : null,
     [session],
   );
-  // The pairing/login experience is always dark; the saved light theme only
+  // The pairing/login experience is always dark; the saved palette only
   // applies after a session exists, so returning to login never renders
   // light-gray copy on a light background.
-  const palette = useMemo(() => paletteFor(session ? mode : 'dark'), [mode, session]);
+  const mode = appearance.mode;
+  const palette = useMemo(
+    () =>
+      paletteForAppearance(
+        session ? appearance : { ...DEFAULT_APPEARANCE, mode: 'dark' },
+      ),
+    [appearance, session],
+  );
 
   // Keep the Android home-screen widget fed with the latest snapshot.
   useEffect(() => {
@@ -220,11 +251,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     mounted.current = true;
     (async () => {
       try {
-        const [rawSession, storedTheme, rawSnapshot] = await Promise.all([
-          storage.get(SESSION_KEY),
-          storage.get(THEME_KEY),
-          Platform.OS === 'web' ? Promise.resolve(null) : AsyncStorage.getItem(SNAPSHOT_KEY),
-        ]);
+        const [rawSession, storedAppearance, previousAppearance, storedTheme, rawSnapshot] =
+          await Promise.all([
+            storage.get(SESSION_KEY),
+            storage.get(APPEARANCE_KEY),
+            storage.get(PREVIOUS_APPEARANCE_KEY),
+            storage.get(LEGACY_THEME_KEY),
+            Platform.OS === 'web' ? Promise.resolve(null) : AsyncStorage.getItem(SNAPSHOT_KEY),
+          ]);
         if (rawSession) {
           const parsed = JSON.parse(rawSession) as Session;
           if (parsed?.baseUrl && parsed?.deviceId && parsed?.secret) {
@@ -250,7 +284,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setPending(queued);
         // The old global-token session is not accepted by the desktop any more.
         storage.remove(LEGACY_SESSION_KEY).catch(() => {});
-        if (storedTheme === 'light' || storedTheme === 'dark') setMode(storedTheme);
+        if (storedAppearance) {
+          try {
+            setAppearanceState(normalizeAppearance(JSON.parse(storedAppearance)));
+          } catch {
+            // Ignore a corrupt appearance value.
+          }
+        } else if (previousAppearance) {
+          try {
+            const parsed = JSON.parse(previousAppearance) as {
+              theme?: string;
+              font?: string;
+              size?: string;
+            };
+            const preset = LEGACY_PRESET_MAP[parsed.theme ?? ''] ?? {
+              color: 'graphite' as const,
+              mode: 'dark' as const,
+            };
+            setAppearanceState({
+              ...DEFAULT_APPEARANCE,
+              color: preset.color,
+              mode: preset.mode,
+              size: (['sm', 'md', 'lg', 'xl'] as const).includes(
+                parsed.size as 'sm' | 'md' | 'lg' | 'xl',
+              )
+                ? (parsed.size as Appearance['size'])
+                : 'md',
+            });
+          } catch {
+            // Ignore a corrupt appearance value.
+          }
+        } else if (storedTheme === 'light' || storedTheme === 'dark') {
+          setAppearanceState({
+            ...DEFAULT_APPEARANCE,
+            mode: storedTheme,
+          });
+        }
       } catch {
         // Corrupt storage should never block the app.
       } finally {
@@ -435,11 +504,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setActiveUrl('');
   }, [api]);
 
-  const toggleTheme = useCallback(async () => {
-    const next = mode === 'dark' ? 'light' : 'dark';
-    setMode(next);
-    await storage.set(THEME_KEY, next);
-  }, [mode]);
+  const setAppearance = useCallback((patch: Partial<Appearance>) => {
+    setAppearanceState((current) => {
+      const next = { ...current, ...patch };
+      storage.set(APPEARANCE_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  }, []);
 
   const value: AppContextValue = {
     session,
@@ -447,6 +518,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     snapshot,
     palette,
     mode,
+    appearance,
     loading,
     syncing,
     online,
@@ -454,7 +526,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     lastSync,
     activeUrl,
     pending,
-    toggleTheme,
+    setAppearance,
     pair,
     refresh,
     act,
@@ -463,7 +535,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     disconnect,
   };
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return (
+    <AppearanceContext.Provider value={appearance}>
+      <AppContext.Provider value={value}>{children}</AppContext.Provider>
+    </AppearanceContext.Provider>
+  );
+}
+
+export function useAppearance(): Appearance {
+  return useContext(AppearanceContext);
 }
 
 export function useApp(): AppContextValue {

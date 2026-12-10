@@ -181,6 +181,16 @@ export default function App() {
     };
   }, [refresh]);
 
+  // 第二次启动被单实例插件拦截时，已有窗口会被聚焦，并给用户一个明确提示。
+  useEffect(() => {
+    const unlisten = listen<[string[], string]>("second-instance", () => {
+      notify("ok", "Log Trace 已在运行，已切换到当前窗口");
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [notify]);
+
   useEffect(() => {
     const unlisten = listen<{ id: string; project: string; content: string }>(
       "todo-supervised-done",
@@ -354,12 +364,13 @@ export default function App() {
   if (!snapshot) {
     return (
       <div className="loading-screen">
-        <div className="loading-logo">
-          <svg width="22" height="22" viewBox="0 0 20 20" fill="none">
-            <path d="M4 15.5V11" stroke="white" strokeWidth="2" strokeLinecap="round" />
-            <path d="M10 15.5V7" stroke="white" strokeWidth="2" strokeLinecap="round" />
-            <path d="M16 15.5V4" stroke="white" strokeWidth="2" strokeLinecap="round" />
-          </svg>
+        <div className="loading-brand">
+          <div className="loading-mark" aria-hidden>
+            <i />
+            <i />
+            <i />
+          </div>
+          <div className="loading-word">Log Trace</div>
         </div>
         {error ? (
           <div style={{ textAlign: "center", maxWidth: 480 }}>
@@ -370,7 +381,12 @@ export default function App() {
             </button>
           </div>
         ) : (
-          <span>正在读取本地账本…</span>
+          <>
+            <div className="loading-track" aria-hidden>
+              <i />
+            </div>
+            <span className="loading-hint">正在读取本地账本…</span>
+          </>
         )}
       </div>
     );

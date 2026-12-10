@@ -157,7 +157,14 @@ export function Widget() {
       {expanded && (
         <div className="island-panel">
           <div className="island-panel-head">
-            <span className="island-panel-title">速记</span>
+            <div className="island-brand-row">
+              <span className="island-brand" aria-hidden>
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="island-panel-title">速记</span>
+            </div>
             <div className="island-head-actions">
               <button
                 className="island-icon-btn"

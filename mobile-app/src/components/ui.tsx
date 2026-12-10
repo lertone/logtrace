@@ -8,13 +8,13 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Text,
   TextInput,
   View,
   type StyleProp,
   type TextInputProps,
   type ViewStyle,
 } from 'react-native';
+import { Text } from './Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   createContext,
@@ -27,7 +27,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useApp } from '../lib/store';
-import { radius, space } from '../lib/theme';
+import { radius, space, fontScaleFor } from '../lib/theme';
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
 
@@ -288,7 +288,7 @@ export function Field({
   style,
   ...props
 }: TextInputProps & { label?: string; style?: StyleProp<ViewStyle> }) {
-  const { palette } = useApp();
+  const { palette, appearance } = useApp();
   return (
     <View style={[{ gap: 6 }, style]}>
       {label ? <Text style={[styles.fieldLabel, { color: palette.muted }]}>{label}</Text> : null}
@@ -300,6 +300,7 @@ export function Field({
             backgroundColor: palette.surface2,
             borderColor: palette.border,
             color: palette.text,
+            fontSize: 14 * fontScaleFor(appearance.size),
           },
         ]}
         {...props}

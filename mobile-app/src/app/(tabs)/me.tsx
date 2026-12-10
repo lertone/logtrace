@@ -2,7 +2,8 @@ import { Ionicons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import type { ComponentProps } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
+import { Text } from '../../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Card, Chip, Divider, Screen } from '../../components/ui';
 import { useApp } from '../../lib/store';
@@ -25,7 +26,7 @@ export default function MeScreen() {
             icon={online ? 'radio-outline' : 'cloud-offline-outline'}
           />
           <Text style={[styles.statusHint, { color: palette.faint }]}>
-            连接与主题都在设置里
+            连接与外观都在设置里
           </Text>
         </View>
 
@@ -58,7 +59,7 @@ export default function MeScreen() {
           <MenuRow
             icon="settings-outline"
             title="设置"
-            hint="连接方式、备用地址、深浅色与关于"
+            hint="连接方式、配色与字体、关于"
             onPress={() => router.push('/settings')}
           />
         </Card>

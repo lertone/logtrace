@@ -13,6 +13,7 @@ import {
   Lock,
   MonitorUp,
   Moon,
+  Pipette,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -43,7 +44,16 @@ import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { ContractModal } from "../components/ContractModal";
 import { shortPath, copyText } from "../lib/format";
-import { readTheme, saveTheme, type Theme } from "../lib/theme";
+import {
+  COLOR_FAMILIES,
+  FONT_OPTIONS,
+  SIZE_OPTIONS,
+  fontStackFor,
+  readAppearance,
+  saveAppearance,
+  swatchColors,
+  type Appearance,
+} from "../lib/theme";
 import { useAssistant } from "../lib/assistant-store";
 
 function fmtSize(bytes: number): string {
@@ -228,7 +238,7 @@ export function Settings({
   notify: (kind: "ok" | "error" | "info", message: string) => void;
 }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
-  const [theme, setTheme] = useState<Theme>(readTheme);
+  const [appearance, setAppearance] = useState<Appearance>(readAppearance);
   const [draft, setDraft] = useState<Config>(snapshot.config);
   const [saving, setSaving] = useState(false);
   const [gh, setGh] = useState<GithubConfigView | null>(null);
@@ -520,6 +530,9 @@ export function Settings({
     return "公网中转";
   };
 
+  /// 公网中转地址只用于二维码，界面上不显示，避免截图暴露服务器与端口。
+  const maskUrl = (url: string) => (urlKind(url) === "公网中转" ? "官方中继 · 已加密" : url);
+
   const peerLabel = (peer?: string): string => {
     if (!peer) return "未连接";
     if (peer === "127.0.0.1" || peer === "::1" || peer === "local") {
@@ -571,11 +584,12 @@ export function Settings({
   const fmtDeviceTime = (value: number): string =>
     value > 0 ? new Date(value).toLocaleString() : "从未";
 
-  const chooseTheme = async (next: Theme) => {
-    setTheme(next);
-    saveTheme(next);
+  const chooseAppearance = async (patch: Partial<Appearance>) => {
+    const next = { ...appearance, ...patch };
+    setAppearance(next);
+    saveAppearance(next);
     try {
-      await api.setWindowTheme(next);
+      await api.setWindowTheme(next.mode);
     } catch {
       // 标题栏颜色同步失败不影响页面主题。
     }
@@ -1713,7 +1727,7 @@ export function Settings({
                               地址：
                               {pairing.urls.map((url) => (
                                 <div key={url} className="mono" style={{ wordBreak: "break-all" }}>
-                                  [{urlKind(url)}] {url}
+                                  [{urlKind(url)}] {maskUrl(url)}
                                 </div>
                               ))}
                             </div>
@@ -2582,40 +2596,111 @@ export function Settings({
                   <span className="chip muted">立即生效</span>
                 </div>
                 <div className="panel-body">
-                  <div className="theme-options">
-                    <button
-                      type="button"
-                      className={`theme-option${theme === "dark" ? " active" : ""}`}
-                      onClick={() => chooseTheme("dark")}
-                      aria-pressed={theme === "dark"}
-                    >
-                      <span className="theme-swatch dark" aria-hidden />
-                      <span className="theme-option-text">
-                        <strong>
-                          <Moon size={12} style={{ marginRight: 5, verticalAlign: -1 }} />
-                          深色
-                        </strong>
-                        <span>默认的深灰工作台</span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`theme-option${theme === "light" ? " active" : ""}`}
-                      onClick={() => chooseTheme("light")}
-                      aria-pressed={theme === "light"}
-                    >
-                      <span className="theme-swatch light" aria-hidden />
-                      <span className="theme-option-text">
-                        <strong>
-                          <Sun size={12} style={{ marginRight: 5, verticalAlign: -1 }} />
-                          白色
-                        </strong>
-                        <span>浅色背景，适合白天</span>
-                      </span>
-                    </button>
+                  <div
+                    className="row"
+                    style={{ justifyContent: "space-between", alignItems: "center", gap: 12 }}
+                  >
+                    <div className="section-sub" style={{ margin: 0 }}>
+                      明暗模式
+                    </div>
+                    <div className="mode-toggle">
+                      <button
+                        type="button"
+                        className={appearance.mode === "dark" ? "active" : ""}
+                        onClick={() => chooseAppearance({ mode: "dark" })}
+                        aria-pressed={appearance.mode === "dark"}
+                      >
+                        <Moon size={12} /> 深色
+                      </button>
+                      <button
+                        type="button"
+                        className={appearance.mode === "light" ? "active" : ""}
+                        onClick={() => chooseAppearance({ mode: "light" })}
+                        aria-pressed={appearance.mode === "light"}
+                      >
+                        <Sun size={12} /> 浅色
+                      </button>
+                    </div>
                   </div>
-                  <p className="muted small" style={{ marginTop: 10, lineHeight: 1.7 }}>
-                    主题会同时应用到页面和 Windows 标题栏，并记住你的选择。
+
+                  <div className="section-sub" style={{ marginTop: 18 }}>
+                    配色
+                  </div>
+                  <div className="swatch-grid">
+                    {COLOR_FAMILIES.map((family) => {
+                      const { dark, light } = swatchColors(family);
+                      const active = appearance.color === family.id;
+                      return (
+                        <button
+                          key={family.id}
+                          type="button"
+                          className={`swatch${active ? " active" : ""}`}
+                          style={{
+                            background: `linear-gradient(135deg, ${dark} 0 50%, ${light} 50% 100%)`,
+                          }}
+                          title={`${family.name} · 深色 / 浅色`}
+                          aria-label={family.name}
+                          aria-pressed={active}
+                          onClick={() => chooseAppearance({ color: family.id })}
+                        />
+                      );
+                    })}
+                    <label
+                      className={`swatch custom${appearance.color === "custom" ? " active" : ""}`}
+                      title="自定义颜色"
+                    >
+                      <Pipette size={15} />
+                      <input
+                        type="color"
+                        value={appearance.custom}
+                        aria-label="自定义颜色"
+                        onChange={(event) =>
+                          chooseAppearance({ color: "custom", custom: event.target.value })
+                        }
+                      />
+                    </label>
+                  </div>
+
+                  <div className="section-sub" style={{ marginTop: 18 }}>
+                    字体
+                  </div>
+                  <div className="font-chips">
+                    {FONT_OPTIONS.map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        className={`font-chip${appearance.font === option.id ? " active" : ""}`}
+                        style={{ fontFamily: fontStackFor({ ...appearance, font: option.id }) }}
+                        onClick={() => chooseAppearance({ font: option.id })}
+                        aria-pressed={appearance.font === option.id}
+                        title={option.desc}
+                      >
+                        {option.name}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="section-sub" style={{ marginTop: 18 }}>
+                    字号
+                  </div>
+                  <div className="choice-row">
+                    {SIZE_OPTIONS.map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        className={`choice-btn size-btn${appearance.size === option.id ? " active" : ""}`}
+                        onClick={() => chooseAppearance({ size: option.id })}
+                        aria-pressed={appearance.size === option.id}
+                      >
+                        <strong style={{ fontSize: `${(14 * option.zoom) / 100}px` }}>Aa</strong>
+                        <span>{option.name}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <p className="appearance-note">
+                    15 套色系 + 自定义强调色，深色与浅色可自由组合；「跟随主题」会按色系自动配对
+                    Avenir 或 Charter。字号为整页缩放，Windows 标题栏只跟随深色 / 浅色。
                   </p>
                 </div>
               </section>

@@ -40,6 +40,17 @@ pub use commands::push_project_cli;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 同一 AppID 只允许一个实例，跨版本生效：0.11.0 运行时再启动 0.11.1
+        // 也只会聚焦已有窗口，不会出现两个账本同时写盘。放在最前面，
+        // 确保后续插件初始化前就完成实例检查。
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            let _ = app.emit("second-instance", (argv, cwd));
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())

@@ -156,9 +156,9 @@ export function Sidebar({
       <div className="brand">
         <div className="brand-mark">
           <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-            <path d="M4 15.5V11" stroke="white" strokeWidth="2" strokeLinecap="round" />
-            <path d="M10 15.5V7" stroke="white" strokeWidth="2" strokeLinecap="round" />
-            <path d="M16 15.5V4" stroke="white" strokeWidth="2" strokeLinecap="round" />
+            <path d="M4 15.5V11" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            <path d="M10 15.5V7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            <path d="M16 15.5V4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
           </svg>
         </div>
         <div className="brand-text">

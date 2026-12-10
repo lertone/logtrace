@@ -1,11 +1,18 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { useFonts } from 'expo-font';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppProvider, useApp } from '../lib/store';
 import { DetailProvider, ToastProvider } from '../components/ui';
 import { QuickCaptureFab } from '../components/QuickCapture';
 
 export default function RootLayout() {
+  // Avenir 的开放替代：Poppins 随包内置，保证 Windows 与 Android 都有几何无衬线。
+  const [fontsLoaded, fontError] = useFonts({
+    Poppins: require('../../assets/fonts/Poppins-Regular.ttf'),
+    'Poppins-SemiBold': require('../../assets/fonts/Poppins-SemiBold.ttf'),
+  });
+  if (!fontsLoaded && !fontError) return null;
   return (
     <SafeAreaProvider>
       <AppProvider>
@@ -21,10 +28,10 @@ export default function RootLayout() {
 }
 
 function RootNavigator() {
-  const { palette } = useApp();
+  const { palette, mode } = useApp();
   return (
     <>
-      <StatusBar style={palette.bg === '#0d0d0d' ? 'light' : 'dark'} />
+      <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
       <Stack
         screenOptions={{
           headerStyle: { backgroundColor: palette.bg },

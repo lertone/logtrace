@@ -69,6 +69,18 @@ export async function invoke<T = unknown>(command: string): Promise<T> {
   if (command === "get_usage_report") return [] as T;
   if (command === "list_skills") return [] as T;
   if (command === "list_persona_pools") return [] as T;
+  if (command === "companion_devices") return [] as T;
+  if (command === "github_config") {
+    return {
+      tokenSet: false,
+      tokenHint: "",
+      syncRepo: "",
+      login: "",
+      mode: "",
+      ghAvailable: false,
+      ghLogin: "",
+    } as T;
+  }
   return null as T;
 }
 

@@ -113,7 +113,39 @@ export function LogTraceWidget({ data }: { data: WidgetData | null }) {
               justifyContent: 'center',
             }}
           >
-            <TextWidget text="LT" style={{ fontSize: 8.5, fontWeight: '800', color: '#111111' }} />
+            <FlexWidget
+              style={{
+                flexDirection: 'row',
+                alignItems: 'flex-end',
+                flexGap: 2,
+                height: 11,
+              }}
+            >
+              <FlexWidget
+                style={{
+                  width: 2.5,
+                  height: 5.5,
+                  borderRadius: 1.5,
+                  backgroundColor: '#111111',
+                }}
+              />
+              <FlexWidget
+                style={{
+                  width: 2.5,
+                  height: 8,
+                  borderRadius: 1.5,
+                  backgroundColor: '#111111',
+                }}
+              />
+              <FlexWidget
+                style={{
+                  width: 2.5,
+                  height: 10.5,
+                  borderRadius: 1.5,
+                  backgroundColor: '#111111',
+                }}
+              />
+            </FlexWidget>
           </FlexWidget>
           <TextWidget
             text="Log Trace"
