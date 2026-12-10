@@ -23,7 +23,19 @@ import type { LedgerEntry } from '../../lib/types';
 export default function OverviewScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { api, snapshot, palette, online, syncing, refresh, lastSync, error } = useApp();
+  const {
+    api,
+    snapshot,
+    palette,
+    online,
+    syncing,
+    refresh,
+    lastSync,
+    error,
+    pending,
+    queueAction,
+    patchSnapshot,
+  } = useApp();
   const { show } = useToast();
   const { open: openDetail } = useDetail();
   const [noteText, setNoteText] = useState('');
@@ -85,10 +97,41 @@ export default function OverviewScreen() {
     .forEach((entry) => noteDone.set(String(entry.todoId), entry.status === 'done'));
 
   const submitNote = async () => {
-    if (!api || !noteText.trim()) return;
+    const text = noteText.trim();
+    if (!text) return;
+    if (!api) return;
+    if (!online) {
+      // Offline notepad: show it locally and replay the capture on reconnect.
+      const id = `local-${Date.now()}`;
+      const now = new Date().toISOString();
+      patchSnapshot((current) => ({
+        ...current,
+        entries: [
+          {
+            id,
+            kind: 'quick_note',
+            timestamp: now,
+            project: '',
+            agent: '',
+            summary: text,
+            versionTag: '',
+            filesTouched: [],
+            nextStep: '',
+            message: '',
+            content: text,
+            source: 'phone-offline',
+          },
+          ...current.entries,
+        ],
+      }));
+      queueAction({ kind: 'capture', projectId: '', content: text, noteKind: 'quick_note', localId: id });
+      setNoteText('');
+      show('已离线保存，联网后自动同步', 'ok');
+      return;
+    }
     setSavingNote(true);
     try {
-      await api.capture('', noteText.trim(), 'quick_note');
+      await api.capture('', text, 'quick_note');
       setNoteText('');
       await refresh(true);
       show('已速记', 'ok');
@@ -101,9 +144,37 @@ export default function OverviewScreen() {
 
   const toggleNote = async (note: LedgerEntry) => {
     if (!api) return;
+    const nextDone = !noteDone.get(note.id);
+    if (!online) {
+      patchSnapshot((current) => ({
+        ...current,
+        entries: [
+          ...current.entries,
+          {
+            id: `local-status-${note.id}-${Date.now()}`,
+            kind: 'note_update',
+            timestamp: new Date().toISOString(),
+            project: '',
+            agent: '',
+            summary: '',
+            versionTag: '',
+            filesTouched: [],
+            nextStep: '',
+            message: '',
+            content: '',
+            source: 'phone-offline',
+            todoId: note.id,
+            status: nextDone ? 'done' : 'open',
+          },
+        ],
+      }));
+      queueAction({ kind: 'note_status', noteId: note.id, done: nextDone });
+      show('已离线标记，联网后同步', 'ok');
+      return;
+    }
     setNoteBusy(note.id);
     try {
-      await api.setNoteStatus(note.id, !noteDone.get(note.id));
+      await api.setNoteStatus(note.id, nextDone);
       await refresh(true);
     } catch (e) {
       show(e instanceof Error ? e.message : String(e), 'error');
@@ -114,6 +185,15 @@ export default function OverviewScreen() {
 
   const removeNote = async (note: LedgerEntry) => {
     if (!api) return;
+    if (!online) {
+      patchSnapshot((current) => ({
+        ...current,
+        entries: current.entries.filter((entry) => entry.id !== note.id),
+      }));
+      queueAction({ kind: 'delete_entry', entryId: note.id });
+      show('已离线删除，联网后同步', 'ok');
+      return;
+    }
     setNoteBusy(note.id);
     try {
       await api.deleteEntry(note.id);
@@ -156,6 +236,13 @@ export default function OverviewScreen() {
         {!online && error ? (
           <Card style={{ marginTop: 14, borderColor: palette.warn }}>
             <Text style={{ color: palette.warn, fontSize: 12 }}>{error}</Text>
+          </Card>
+        ) : null}
+        {pending.length > 0 ? (
+          <Card style={{ marginTop: 10, borderColor: palette.warn }}>
+            <Text style={{ color: palette.warn, fontSize: 11.5 }}>
+              离线保存了 {pending.length} 条，联网后会自动同步
+            </Text>
           </Card>
         ) : null}
 
@@ -301,7 +388,7 @@ export default function OverviewScreen() {
               })}
             </View>
           ) : null}
-          {deletedNote ? (
+          {deletedNote && online ? (
             <View
               style={[
                 styles.noteItem,

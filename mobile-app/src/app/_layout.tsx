@@ -43,6 +43,7 @@ function RootNavigator() {
         <Stack.Screen name="skills" options={{ title: '技能' }} />
         <Stack.Screen name="ledger" options={{ title: '账本' }} />
         <Stack.Screen name="settings" options={{ title: '设置' }} />
+        <Stack.Screen name="capture" options={{ title: '快速登记', presentation: 'modal' }} />
       </Stack>
     </>
   );
