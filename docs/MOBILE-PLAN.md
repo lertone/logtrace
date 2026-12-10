@@ -21,8 +21,8 @@
 - 页面：配对、概览、项目、项目详情、待办（速记/启动/停止/完成）、审批（批准/拒绝）、我的、人设与记忆（池/Agent 分配/文件编辑）、技能（新建/编辑/分配）、账本。
 - 数据：`/companion/v1/snapshot` 8 秒轮询 + 下拉刷新；动作走 companion API，桌面端仍是唯一数据源。
 - companion API 扩展：`/todo/status`、`/proposal`、`/personas`、`/persona/pool/*`、`/persona/assign|read|save|delete`、`/skills`、`/skill/save|assign|delete`。
-- 公网：服务器 `8443` + 自签 CA/证书 + Android network-security-config（CA 信任 + SPKI pin）；开发期可先用 Cloudflare quick tunnel。
-- 状态：Expo Web 端和 Huawei DNN-AN00（Android 16）真机均已跑通全部页面与核心操作；Android release APK（arm64，测试签名）已安装；公网 Cloudflare tunnel 验证通过；腾讯云安全组尚未放行 TCP 8443。
+- 公网：支持自建 SSH 中继；官方中继的地址、端口与证书只在构建时注入，仓库内不保存任何服务器信息。
+- 状态：Expo Web 端和 Huawei DNN-AN00（Android 16）真机均已跑通全部页面与核心操作；Android release APK（arm64，测试签名）已安装。
 
 ## 一、先回答：relay 会不会看到内容
 
