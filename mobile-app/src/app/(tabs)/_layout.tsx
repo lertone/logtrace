@@ -22,11 +22,11 @@ export default function TabsLayout() {
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: palette.text,
+        tabBarActiveTintColor: palette.accent,
         tabBarInactiveTintColor: palette.faint,
         tabBarStyle: {
-          backgroundColor: palette.bgElev,
-          borderTopColor: palette.border,
+          backgroundColor: palette.panelTint,
+          borderTopColor: palette.accentLine,
           borderTopWidth: 1,
           height: 58 + insets.bottom,
           paddingTop: 6,

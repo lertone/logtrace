@@ -45,6 +45,10 @@ export interface Palette {
   accent: string;
   accentText: string;
   accentSoft: string;
+  accentTint: string;
+  accentLine: string;
+  panelTint: string;
+  navActive: string;
   ok: string;
   okSoft: string;
   warn: string;
@@ -211,23 +215,27 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
   const neutral = sat < 10;
 
   if (mode === 'dark') {
-    const accent = neutral ? hsl(hue, 6, 90) : hsl(hue, Math.min(70, sat * 1.25), 64);
+    const accent = neutral ? hsl(hue, 6, 90) : hsl(hue, Math.min(78, sat * 1.4), 64);
     const text = hsl(hue, sat * 0.12, 93);
     return {
-      bg: hsl(hue, sat * 0.15, 4.5),
-      bgElev: hsl(hue, sat * 0.18, 7),
-      bgSidebar: hsl(hue, sat * 0.18, 7.6),
-      surface: hsl(hue, sat * 0.2, 10.2),
-      surface2: hsl(hue, sat * 0.22, 12.6),
-      surface3: hsl(hue, sat * 0.24, 15.8),
-      border: hsl(hue, sat * 0.26, 18.6),
-      borderStrong: hsl(hue, sat * 0.3, 26),
+      bg: hsl(hue, sat * 0.42, 5.4),
+      bgElev: hsl(hue, sat * 0.48, 7.6),
+      bgSidebar: hsl(hue, sat * 0.55, 8.6),
+      surface: hsl(hue, sat * 0.52, 11),
+      surface2: hsl(hue, sat * 0.58, 13.8),
+      surface3: hsl(hue, sat * 0.64, 17.4),
+      border: hsl(hue, sat * 0.7, 21.5),
+      borderStrong: hsl(hue, sat * 0.78, 30.5),
       text,
       muted: hsl(hue, sat * 0.1, 70),
       faint: hsl(hue, sat * 0.1, 48),
       accent,
       accentText: neutral ? hsl(hue, 10, 7) : hsl(hue, Math.min(60, sat), 7),
-      accentSoft: rgba(accent, 0.14),
+      accentSoft: rgba(accent, 0.16),
+      accentTint: rgba(accent, 0.09),
+      accentLine: rgba(accent, 0.5),
+      panelTint: hsl(hue, sat * 0.6, 6.6),
+      navActive: hsl(hue, sat * 0.75, 18.5),
       ok: '#4ade80',
       okSoft: 'rgba(74,222,128,0.12)',
       warn: '#e0a33c',
@@ -242,22 +250,26 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
     };
   }
 
-  const accent = neutral ? hsl(hue, 8, 14) : hsl(hue, sat * 0.95, 40);
+  const accent = neutral ? hsl(hue, 8, 14) : hsl(hue, sat * 0.95, 38);
   return {
-    bg: hsl(hue, sat * 0.5, 97),
+    bg: hsl(hue, sat * 0.62, 96.4),
     bgElev: '#ffffff',
-    bgSidebar: hsl(hue, sat * 0.45, 94),
+    bgSidebar: hsl(hue, sat * 0.6, 93.2),
     surface: '#ffffff',
-    surface2: hsl(hue, sat * 0.45, 96.5),
-    surface3: hsl(hue, sat * 0.42, 92),
-    border: hsl(hue, sat * 0.35, 88),
-    borderStrong: hsl(hue, sat * 0.3, 76),
+    surface2: hsl(hue, sat * 0.56, 96),
+    surface3: hsl(hue, sat * 0.56, 91),
+    border: hsl(hue, sat * 0.5, 85.5),
+    borderStrong: hsl(hue, sat * 0.46, 71),
     text: hsl(hue, sat * 0.45, 9),
     muted: hsl(hue, sat * 0.25, 32),
     faint: hsl(hue, sat * 0.18, 50),
     accent,
     accentText: '#ffffff',
-    accentSoft: rgba(accent, 0.1),
+    accentSoft: rgba(accent, 0.11),
+    accentTint: rgba(accent, 0.07),
+    accentLine: rgba(accent, 0.45),
+    panelTint: hsl(hue, sat * 0.58, 94.8),
+    navActive: hsl(hue, sat * 0.72, 89),
     ok: '#178a4f',
     okSoft: 'rgba(23,138,79,0.1)',
     warn: '#a0660b',

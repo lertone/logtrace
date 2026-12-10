@@ -166,28 +166,33 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
   const neutral = sat < 10;
 
   if (mode === "dark") {
-    const accent = neutral ? hsl(hue, 6, 90) : hsl(hue, Math.min(70, sat * 1.25), 64);
+    const accent = neutral ? hsl(hue, 6, 90) : hsl(hue, Math.min(78, sat * 1.4), 64);
     const accentStrong = neutral
       ? hsl(hue, 5, 74)
-      : hsl(hue + 28, Math.min(70, sat * 1.2), 66);
+      : hsl(hue + 28, Math.min(78, sat * 1.35), 66);
     const accentText = neutral ? hsl(hue, 10, 7) : hsl(hue, Math.min(60, sat), 7);
     const text = hsl(hue, sat * 0.12, 93);
     return {
-      bg: hsl(hue, sat * 0.15, 4.5),
-      "bg-elev": hsl(hue, sat * 0.18, 7),
-      "bg-sidebar": hsl(hue, sat * 0.18, 7.6),
-      surface: hsl(hue, sat * 0.2, 10.2),
-      "surface-2": hsl(hue, sat * 0.22, 12.6),
-      "surface-3": hsl(hue, sat * 0.24, 15.8),
-      border: hsl(hue, sat * 0.26, 18.6),
-      "border-strong": hsl(hue, sat * 0.3, 26),
+      bg: hsl(hue, sat * 0.42, 5.4),
+      "bg-elev": hsl(hue, sat * 0.48, 7.6),
+      "bg-sidebar": hsl(hue, sat * 0.55, 8.6),
+      surface: hsl(hue, sat * 0.52, 11),
+      "surface-2": hsl(hue, sat * 0.58, 13.8),
+      "surface-3": hsl(hue, sat * 0.64, 17.4),
+      border: hsl(hue, sat * 0.7, 21.5),
+      "border-strong": hsl(hue, sat * 0.78, 30.5),
       text,
       "text-2": hsl(hue, sat * 0.1, 70),
       "text-3": hsl(hue, sat * 0.1, 48),
       accent,
       "accent-2": accentStrong,
       "accent-contrast": accentText,
-      "accent-soft": rgba(accent, 0.14),
+      "accent-soft": rgba(accent, 0.16),
+      "accent-tint": rgba(accent, 0.09),
+      "accent-line": rgba(accent, 0.5),
+      "panel-tint": hsl(hue, sat * 0.6, 6.6),
+      "nav-active": hsl(hue, sat * 0.75, 18.5),
+      glow: rgba(accent, 0.2),
       ok: "#4ade80",
       "ok-soft": "rgba(74, 222, 128, 0.12)",
       warn: "#e0a33c",
@@ -204,24 +209,29 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
     };
   }
 
-  const accent = neutral ? hsl(hue, 8, 14) : hsl(hue, sat * 0.95, 40);
-  const accentStrong = neutral ? hsl(hue, 8, 24) : hsl(hue + 16, sat * 0.95, 46);
+  const accent = neutral ? hsl(hue, 8, 14) : hsl(hue, sat * 0.95, 38);
+  const accentStrong = neutral ? hsl(hue, 8, 24) : hsl(hue + 16, sat * 0.95, 44);
   return {
-    bg: hsl(hue, sat * 0.5, 97),
+    bg: hsl(hue, sat * 0.62, 96.4),
     "bg-elev": "#ffffff",
-    "bg-sidebar": hsl(hue, sat * 0.45, 94),
+    "bg-sidebar": hsl(hue, sat * 0.6, 93.2),
     surface: "#ffffff",
-    "surface-2": hsl(hue, sat * 0.45, 96.5),
-    "surface-3": hsl(hue, sat * 0.42, 92),
-    border: hsl(hue, sat * 0.35, 88),
-    "border-strong": hsl(hue, sat * 0.3, 76),
+    "surface-2": hsl(hue, sat * 0.56, 96),
+    "surface-3": hsl(hue, sat * 0.56, 91),
+    border: hsl(hue, sat * 0.5, 85.5),
+    "border-strong": hsl(hue, sat * 0.46, 71),
     text: hsl(hue, sat * 0.45, 9),
     "text-2": hsl(hue, sat * 0.25, 32),
     "text-3": hsl(hue, sat * 0.18, 50),
     accent,
     "accent-2": accentStrong,
     "accent-contrast": "#ffffff",
-    "accent-soft": rgba(accent, 0.1),
+    "accent-soft": rgba(accent, 0.11),
+    "accent-tint": rgba(accent, 0.07),
+    "accent-line": rgba(accent, 0.45),
+    "panel-tint": hsl(hue, sat * 0.58, 94.8),
+    "nav-active": hsl(hue, sat * 0.72, 89),
+    glow: rgba(accent, 0.14),
     ok: "#178a4f",
     "ok-soft": "rgba(23, 138, 79, 0.1)",
     warn: "#a0660b",

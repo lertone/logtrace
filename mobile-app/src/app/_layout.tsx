@@ -34,7 +34,7 @@ function RootNavigator() {
       <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
       <Stack
         screenOptions={{
-          headerStyle: { backgroundColor: palette.bg },
+          headerStyle: { backgroundColor: palette.panelTint },
           headerTintColor: palette.text,
           headerTitleStyle: { fontSize: 16, fontWeight: '700' },
           headerShadowVisible: false,

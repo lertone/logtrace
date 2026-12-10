@@ -37,7 +37,7 @@
 }
 
 :root[data-theme="light"] .topbar {
-  background: var(--bg);
+  background: linear-gradient(180deg, var(--panel-tint), var(--bg));
 }
 
 :root[data-theme="light"] .modal,
@@ -1020,3 +1020,152 @@
   color: var(--text);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
+
+/* ---------- theme presence: accent tints across the shell ---------- */
+
+.sidebar {
+  background:
+    linear-gradient(180deg, var(--accent-tint), transparent 34%),
+    var(--bg-sidebar);
+}
+
+.sidebar .brand {
+  border-bottom-color: color-mix(in srgb, var(--accent) 18%, var(--border));
+}
+
+.brand-mark {
+  background: linear-gradient(155deg, var(--accent-soft), var(--surface-2));
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border-strong));
+}
+
+.topbar {
+  background: linear-gradient(180deg, var(--panel-tint), var(--bg));
+  border-bottom-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+}
+
+.content {
+  background:
+    radial-gradient(900px 320px at 18% -12%, var(--accent-tint), transparent 66%),
+    var(--bg);
+}
+
+:root .nav-item:hover {
+  background: var(--accent-tint);
+}
+
+.nav-item.active {
+  background: var(--nav-active);
+}
+
+.nav-item.active svg {
+  color: var(--accent);
+  opacity: 1;
+}
+
+:root .nav-sub-item:hover {
+  background: var(--accent-tint);
+}
+
+.nav-sub-item.active {
+  background: var(--nav-active);
+}
+
+.nav-count {
+  border-color: color-mix(in srgb, var(--accent) 18%, var(--border));
+}
+
+.assistant-dock {
+  background: linear-gradient(180deg, var(--accent-tint), var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--border));
+}
+
+.widget-dock {
+  background: linear-gradient(180deg, var(--accent-tint), var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--border));
+}
+
+.panel {
+  background: linear-gradient(180deg, var(--surface), var(--surface-2));
+  border-color: color-mix(in srgb, var(--accent) 16%, var(--border));
+}
+
+.panel-head {
+  background: var(--accent-tint);
+  border-bottom-color: color-mix(in srgb, var(--accent) 15%, var(--border));
+}
+
+.panel-title svg {
+  color: var(--accent);
+}
+
+.stat-card {
+  background: linear-gradient(180deg, var(--surface-2), var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 15%, var(--border));
+}
+
+.stat-card::after {
+  background: radial-gradient(circle, var(--glow), transparent 70%);
+}
+
+.stat-icon {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+}
+
+.btn.primary {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  box-shadow: 0 8px 20px -12px var(--accent-line);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  box-shadow: 0 12px 26px -12px var(--accent-line);
+}
+
+.input:focus,
+.textarea:focus,
+.select:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+
+.chip.accent {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+}
+
+.is-scrolling::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--accent) 45%, var(--scroll-thumb));
+}
+
+.project-card {
+  background: linear-gradient(180deg, var(--surface), var(--surface-2));
+  border-color: color-mix(in srgb, var(--accent) 14%, var(--border));
+}
+
+.project-card:hover {
+  background: linear-gradient(180deg, var(--surface-2), var(--surface-3));
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border-strong));
+}
+
+.project-abbr {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+  color: var(--accent);
+}
+
+:root[data-theme] .modal,
+:root[data-theme] .toast,
+:root[data-theme] .help-tip-card {
+  background: linear-gradient(180deg, var(--panel-tint), var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--border-strong));
+}
+
+.settings-details {
+  background: var(--accent-tint);
+  border-color: color-mix(in srgb, var(--accent) 16%, var(--border));
+}
+
+.ov-todo {
+  border-bottom-color: color-mix(in srgb, var(--accent) 12%, var(--border));
+}
+
+
