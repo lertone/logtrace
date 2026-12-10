@@ -1,5 +1,37 @@
 use super::*;
 
+/// Quote one argument for `Start-Process -ArgumentList` on Windows.
+///
+/// PowerShell joins an argument array with spaces and does **not** quote
+/// individual elements, so a prompt containing spaces was split into several
+/// argv entries by the child CLI (OpenCode then printed its help and exited).
+/// This follows the MSVC runtime quoting rules.
+pub(crate) fn win_quote_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| c.is_whitespace() || c == '"') {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.push_str(&"\\".repeat(backslashes));
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    out.push_str(&"\\".repeat(backslashes * 2));
+    out.push('"');
+    out
+}
+
 
 /// Launch each known CLI in its interactive TUI with a short pointer to the
 /// task file. One-shot modes (`claude --print`, `codex exec`, `opencode run`)
@@ -138,4 +170,17 @@ pub fn stop_todo_process(todo_id: &str) -> Result<String, String> {
 #[tauri::command]
 pub fn stop_todo(todo_id: String) -> Result<String, String> {
     stop_todo_process(&todo_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::win_quote_arg;
+
+    #[test]
+    fn windows_arguments_are_quoted_before_start_process() {
+        assert_eq!(win_quote_arg("--auto"), "--auto");
+        assert_eq!(win_quote_arg("a b"), "\"a b\"");
+        assert_eq!(win_quote_arg("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(win_quote_arg(""), "\"\"");
+    }
 }

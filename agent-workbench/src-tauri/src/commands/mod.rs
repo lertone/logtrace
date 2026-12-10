@@ -840,13 +840,18 @@ fn choose_todo_agent(
 
     let mut fallback: Vec<String> = Vec::new();
     push_candidate(&mut fallback, project.executor_agent.clone());
-    // Without an explicit executor, keep handing the project to the Agent that
-    // worked on it last instead of guessing from unrelated sessions.
-    if let Some(id) = last_ledger_agent_id(project) {
-        push_candidate(&mut fallback, id);
-    }
+    // Agents the user explicitly attached during project registration come
+    // next; then the one that actually has the newest session in this folder.
+    // Otherwise a previous one-off OpenCode run could outrank the IDE the user
+    // really works in.
     for id in &project.agents {
         push_candidate(&mut fallback, id.clone());
+    }
+    if let Some(id) = recent_project_agent(&project.path) {
+        push_candidate(&mut fallback, id);
+    }
+    if let Some(id) = last_ledger_agent_id(project) {
+        push_candidate(&mut fallback, id);
     }
     // Fallbacks are appended, not gated on "project has an agent": a declared
     // executor can be installed-but-not-launchable (Doubao before its shortcut
@@ -854,9 +859,6 @@ fn choose_todo_agent(
     let lower_path = project.path.to_lowercase();
     if lower_path.contains("\\doubao\\chats\\") || lower_path.contains("/doubao/chats/") {
         push_candidate(&mut fallback, "doubao".to_string());
-    }
-    if let Some(id) = recent_project_agent(&project.path) {
-        push_candidate(&mut fallback, id);
     }
     for id in detection::project_hints(&project.path) {
         push_candidate(&mut fallback, id);
@@ -951,7 +953,9 @@ pub fn run_todo(
     agent_id: Option<String>,
 ) -> Result<String, String> {
     require_main_window(&window)?;
-    run_todo_remote_agent(app, todo_id, agent_id)
+    // Desktop runs honour the Agent the user actually works with, including
+    // IDEs. Preferring CLIs here used to open OpenCode for a Trae project.
+    run_todo_with(app, todo_id, agent_id, false)
 }
 
 /// Same launch path without the main-window check, used by the mobile
@@ -961,9 +965,20 @@ pub(crate) fn run_todo_remote_agent(
     todo_id: String,
     agent_id: Option<String>,
 ) -> Result<String, String> {
+    // Phone-triggered runs keep preferring an installed CLI, because nobody is
+    // in front of the desktop to paste a clipboard prompt into an IDE.
+    run_todo_with(app, todo_id, agent_id, true)
+}
+
+fn run_todo_with(
+    app: tauri::AppHandle,
+    todo_id: String,
+    agent_id: Option<String>,
+    prefer_cli: bool,
+) -> Result<String, String> {
     crate::permissions::require(crate::permissions::Capability::Execute)?;
     let watch_id = todo_id.clone();
-    let outcome = run_todo_inner(todo_id, agent_id, None, true)?;
+    let outcome = run_todo_inner(todo_id, agent_id, None, prefer_cli)?;
     watch_project_result(
         app.clone(),
         watch_id.clone(),
@@ -1102,9 +1117,13 @@ fn run_todo_inner(
     // here meant every CLI task ran without the assigned identity. Include the
     // resident persona and skill index for both modes; the CLI block is small
     // and points at absolute SKILL.md paths.
+    // IDE / desktop / extension agents are always opened through their
+    // launcher. Detection may also expose a `cursor`/`trae` shell command, but
+    // running it in a terminal just exits immediately and marks the todo
+    // failed, so only `cli` agents use the terminal path.
     let is_gui = chosen
         .as_ref()
-        .map(|agent| agent.command.is_none())
+        .map(|agent| agent.category != "cli")
         .unwrap_or(false);
     let runtime_persona = chosen
         .as_ref()
@@ -1223,6 +1242,7 @@ fn run_todo_inner(
         });
     };
 
+    if agent.category == "cli" {
     if let Some(exe) = &agent.command {
         let marker = scripts.join(format!("todo-{stem}.exit"));
         let pid_file = scripts.join(format!("todo-{stem}.pid"));
@@ -1262,18 +1282,19 @@ fn run_todo_inner(
             let exe = exe.replace('\'', "''");
             let prompt_path = prompt_file.to_string_lossy().replace('\'', "''");
             let (invoke, start) = if let Some(args) = invocation.as_ref() {
-                let mut argv = String::from("$argv = @(");
-                for (index, arg) in args.iter().enumerate() {
-                    if index > 0 {
-                        argv.push(',');
-                    }
-                    argv.push_str(&format!("'{}'", arg.replace('\'', "''")));
-                }
-                argv.push_str(")\n");
+                // Pre-quote every argument: `Start-Process -ArgumentList` joins
+                // an array with plain spaces, which used to split the prompt
+                // into multiple argv entries (OpenCode then showed its help).
+                let argline = args
+                    .iter()
+                    .map(|arg| process::win_quote_arg(arg))
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 let start = format!(
-                    "$proc = Start-Process -FilePath '{exe}' -ArgumentList $argv -NoNewWindow -PassThru\n"
+                    "$proc = Start-Process -FilePath '{exe}' -ArgumentList '{}' -NoNewWindow -PassThru\n",
+                    argline.replace('\'', "''")
                 );
-                (argv, start)
+                (String::new(), start)
             } else {
                 // Unknown CLI: never pass the prompt as an argument and never type
                 // into the screen. The task file path is shown in the terminal and
@@ -1377,6 +1398,7 @@ fn run_todo_inner(
             project_path: project.path.clone(),
             project_name: project.name.clone(),
         });
+    }
     }
 
     // GUI / IDE agent: open the project, put the task on the clipboard.
