@@ -40,6 +40,14 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 官方中继配置只在构建时注入，仓库与安装包源码中不出现服务器信息。
+          LOGTRACE_RELAY_API: ${{ secrets.LOGTRACE_RELAY_API }}
+          LOGTRACE_RELAY_SSH_HOST: ${{ secrets.LOGTRACE_RELAY_SSH_HOST }}
+          LOGTRACE_RELAY_SSH_USER: ${{ secrets.LOGTRACE_RELAY_SSH_USER }}
+          LOGTRACE_RELAY_TOKEN: ${{ secrets.LOGTRACE_RELAY_TOKEN }}
+          LOGTRACE_RELAY_CA_B64: ${{ secrets.LOGTRACE_RELAY_CA_B64 }}
+          LOGTRACE_RELAY_HOST: ${{ secrets.LOGTRACE_RELAY_HOST }}
+          LOGTRACE_RELAY_PIN: ${{ secrets.LOGTRACE_RELAY_PIN }}
         with:
           projectPath: agent-workbench
           tagName: ${{ github.event.inputs.tag || github.ref_name }}
@@ -124,6 +132,11 @@ jobs:
 
       - name: 生成 Android 原生工程
         working-directory: mobile-app
+        env:
+          # 仅在构建时写入官方中继 CA / pin，仓库内保持通用配置。
+          LOGTRACE_RELAY_CA_B64: ${{ secrets.LOGTRACE_RELAY_CA_B64 }}
+          LOGTRACE_RELAY_HOST: ${{ secrets.LOGTRACE_RELAY_HOST }}
+          LOGTRACE_RELAY_PIN: ${{ secrets.LOGTRACE_RELAY_PIN }}
         run: npx expo prebuild --platform android --no-install
 
       # GitHub 的 Linux runner 路径无空格，可直接 Gradle 构建；Windows 的
