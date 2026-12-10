@@ -17,7 +17,7 @@ type Kind = 'quick_note' | 'todo';
 export function QuickCaptureFab() {
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
-  const { snapshot, palette, api, refresh } = useApp();
+  const { snapshot, palette, api, refresh, online, queueAction, patchSnapshot } = useApp();
   const { show } = useToast();
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<Kind>('todo');
@@ -39,11 +39,65 @@ export function QuickCaptureFab() {
   };
 
   const submit = async () => {
-    if (!text.trim()) return;
+    const body = text.trim();
+    if (!body) return;
     if (kind === 'todo' && !project) return;
+    if (!online) {
+      const now = new Date().toISOString();
+      const localId = kind === 'quick_note' ? `local-${Date.now()}` : `local-todo-${Date.now()}`;
+      if (kind === 'quick_note') {
+        patchSnapshot((current) => ({
+          ...current,
+          entries: [
+            {
+              id: localId,
+              kind: 'quick_note',
+              timestamp: now,
+              project: '',
+              agent: '',
+              summary: body,
+              versionTag: '',
+              filesTouched: [],
+              nextStep: '',
+              message: '',
+              content: body,
+              source: 'phone-offline',
+            },
+            ...current.entries,
+          ],
+        }));
+      } else if (project) {
+        patchSnapshot((current) => ({
+          ...current,
+          todos: [
+            {
+              id: localId,
+              project: project.name,
+              content: body,
+              status: 'open',
+              createdAt: now,
+              updatedAt: now,
+              source: 'user',
+              ready: true,
+            },
+            ...current.todos,
+          ],
+        }));
+      }
+      queueAction({
+        kind: 'capture',
+        projectId: kind === 'todo' ? project?.id || '' : '',
+        content: body,
+        noteKind: kind,
+        localId,
+      });
+      setOpen(false);
+      show(kind === 'todo' ? '已离线保存待办，联网后同步' : '已离线速记，联网后同步', 'ok');
+      return;
+    }
     setSaving(true);
     try {
-      await api.capture(kind === 'todo' ? project?.id || '' : '', text.trim(), kind);
+      await api.capture(kind === 'todo' ? project?.id || '' : '', body, kind);
       await refresh(true);
       setOpen(false);
       show(kind === 'todo' ? '已写入待办' : '已速记', 'ok');

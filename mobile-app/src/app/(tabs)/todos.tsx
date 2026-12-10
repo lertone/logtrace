@@ -35,7 +35,8 @@ const FILTERS: { key: 'all' | TodoStatus; label: string }[] = [
 
 export default function TodosScreen() {
   const insets = useSafeAreaInsets();
-  const { snapshot, palette, api, syncing, refresh } = useApp();
+  const { snapshot, palette, api, syncing, refresh, online, pending, queueAction, patchSnapshot } =
+    useApp();
   const { show } = useToast();
   const { open: openDetail } = useDetail();
   const [filter, setFilter] = useState<'all' | TodoStatus>('all');
@@ -73,6 +74,37 @@ export default function TodosScreen() {
     agent = '',
   ) => {
     if (!api) return;
+    if (!online) {
+      const isLocal = todo.id.startsWith('local-todo-');
+      if (action === 'run') {
+        if (!isLocal) queueAction({ kind: 'run', todoId: todo.id, agentId: agent || undefined });
+        show(isLocal ? '这条待办还没同步，联网后才能执行' : '已记录，联网后自动执行', 'ok');
+        return;
+      }
+      if (action === 'done' && isLocal) {
+        patchSnapshot((current) => ({
+          ...current,
+          todos: current.todos.filter((item) => item.id !== todo.id),
+        }));
+        // Cancels the queued capture instead of leaving an orphan todo.
+        queueAction({ kind: 'delete_entry', entryId: todo.id });
+        show('已移除未同步的待办', 'ok');
+        return;
+      }
+      const status = action === 'stop' ? 'failed' : action === 'done' ? 'done' : 'open';
+      patchSnapshot((current) => ({
+        ...current,
+        todos: current.todos.map((item) =>
+          item.id === todo.id ? { ...item, status, updatedAt: new Date().toISOString() } : item,
+        ),
+      }));
+      if (!isLocal) {
+        if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
+        else queueAction({ kind: 'todo_status', todoId: todo.id, status });
+      }
+      show('已离线记录，联网后同步', 'ok');
+      return;
+    }
     setBusyId(todo.id);
     try {
       if (action === 'run') await api.runTodo(todo.id, agent || undefined);
@@ -123,6 +155,11 @@ export default function TodosScreen() {
           <Text style={[styles.subtitle, { color: palette.muted }]}>
             {counts.doing} 进行中 · {counts.open} 未开始 · {counts.done} 已完成
           </Text>
+          {pending.length > 0 ? (
+            <Text style={{ color: palette.warn, fontSize: 10.5, marginTop: 6 }}>
+              离线保存了 {pending.length} 条，联网后自动同步
+            </Text>
+          ) : null}
 
           <View style={styles.agentBar}>
             <Text style={[styles.agentBarLabel, { color: palette.faint }]}>执行 Agent</Text>
