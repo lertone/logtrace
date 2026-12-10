@@ -20,7 +20,6 @@ export type ColorId =
 
 export type ColorChoice = ColorId | "custom";
 export type FontId = "theme" | "system" | "avenir" | "charter";
-export type SizeId = "sm" | "md" | "lg" | "xl";
 
 export interface Appearance {
   color: ColorChoice;
@@ -28,7 +27,6 @@ export interface Appearance {
   custom: string;
   mode: ThemeMode;
   font: FontId;
-  size: SizeId;
 }
 
 export interface ColorFamily {
@@ -66,13 +64,6 @@ export const FONT_OPTIONS: { id: FontId; name: string; desc: string }[] = [
   { id: "charter", name: "Charter", desc: "书刊衬线" },
 ];
 
-export const SIZE_OPTIONS: { id: SizeId; name: string; zoom: number }[] = [
-  { id: "sm", name: "小", zoom: 92 },
-  { id: "md", name: "标准", zoom: 100 },
-  { id: "lg", name: "大", zoom: 108 },
-  { id: "xl", name: "特大", zoom: 116 },
-];
-
 const STORAGE_KEY = "logtrace.appearance.v2";
 const PREVIOUS_KEY = "logtrace.appearance";
 const LEGACY_KEY = "logtrace.theme";
@@ -82,7 +73,6 @@ const DEFAULT_APPEARANCE: Appearance = {
   custom: "#3b82f6",
   mode: "dark",
   font: "theme",
-  size: "md",
 };
 
 export const THEME_EVENT = "logtrace:theme-changed";
@@ -283,7 +273,6 @@ export function readAppearance(): Appearance {
       const parsed = JSON.parse(previous) as {
         theme?: string;
         font?: string;
-        size?: string;
       };
       const mode: ThemeMode = parsed.theme === "paper" || parsed.theme === "blossom" || parsed.theme === "jade" ? "light" : "dark";
       const colorMap: Record<string, ColorId> = {
@@ -300,9 +289,6 @@ export function readAppearance(): Appearance {
         custom: DEFAULT_APPEARANCE.custom,
         mode,
         font: "theme",
-        size: SIZE_OPTIONS.some((item) => item.id === parsed.size)
-          ? (parsed.size as SizeId)
-          : "md",
       };
     }
     if (window.localStorage.getItem(LEGACY_KEY) === "light") {
@@ -328,16 +314,10 @@ export function normalizeAppearance(value: unknown): Appearance {
     font: FONT_OPTIONS.some((item) => item.id === parsed.font)
       ? (parsed.font as FontId)
       : DEFAULT_APPEARANCE.font,
-    size: SIZE_OPTIONS.some((item) => item.id === parsed.size)
-      ? (parsed.size as SizeId)
-      : DEFAULT_APPEARANCE.size,
   };
 }
 
-export function applyAppearance(
-  appearance: Appearance,
-  options: { zoom?: boolean } = {},
-) {
+export function applyAppearance(appearance: Appearance) {
   const root = document.documentElement;
   const family = familyFor(appearance.color, appearance.custom);
   const palette = buildPalette(family, appearance.mode);
@@ -348,9 +328,6 @@ export function applyAppearance(
   root.dataset.theme = appearance.mode;
   root.dataset.color = appearance.color;
   root.dataset.font = appearance.font;
-  // 桌面小组件尺寸由 Rust 侧测量后调整窗口高度，缩放会让它反复抖动，
-  // 因此组件窗口只用配色和字体，不跟随字号。
-  root.dataset.size = options.zoom === false ? "md" : appearance.size;
   root.style.colorScheme = appearance.mode;
 }
 

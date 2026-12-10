@@ -27,7 +27,7 @@ test("刷新按钮保持界面可用", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
 });
 
-test("外观设置可切换配色、字体与字号", async ({ page }) => {
+test("外观设置可切换配色与字体", async ({ page }) => {
   await page.goto("/");
   await page.locator("button.nav-item").filter({ hasText: /^设置$/ }).click();
   await page
@@ -46,14 +46,12 @@ test("外观设置可切换配色、字体与字号", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
   await page.getByRole("button", { name: "Charter" }).click();
-  await page.getByRole("button", { name: "特大" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-font", "charter");
-  await expect(page.locator("html")).toHaveAttribute("data-size", "xl");
+  await expect(page.locator("html")).not.toHaveAttribute("data-size", /.+/);
 
   // 刷新后外观仍然保留。
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-color", "rose");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expect(page.locator("html")).toHaveAttribute("data-font", "charter");
-  await expect(page.locator("html")).toHaveAttribute("data-size", "xl");
 });

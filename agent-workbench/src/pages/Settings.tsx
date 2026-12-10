@@ -47,7 +47,6 @@ import { shortPath, copyText } from "../lib/format";
 import {
   COLOR_FAMILIES,
   FONT_OPTIONS,
-  SIZE_OPTIONS,
   fontStackFor,
   readAppearance,
   saveAppearance,
@@ -2680,27 +2679,9 @@ export function Settings({
                     ))}
                   </div>
 
-                  <div className="section-sub" style={{ marginTop: 18 }}>
-                    字号
-                  </div>
-                  <div className="choice-row">
-                    {SIZE_OPTIONS.map((option) => (
-                      <button
-                        key={option.id}
-                        type="button"
-                        className={`choice-btn size-btn${appearance.size === option.id ? " active" : ""}`}
-                        onClick={() => chooseAppearance({ size: option.id })}
-                        aria-pressed={appearance.size === option.id}
-                      >
-                        <strong style={{ fontSize: `${(14 * option.zoom) / 100}px` }}>Aa</strong>
-                        <span>{option.name}</span>
-                      </button>
-                    ))}
-                  </div>
-
                   <p className="appearance-note">
                     15 套色系 + 自定义强调色，深色与浅色可自由组合；「跟随主题」会按色系自动配对
-                    Avenir 或 Charter。字号为整页缩放，Windows 标题栏只跟随深色 / 浅色。
+                    Avenir 或 Charter。电脑端字号固定为标准，Windows 标题栏只跟随深色 / 浅色。
                   </p>
                 </div>
               </section>

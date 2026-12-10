@@ -31,13 +31,12 @@ window.addEventListener("unhandledrejection", (event) => {
 
 const isWidget = window.location.hash.includes("widget");
 // 主窗口与桌面组件共用同一套外观；首屏渲染前应用，避免闪一下默认配色。
-// 组件窗口跟随配色与字体，但不跟随字号缩放，否则高度测量会反复抖动。
-applyAppearance(readAppearance(), { zoom: !isWidget });
+applyAppearance(readAppearance());
 installScrollbarAutoHide();
 if (isWidget) {
   document.body.classList.add("widget-body");
   void listen<Appearance>(TAURI_THEME_EVENT, (event) => {
-    applyAppearance(event.payload, { zoom: false });
+    applyAppearance(event.payload);
   }).catch(() => {});
 }
 
