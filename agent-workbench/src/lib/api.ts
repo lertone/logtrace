@@ -139,6 +139,9 @@ export const api = {
     invoke<PairingInfo>("companion_rotate_device", { id }),
   relayStatus: () => invoke<RelayStatus>("relay_status"),
   relayRestart: () => invoke<RelayStatus>("relay_restart"),
+  officialRelayAvailable: () => invoke<boolean>("official_relay_available"),
+  officialRelayEnable: () => invoke<RelayStatus>("official_relay_enable"),
+  officialRelayDisable: () => invoke<RelayStatus>("official_relay_disable"),
   autostartStatus: () => invoke<boolean>("autostart_status"),
   autostartSet: (enabled: boolean) => invoke<boolean>("autostart_set", { enabled }),
   assistantDispatchTodo: (todoId: string) =>

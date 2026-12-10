@@ -266,7 +266,8 @@ export interface HistoryEntry {
   size: number;
 }
 
-export interface RelayStatus {  enabled: boolean;
+export interface RelayStatus {
+  enabled: boolean;
   running: boolean;
   host: string;
   user: string;
@@ -274,6 +275,7 @@ export interface RelayStatus {  enabled: boolean;
   localPort: number;
   publicUrl: string;
   detail: string;
+  official: boolean;
 }
 
 export interface GatewayStatus {

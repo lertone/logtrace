@@ -254,6 +254,8 @@ export function Settings({
   const [pairingBusy, setPairingBusy] = useState(false);
   const [relay, setRelay] = useState<RelayStatus | null>(null);
   const [relayBusy, setRelayBusy] = useState(false);
+  const [officialRelay, setOfficialRelay] = useState(false);
+  const [officialBusy, setOfficialBusy] = useState(false);
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [hooksBusy, setHooksBusy] = useState(false);
@@ -293,6 +295,7 @@ export function Settings({
     api.companionStatus().then(setCompanion).catch(() => {});
     api.companionDevices().then(setDevices).catch(() => {});
     api.relayStatus().then(setRelay).catch(() => {});
+    api.officialRelayAvailable().then(setOfficialRelay).catch(() => {});
     api.autostartStatus().then(setAutostart).catch(() => {});
   }, []);
 
@@ -424,6 +427,32 @@ export function Settings({
       notify("error", errText(e));
     } finally {
       setRelayBusy(false);
+    }
+  };
+
+  const enableOfficialRelay = async () => {
+    setOfficialBusy(true);
+    try {
+      const status = await api.officialRelayEnable();
+      setRelay(status);
+      notify("ok", "官方中继已启用；重新生成配对二维码即可远程连接");
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setOfficialBusy(false);
+    }
+  };
+
+  const disableOfficialRelay = async () => {
+    setOfficialBusy(true);
+    try {
+      const status = await api.officialRelayDisable();
+      setRelay(status);
+      notify("ok", "官方中继已关闭；自建中继配置未受影响");
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setOfficialBusy(false);
     }
   };
 
@@ -1854,6 +1883,41 @@ export function Settings({
                     手机通过共享服务器访问本机 companion；桌面只发起出站 SSH，不开放入站端口。
                     服务器只做转发，不写请求体。
                   </p>
+                  {officialRelay && !relay?.official && (
+                    <div className="switch-row" style={{ marginBottom: 10 }}>
+                      <div>
+                        <strong style={{ fontSize: 12.5 }}>使用官方中继</strong>
+                        <div className="muted small" style={{ marginTop: 3 }}>
+                          一个开关，不需要填写服务器、端口或密钥。
+                        </div>
+                      </div>
+                      <button
+                        className="btn primary sm"
+                        onClick={enableOfficialRelay}
+                        disabled={officialBusy}
+                      >
+                        {officialBusy ? "连接中…" : "一键启用"}
+                      </button>
+                    </div>
+                  )}
+                  {relay?.official ? (
+                    <div className="switch-row">
+                      <div>
+                        <strong style={{ fontSize: 12.5 }}>官方中继已启用</strong>
+                        <div className="muted small" style={{ marginTop: 3 }}>
+                          保持此开关即可；服务器地址与端口不会显示在界面或日志中。
+                        </div>
+                      </div>
+                      <button
+                        className="btn ghost sm"
+                        onClick={disableOfficialRelay}
+                        disabled={officialBusy}
+                      >
+                        {officialBusy ? "处理中…" : "关闭"}
+                      </button>
+                    </div>
+                  ) : (
+                    <>
                   <div className="switch-row">
                     <div>
                       <strong style={{ fontSize: 12.5 }}>启用公网中转</strong>
@@ -1915,7 +1979,7 @@ export function Settings({
                         onChange={(e) =>
                           setDraft({
                             ...draft,
-                            relayRemotePort: Number(e.target.value) || 18789,
+                            relayRemotePort: Number(e.target.value) || 19000,
                           })
                         }
                       />
@@ -1928,7 +1992,7 @@ export function Settings({
                         onChange={(e) =>
                           setDraft({ ...draft, relayPublicUrl: e.target.value })
                         }
-                        placeholder="https://relay.example.com:8443/d/you"
+                        placeholder="https://relay.example.com/d/you"
                       />
                     </div>
                   </div>
@@ -1956,6 +2020,13 @@ export function Settings({
                       </button>
                     )}
                   </div>
+                    </>
+                  )}
+                  {!officialRelay && !relay?.official && (
+                    <p className="muted small" style={{ marginTop: 8 }}>
+                      当前构建未配置官方中继，可继续使用上面的自建服务器。
+                    </p>
+                  )}
                   {relay?.detail ? (
                     <p className="muted small" style={{ marginTop: 8 }}>
                       {relay.detail}
