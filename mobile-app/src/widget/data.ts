@@ -1,61 +1,88 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { WIDGET_DATA_KEY, WIDGET_TAB_KEY } from '../lib/keys';
 import type { Snapshot } from '../lib/types';
 
 export const WIDGET_NAME = 'LogTraceWidget';
-const KEY = 'logtrace.widget.v1';
+export { WIDGET_TAB_KEY };
+
+export type WidgetTab = 'notes' | 'todos';
+
+export interface WidgetNote {
+  id: string;
+  text: string;
+}
+
+export interface WidgetTodo {
+  id: string;
+  text: string;
+  project: string;
+  agent: string;
+}
 
 export interface WidgetData {
   updatedAt: number;
-  project: string;
-  openTodos: number;
-  doingTodo: string;
-  note: string;
-  tokens: number;
-  minutes: number;
-  projects: number;
+  tab: WidgetTab;
+  notes: WidgetNote[];
+  todos: WidgetTodo[];
+  /** Offline actions waiting to be replayed. */
+  pending: number;
 }
 
-export function buildWidgetData(snapshot: Snapshot): WidgetData {
+export function buildWidgetData(
+  snapshot: Snapshot,
+  pending = 0,
+  tab: WidgetTab = 'notes',
+): WidgetData {
   const done = new Map<string, boolean>();
   snapshot.entries
     .filter((entry) => entry.kind === 'note_update' && entry.todoId)
     .forEach((entry) => done.set(String(entry.todoId), entry.status === 'done'));
+
   const notes = [...snapshot.entries]
-    .filter((entry) => entry.kind === 'quick_note')
+    .filter((entry) => entry.kind === 'quick_note' && !done.get(entry.id))
     .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
-    .slice(0, 30);
-  const openNotes = notes.filter((entry) => !done.get(entry.id));
-  const latest = openNotes[0] ?? notes[0];
-  const tokens =
-    (snapshot.usage ?? []).reduce((sum, item) => sum + item.totalTokens, 0) ||
-    snapshot.projects.reduce((sum, item) => sum + item.tokens, 0);
-  const minutes = (snapshot.timing ?? []).reduce(
-    (sum, item) => sum + (item.sessionMinutes || item.ledgerMinutes || 0),
-    0,
-  );
-  return {
-    updatedAt: Date.now(),
-    project: '速记',
-    openTodos: openNotes.length,
-    doingTodo: latest?.summary || latest?.message || latest?.content || '',
-    note: '',
-    tokens,
-    minutes,
-    projects: snapshot.projects.length,
-  };
+    .slice(0, 24)
+    .map((entry) => ({
+      id: entry.id,
+      text: entry.summary || entry.message || entry.content || '速记',
+    }));
+
+  const rank: Record<string, number> = { doing: 0, open: 1, failed: 2 };
+  const todos = [...snapshot.todos]
+    .filter((todo) => todo.status === 'open' || todo.status === 'doing')
+    .sort((a, b) => {
+      const diff = (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
+      if (diff !== 0) return diff;
+      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+    })
+    .slice(0, 24)
+    .map((todo) => ({
+      id: todo.id,
+      text: todo.content,
+      project: todo.project,
+      agent:
+        todo.executorAgent ||
+        snapshot.projects.find((project) => project.name === todo.project)?.lastAgentId ||
+        '',
+    }));
+
+  return { updatedAt: Date.now(), tab, notes, todos, pending };
 }
 
 export async function writeWidgetData(data: WidgetData) {
-  const { default: AsyncStorage } = await import('@react-native-async-storage/async-storage');
-  await AsyncStorage.setItem(KEY, JSON.stringify(data));
+  await AsyncStorage.setItem(WIDGET_DATA_KEY, JSON.stringify(data));
 }
 
 export async function readWidgetData(): Promise<WidgetData | null> {
-  const { default: AsyncStorage } = await import('@react-native-async-storage/async-storage');
-  const raw = await AsyncStorage.getItem(KEY);
+  const raw = await AsyncStorage.getItem(WIDGET_DATA_KEY);
   if (!raw) return null;
   try {
     return JSON.parse(raw) as WidgetData;
   } catch {
     return null;
   }
+}
+
+export async function readWidgetTab(): Promise<WidgetTab> {
+  return (await AsyncStorage.getItem(WIDGET_TAB_KEY)) === 'todos' ? 'todos' : 'notes';
 }
