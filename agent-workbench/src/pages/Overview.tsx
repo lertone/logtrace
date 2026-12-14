@@ -164,7 +164,6 @@ export function Overview({
   const [sortMode, setSortMode] = useState<ProjectSortMode>("default");
   const [openPanel, setOpenPanel] = useState<"notes" | "todos" | "brief" | "">("notes");
   const [quickNote, setQuickNote] = useState("");
-  const [quickNoteProject, setQuickNoteProject] = useState("");
   const [quickNoteSaving, setQuickNoteSaving] = useState(false);
   const [todoBusy, setTodoBusy] = useState("");
   const [briefProjectId, setBriefProjectId] = useState("");
@@ -226,7 +225,13 @@ export function Overview({
       list.sort((a, b) => {
         const time = (project: ProjectView) => {
           const timing = (snapshot.timing ?? []).find((t) => t.projectId === project.id);
-          return timing?.sessionMinutes || timing?.ledgerMinutes || timing?.avgMinutes || 0;
+          return (
+            timing?.todayMinutes ||
+            timing?.sessionMinutes ||
+            timing?.ledgerMinutes ||
+            timing?.avgMinutes ||
+            0
+          );
         };
         return time(b) - time(a);
       });
@@ -684,9 +689,6 @@ export function Overview({
     }
   };
 
-  const noteProject =
-    snapshot.projects.find((project) => project.id === quickNoteProject) ??
-    snapshot.projects[0];
   const activeTodos: TodoView[] = snapshot.todos.filter(
     (todo) => todo.status !== "done",
   );
@@ -711,10 +713,11 @@ export function Overview({
   }, [briefProjectId]);
 
   const submitQuickNote = async () => {
-    if (!quickNote.trim() || !noteProject || quickNoteSaving) return;
+    if (!quickNote.trim() || quickNoteSaving) return;
     setQuickNoteSaving(true);
     try {
-      await api.appendNote(noteProject.id, "quick_note", quickNote.trim());
+      // 速记与手机端一致：全局记事本，不归属任何项目。
+      await api.appendNote("", "quick_note", quickNote.trim());
       setQuickNote("");
       onNotify("ok", "速记已写入账本");
       await onRefresh();
@@ -937,18 +940,6 @@ export function Overview({
               onToggle={() => setOpenPanel(openPanel === "notes" ? "" : "notes")}
             >
               <div className="quick-inline">
-                <select
-                  className="input"
-                  value={noteProject?.id ?? ""}
-                  onChange={(event) => setQuickNoteProject(event.target.value)}
-                  disabled={snapshot.projects.length === 0}
-                >
-                  {snapshot.projects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.alias || project.name}
-                    </option>
-                  ))}
-                </select>
                 <input
                   className="input"
                   value={quickNote}
@@ -961,7 +952,7 @@ export function Overview({
                 <button
                   className="mini-btn primary"
                   onClick={submitQuickNote}
-                  disabled={!quickNote.trim() || !noteProject || quickNoteSaving}
+                  disabled={!quickNote.trim() || quickNoteSaving}
                   title="写入账本"
                 >
                   <Send size={12} />
@@ -978,12 +969,12 @@ export function Overview({
                           className="quick-row-text"
                           data-expandable
                           data-expandable-title="速记详情"
+                          data-entry-kind="note"
+                          data-entry-id={note.id}
                         >
                           {note.summary}
                         </div>
-                        <div className="quick-row-meta">
-                          {note.project || "未归属项目"} · {timeAgo(note.timestamp)}
-                        </div>
+                        <div className="quick-row-meta">{timeAgo(note.timestamp)}</div>
                       </div>
                       <button
                         className="icon-btn"
@@ -1001,7 +992,11 @@ export function Overview({
                 <button className="mini-btn" onClick={() => onNavigate("approvals")}>
                   <ShieldCheck size={11} /> 审批 {snapshot.stats.pendingProposals}
                 </button>
-                <button className="mini-btn" onClick={() => onAddTodo(noteProject?.id ?? "")} disabled={!noteProject}>
+                <button
+                  className="mini-btn"
+                  onClick={() => onAddTodo(snapshot.projects[0]?.id ?? "")}
+                  disabled={snapshot.projects.length === 0}
+                >
                   <ListTodo size={11} /> 新增待办
                 </button>
               </div>

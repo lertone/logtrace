@@ -68,23 +68,28 @@ export function ProjectCard({
   const avgMinutes = timing?.avgMinutes ?? 0;
   const sessionMinutes = timing?.sessionMinutes ?? 0;
   const ledgerMinutes = timing?.ledgerMinutes ?? 0;
-  const workMinutes = sessionMinutes > 0 ? sessionMinutes : ledgerMinutes;
+  const todayMinutes = timing?.todayMinutes ?? 0;
+  const workMinutes = todayMinutes > 0 ? todayMinutes : sessionMinutes > 0 ? sessionMinutes : ledgerMinutes;
   const timeLabel =
-    sessionMinutes > 0
-      ? `用时 ${fmtDuration(sessionMinutes)}`
-      : ledgerMinutes > 0
-        ? `用时 ~${fmtDuration(ledgerMinutes)}`
-        : avgMinutes > 0
-          ? `周期 ${fmtDuration(avgMinutes)}`
-          : "用时 —";
+    todayMinutes > 0
+      ? `今日 ${fmtDuration(todayMinutes)}`
+      : sessionMinutes > 0
+        ? `用时 ${fmtDuration(sessionMinutes)}`
+        : ledgerMinutes > 0
+          ? `用时 ~${fmtDuration(ledgerMinutes)}`
+          : avgMinutes > 0
+            ? `周期 ${fmtDuration(avgMinutes)}`
+            : "用时 —";
   const timeHint =
-    sessionMinutes > 0
-      ? `本地 Agent 会话累计 ${fmtDuration(sessionMinutes)}（${timing?.sessionCount ?? 0} 个会话）`
-      : ledgerMinutes > 0
-        ? `Agent 会话日志不可读，按账本记录节奏估算约 ${fmtDuration(ledgerMinutes)}`
-        : avgMinutes > 0
-          ? `已完成 ${timing?.doneTodos ?? 0} 条待办 · 平均周期 ${fmtDuration(avgMinutes)}`
-          : "暂无会话或待办周期；导入的 Git 历史不计入用时";
+    todayMinutes > 0
+      ? `今天活跃 ${fmtDuration(todayMinutes)}${sessionMinutes > 0 ? ` · 本地会话累计 ${fmtDuration(sessionMinutes)}` : ""}`
+      : sessionMinutes > 0
+        ? `本地 Agent 会话累计 ${fmtDuration(sessionMinutes)}（${timing?.sessionCount ?? 0} 个会话）`
+        : ledgerMinutes > 0
+          ? `Agent 会话日志不可读，按账本记录节奏估算约 ${fmtDuration(ledgerMinutes)}`
+          : avgMinutes > 0
+            ? `已完成 ${timing?.doneTodos ?? 0} 条待办 · 平均周期 ${fmtDuration(avgMinutes)}`
+            : "暂无会话或待办周期；导入的 Git 历史不计入用时";
   const stop = (fn: () => void) => (event: React.MouseEvent) => {
     event.stopPropagation();
     fn();

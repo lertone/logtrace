@@ -1,0 +1,452 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeftRight,
+  EyeOff,
+  FolderOpen,
+  Loader2,
+  MessageSquarePlus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
+import type { AgentSession, Snapshot } from "../lib/types";
+import { api, errText } from "../lib/api";
+import { AgentIcon } from "../components/AgentIcon";
+import { SessionChat } from "../components/SessionChat";
+import {
+  WORKSPACE_ALIAS_KEY as ALIAS_KEY,
+  WORKSPACE_HIDDEN_KEY as HIDDEN_KEY,
+  WORKSPACE_SEEN_KEY as SEEN_KEY,
+  readWorkspaceHidden,
+  readWorkspaceSeen,
+} from "../lib/workspace-prefs";
+
+const AGENTS = [
+  { id: "claude-code", label: "Claude Code" },
+  { id: "codex", label: "Codex" },
+  { id: "opencode", label: "OpenCode" },
+  { id: "copilot-cli", label: "GitHub Copilot" },
+];
+
+/** 工作台只负责 CLI 会话，检测页里的豆包、Trae 等图形 Agent 不进任务栏。 */
+const CLI_AGENTS = new Set(AGENTS.map((agent) => agent.id));
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    return (JSON.parse(localStorage.getItem(key) || "null") as T) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // 本地偏好写不进去不影响对话。
+  }
+}
+
+/** CLI 自动生成的会话名是一串 ISO 时间，显示成简短的中文时间。 */
+function prettyTitle(title: string) {
+  const match = /^New session - (\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(title);
+  if (!match) return title;
+  return `新会话 · ${match[1].slice(5)} ${match[2]}:${match[3]}`;
+}
+
+function ago(iso: string) {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const diff = Math.max(0, Date.now() - at);
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  return `${Math.floor(hours / 24)} 天前`;
+}
+
+/**
+ * 全屏 Agent 工作台：左侧列出所有 CLI 会话，右侧直接续聊。
+ * 支持搜索、重命名、隐藏、新建、把上下文转交给另一个 Agent。
+ */
+export function Workspace({
+  open,
+  snapshot,
+  notify,
+  onClose,
+  focusSession,
+}: {
+  open: boolean;
+  snapshot: Snapshot;
+  notify: (kind: "ok" | "error" | "info", message: string) => void;
+  onClose: () => void;
+  /** 从全局搜索跳进来时直接打开的目标会话。 */
+  focusSession?: { id: string; agentId: string } | null;
+}) {
+  const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [active, setActive] = useState<AgentSession | null>(null);
+  const [query, setQuery] = useState("");
+  const [seen, setSeen] = useState<Record<string, string>>(() => readWorkspaceSeen());
+  const [alias, setAlias] = useState<Record<string, string>>(() => readJson(ALIAS_KEY, {}));
+  const [hidden, setHidden] = useState<string[]>(() => readWorkspaceHidden());
+  const [railCollapsed, setRailCollapsed] = useState(
+    () => localStorage.getItem("workspace-rail-collapsed.v1") === "1",
+  );
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [newOpen, setNewOpen] = useState(false);
+  const [newProject, setNewProject] = useState("");
+  const [newAgent, setNewAgent] = useState("claude-code");
+
+  const load = useCallback(
+    async (fresh = false) => {
+      setLoading(true);
+      try {
+        const list = await api.scanSessions(fresh);
+        const cli = list.filter((session) => CLI_AGENTS.has(session.agentId));
+        // 新建的草稿会话先留着，等真实会话落盘后再替换。
+        setSessions((prev) => [
+          ...prev.filter((session) => session.id.startsWith("draft-")),
+          ...cli,
+        ]);
+        return cli;
+      } catch (e) {
+        notify("error", errText(e));
+        return [];
+      } finally {
+        setLoading(false);
+      }
+    },
+    [notify],
+  );
+
+  useEffect(() => {
+    // 打开时强制重扫一次：刚跑完的会话不用等 30 秒缓存。
+    if (open) void load(true);
+  }, [open, load]);
+
+  // 搜索命中会话时，等列表加载完再定位；只处理一次，避免刷新时抢回焦点。
+  const focusHandled = useRef("");
+  useEffect(() => {
+    if (!open || !focusSession) return;
+    const key = `${focusSession.agentId}:${focusSession.id}`;
+    if (focusHandled.current === key) return;
+    const match = sessions.find(
+      (session) =>
+        session.id === focusSession.id && session.agentId === focusSession.agentId,
+    );
+    if (match) {
+      focusHandled.current = key;
+      setActive(match);
+    }
+  }, [open, focusSession, sessions]);
+
+  useEffect(() => {
+    if (!open) return;
+    const project = snapshot.projects[0]?.path ?? "";
+    setNewProject((current) => current || project);
+  }, [open, snapshot.projects]);
+
+  const titleOf = (session: AgentSession) => alias[session.id] || prettyTitle(session.title);
+  const isUnread = (session: AgentSession) =>
+    Boolean(session.id && session.updatedAt && (seen[session.id] ?? "") < session.updatedAt);
+
+  const list = useMemo(() => {
+    const keyword = query.trim().toLowerCase();
+    return sessions
+      .filter((session) => CLI_AGENTS.has(session.agentId))
+      .filter((session) => !hidden.includes(session.id))
+      // 没有消息的空会话不占任务栏；刚新建的草稿先显示。
+      .filter(
+        (session) =>
+          session.id.startsWith("draft-") || session.messageCount > 0 || session.source,
+      )
+      .filter(
+        (session) =>
+          !keyword ||
+          `${titleOf(session)} ${session.project} ${session.agent}`.toLowerCase().includes(keyword),
+      )
+      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  }, [sessions, hidden, query, alias]);
+
+  const openSession = (session: AgentSession) => {
+    setActive(session);
+    const next = { ...seen, [session.id]: session.updatedAt || "" };
+    setSeen(next);
+    writeJson(SEEN_KEY, next);
+  };
+
+  const startRename = (session: AgentSession) => {
+    setRenaming(session.id);
+    setRenameValue(titleOf(session));
+  };
+
+  const commitRename = () => {
+    if (!renaming) return;
+    const value = renameValue.trim();
+    const next = { ...alias };
+    if (value) next[renaming] = value;
+    else delete next[renaming];
+    setAlias(next);
+    writeJson(ALIAS_KEY, next);
+    setRenaming(null);
+  };
+
+  const hideSession = (session: AgentSession) => {
+    const next = [...hidden, session.id];
+    setHidden(next);
+    writeJson(HIDDEN_KEY, next);
+    if (active?.id === session.id) setActive(null);
+  };
+
+  const createSession = () => {
+    const project = snapshot.projects.find((item) => item.path === newProject);
+    if (!project) {
+      notify("error", "先选择一个项目");
+      return;
+    }
+    const agent = AGENTS.find((item) => item.id === newAgent) ?? AGENTS[0];
+    const draft: AgentSession = {
+      id: `draft-${Date.now()}`,
+      agentId: agent.id,
+      agent: agent.label,
+      title: `新会话 · ${project.name}`,
+      project: project.name,
+      cwd: project.path,
+      updatedAt: new Date().toISOString(),
+      messageCount: 0,
+      source: "",
+      tokens: 0,
+    };
+    // 立刻进任务栏，不等扫描；真实会话落盘后由 onDone 替换。
+    setSessions((prev) => [draft, ...prev]);
+    setActive(draft);
+    setNewOpen(false);
+  };
+
+  /** 回复结束：强制重扫，并用真实会话替换草稿。 */
+  const handleDone = async (sessionId: string) => {
+    const list = await load(true);
+    if (!sessionId) return;
+    const real = list.find((session) => session.id === sessionId);
+    if (real) {
+      setActive(real);
+      const next = { ...seen, [real.id]: real.updatedAt || "" };
+      setSeen(next);
+      writeJson(SEEN_KEY, next);
+    }
+  };
+
+  /** 把当前会话的最后几轮整理成上下文，交给另一个 Agent 继续。 */
+  const handover = async (session: AgentSession) => {
+    const target = AGENTS.find((item) => item.id !== session.agentId) ?? AGENTS[0];
+    const project = snapshot.projects.find((item) => item.name === session.project);
+    try {
+      const history = session.source
+        ? await api.getSessionMessages(session.agentId, session.id, session.source, 12)
+        : [];
+      const digest = history
+        .slice(-8)
+        .map((message) => `${message.role === "user" ? "用户" : "助手"}：${message.text.slice(0, 400)}`)
+        .join("\n\n");
+      const text = `继续这个任务（上下文来自 ${session.agent}）：\n\n${digest}\n\n请先概括当前进度，再继续。`;
+      await navigator.clipboard.writeText(text).catch(() => {});
+      setNewProject(project?.path ?? session.cwd);
+      setNewAgent(target.id);
+      setNewOpen(true);
+      notify("info", `已准备 ${target.label} 的交接上下文，创建后粘贴发送即可`);
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  if (!open) return null;
+
+  return (
+    <div className="workspace-root" role="dialog" aria-modal="true">
+      <aside className={`workspace-list${railCollapsed ? " collapsed" : ""}`}>
+        <header className="workspace-head">
+          <strong>Agent 工作台</strong>
+          <div className="workspace-head-actions">
+            <button
+              className="icon-btn rail-toggle"
+              title={railCollapsed ? "展开任务栏" : "收起任务栏，让对话更宽"}
+              aria-label={railCollapsed ? "展开任务栏" : "收起任务栏"}
+              onClick={() => {
+                setRailCollapsed((current) => {
+                  localStorage.setItem("workspace-rail-collapsed.v1", current ? "0" : "1");
+                  return !current;
+                });
+              }}
+            >
+              {railCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+            </button>
+            <button className="icon-btn" title="刷新" onClick={() => void load()}>
+              {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+            </button>
+            <button className="icon-btn" title="新建会话" onClick={() => setNewOpen(true)}>
+              <MessageSquarePlus size={14} />
+            </button>
+            <button className="icon-btn" title="关闭工作台" onClick={onClose}>
+              <X size={14} />
+            </button>
+          </div>
+        </header>
+
+        <label className="workspace-search">
+          <Search size={13} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索会话、项目或 Agent"
+          />
+        </label>
+
+        <div className="workspace-items">
+          {list.length === 0 ? (
+            <p className="workspace-empty">还没有会话。点右上角新建，或先在项目里跑一次 Agent。</p>
+          ) : (
+            list.map((session) => (
+              <div
+                key={`${session.agentId}-${session.id}`}
+                className={`workspace-item${active?.id === session.id ? " active" : ""}`}
+                onClick={() => openSession(session)}
+              >
+                <AgentIcon id={session.agentId} name={session.agent} size={26} />
+                <div className="workspace-item-main">
+                  <span className="workspace-item-title">
+                    {isUnread(session) ? <i className="workspace-dot" /> : null}
+                    {titleOf(session)}
+                  </span>
+                  <span className="workspace-item-sub">
+                    {session.agent}
+                    {session.project ? ` · ${session.project}` : ""}
+                    {session.messageCount > 0 ? ` · ${session.messageCount} 条消息` : ""} ·{" "}
+                    {ago(session.updatedAt)}
+                  </span>
+                </div>
+                <div className="workspace-item-actions">
+                  <button
+                    className="icon-btn"
+                    title="重命名"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      startRename(session);
+                    }}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="打开该会话的项目文件夹"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (!session.cwd) {
+                        notify("error", "这个会话没有记录工作目录");
+                        return;
+                      }
+                      void api
+                        .openPath(session.cwd)
+                        .catch((e) => notify("error", errText(e)));
+                    }}
+                  >
+                    <FolderOpen size={12} />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="转交给另一个 Agent"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void handover(session);
+                    }}
+                  >
+                    <ArrowLeftRight size={12} />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="从任务栏移除"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      hideSession(session);
+                    }}
+                  >
+                    <EyeOff size={12} />
+                  </button>
+                </div>
+                {renaming === session.id ? (
+                  <div className="workspace-rename" onClick={(event) => event.stopPropagation()}>
+                    <input
+                      autoFocus
+                      value={renameValue}
+                      onChange={(event) => setRenameValue(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") commitRename();
+                        if (event.key === "Escape") setRenaming(null);
+                      }}
+                      onBlur={commitRename}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            ))
+          )}
+        </div>
+
+        {newOpen ? (
+          <div className="workspace-new">
+            <strong>新建会话</strong>
+            <select value={newProject} onChange={(event) => setNewProject(event.target.value)}>
+              {snapshot.projects.map((project) => (
+                <option key={project.id} value={project.path}>
+                  {project.name}
+                </option>
+              ))}
+            </select>
+            <select value={newAgent} onChange={(event) => setNewAgent(event.target.value)}>
+              {AGENTS.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.label}
+                </option>
+              ))}
+            </select>
+            <div className="workspace-new-actions">
+              <button className="btn ghost sm" onClick={() => setNewOpen(false)}>
+                取消
+              </button>
+              <button className="btn sm" onClick={createSession}>
+                创建
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </aside>
+
+      <section className="workspace-main">
+        {active ? (
+          <SessionChat
+            session={active}
+            inline
+            onClose={() => {
+              setActive(null);
+              void load(true);
+            }}
+            onDone={(sessionId) => void handleDone(sessionId)}
+            notify={notify}
+          />
+        ) : (
+          <div className="workspace-placeholder">
+            <p>从左侧选一个会话继续，或新建一个任务。</p>
+            <p className="workspace-placeholder-sub">
+              工作台会把所有 CLI 的会话放在一起：Claude Code、Codex、OpenCode、Copilot。
+            </p>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

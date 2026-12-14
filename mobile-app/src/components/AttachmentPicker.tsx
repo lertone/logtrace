@@ -1,0 +1,130 @@
+import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
+import { useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { Text } from './Text';
+import { useApp } from '../lib/store';
+
+export type PickedAttachment = { name: string; path: string };
+
+/**
+ * 手机端给待办/速记添加附件：先选文件，上传到电脑的 inbox，
+ * 再把桌面端返回的路径随 capture 一起提交。
+ */
+export function AttachmentPicker({
+  value,
+  onChange,
+}: {
+  value: PickedAttachment[];
+  onChange: (next: PickedAttachment[]) => void;
+}) {
+  const { api, palette, online } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const pick = async () => {
+    if (!api || busy) return;
+    if (!online) {
+      setError('离线时不能上传附件，联网后再添加');
+      return;
+    }
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        multiple: true,
+        copyToCacheDirectory: true,
+        type: '*/*',
+      });
+      if (result.canceled || !result.assets.length) return;
+      setBusy(true);
+      setError('');
+      const uploaded: PickedAttachment[] = [];
+      for (const asset of result.assets) {
+        const file = new File(asset.uri);
+        const base64 = await file.base64();
+        if (base64.length > 27_000_000) {
+          setError(`${asset.name} 超过 20MB，请在电脑端添加`);
+          continue;
+        }
+        const info = await api.uploadFile(asset.name || 'file', base64);
+        uploaded.push({ name: info.name || asset.name || 'file', path: info.path });
+      }
+      if (uploaded.length) onChange([...value, ...uploaded].slice(0, 5));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View style={{ gap: 6 }}>
+      <View style={styles.head}>
+        <Pressable
+          onPress={() => void pick()}
+          disabled={busy}
+          style={[styles.add, { borderColor: palette.border, backgroundColor: palette.surface2 }]}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={palette.muted} />
+          ) : (
+            <Ionicons name="attach" size={15} color={palette.muted} />
+          )}
+          <Text style={{ color: palette.muted, fontSize: 11, fontWeight: '600' }}>
+            {busy ? '上传中…' : '添加附件'}
+          </Text>
+        </Pressable>
+        {value.length > 0 ? (
+          <Text style={{ color: palette.faint, fontSize: 10 }}>{value.length}/5</Text>
+        ) : null}
+      </View>
+      {value.length > 0 ? (
+        <View style={styles.chips}>
+          {value.map((item) => (
+            <View
+              key={item.path}
+              style={[styles.chip, { borderColor: palette.border, backgroundColor: palette.surface2 }]}
+            >
+              <Ionicons name="document-outline" size={11} color={palette.muted} />
+              <Text numberOfLines={1} style={{ color: palette.text, fontSize: 10.5, maxWidth: 150 }}>
+                {item.name}
+              </Text>
+              <Pressable
+                hitSlop={6}
+                onPress={() => onChange(value.filter((entry) => entry.path !== item.path))}
+              >
+                <Ionicons name="close" size={11} color={palette.faint} />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {error ? (
+        <Text style={{ color: palette.danger, fontSize: 10.5, lineHeight: 15 }}>{error}</Text>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  add: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 32,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderRadius: 8,
+  },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 26,
+    paddingHorizontal: 8,
+    borderWidth: 1,
+    borderRadius: 6,
+  },
+});

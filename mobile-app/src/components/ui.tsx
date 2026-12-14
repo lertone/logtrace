@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
+  Dimensions,
+  Keyboard,
   Modal,
-  Platform,
+  PanResponder,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -22,12 +24,15 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentProps,
   type ReactNode,
 } from 'react';
 import { useApp } from '../lib/store';
+import { AttachmentPicker, type PickedAttachment } from './AttachmentPicker';
 import { radius, space, fontScaleFor } from '../lib/theme';
+import type { Attachment } from '../lib/types';
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
 
@@ -48,6 +53,7 @@ export function Screen({
 }) {
   const { palette } = useApp();
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
   const style = useMemo(
     () => ({ backgroundColor: palette.bg, paddingBottom: insets.bottom }),
     [palette.bg, insets.bottom],
@@ -69,7 +75,7 @@ export function Screen({
     <ScrollView
       style={[styles.flex, { backgroundColor: palette.bg }]}
       contentContainerStyle={[
-        { paddingBottom: 120 + insets.bottom },
+        { paddingBottom: 120 + insets.bottom + keyboard },
         padded && { paddingHorizontal: space.lg },
       ]}
       keyboardShouldPersistTaps="handled"
@@ -328,6 +334,22 @@ export function EmptyState({
   );
 }
 
+/// Android edge-to-edge 下窗口不会随输入法缩放，统一用键盘高度做底部避让。
+export function useKeyboardHeight(): number {
+  const [height, setHeight] = useState(0);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', (event) =>
+      setHeight(event.endCoordinates.height),
+    );
+    const hide = Keyboard.addListener('keyboardDidHide', () => setHeight(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  return height;
+}
+
 export function Sheet({
   visible,
   onClose,
@@ -341,25 +363,50 @@ export function Sheet({
 }) {
   const { palette } = useApp();
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
+  // 底部横杠支持上下拖动改高度：默认自适应内容，拖动后在 180 ~ 88% 屏高之间。
+  const maxHeight = Math.round(Dimensions.get('window').height * 0.88);
+  const [height, setHeight] = useState<number | null>(null);
+  const drag = useRef({ startY: 0, startHeight: 0 }).current;
+  const responder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: (_, gesture) => {
+          drag.startY = gesture.y0;
+          drag.startHeight = height ?? maxHeight;
+        },
+        onPanResponderMove: (_, gesture) => {
+          const next = Math.min(
+            maxHeight,
+            Math.max(180, drag.startHeight + (drag.startY - gesture.moveY)),
+          );
+          setHeight(next);
+        },
+      }),
+    [drag, height, maxHeight],
+  );
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={[styles.backdrop, { backgroundColor: palette.overlay }]} onPress={onClose} />
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={styles.sheetAvoider}
-        pointerEvents="box-none"
-      >
+      <View style={styles.sheetAvoider} pointerEvents="box-none">
         <View
           style={[
             styles.sheet,
             {
               backgroundColor: palette.bgElev,
               borderColor: palette.border,
+              // 输入法弹出时把整张面板抬到键盘上方，写入按钮始终可见。
+              bottom: keyboard,
+              maxHeight: Math.max(200, maxHeight - keyboard),
               paddingBottom: Math.max(insets.bottom, 14),
+              height:
+                height !== null ? Math.min(height, Math.max(200, maxHeight - keyboard)) : undefined,
             },
           ]}
         >
-          <View style={styles.sheetHandle}>
+          <View style={styles.sheetHandle} {...responder.panHandlers}>
             <View style={[styles.sheetBar, { backgroundColor: palette.borderStrong }]} />
           </View>
           <View style={styles.sheetHead}>
@@ -368,9 +415,9 @@ export function Sheet({
               <Ionicons name="close" size={20} color={palette.muted} />
             </Pressable>
           </View>
-          {children}
+          <View style={height !== null ? { flex: 1, minHeight: 0 } : undefined}>{children}</View>
         </View>
-      </KeyboardAvoidingView>
+      </View>
     </Modal>
   );
 }
@@ -537,15 +584,70 @@ interface DetailItem {
   title: string;
   subtitle?: string;
   text: string;
+  /// 可编辑时提供 onSave；kind 决定桌面端走哪条接口。
+  kind?: 'note' | 'todo';
+  id?: string;
+  attachments?: Attachment[];
+  onSave?: (text: string) => Promise<void>;
 }
 
 const DetailContext = createContext<{ open: (item: DetailItem) => void } | null>(null);
 
 /** Global "read the full text" sheet used by truncated rows across screens. */
 export function DetailProvider({ children }: { children: ReactNode }) {
+  const { api, palette } = useApp();
   const [item, setItem] = useState<DetailItem | null>(null);
-  const open = useCallback((next: DetailItem) => setItem(next), []);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [newFiles, setNewFiles] = useState<PickedAttachment[]>([]);
+  const [kept, setKept] = useState<Attachment[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const open = useCallback((next: DetailItem) => {
+    setEditing(false);
+    setDraft(next.text);
+    setNewFiles([]);
+    setKept(next.attachments ?? []);
+    setError('');
+    setItem(next);
+  }, []);
   const value = useMemo(() => ({ open }), [open]);
+
+  const copy = async () => {
+    if (!item) return;
+    try {
+      await Clipboard.setStringAsync(item.text);
+    } catch {
+      // Clipboard is best effort.
+    }
+  };
+
+  const save = async () => {
+    const text = draft.trim();
+    if (!item?.onSave || !text) return;
+    setBusy(true);
+    setError('');
+    try {
+      await item.onSave(text);
+      // 附件编辑结果一次性保存：保留的 + 新追加的，删除的通过 keep 过滤掉。
+      if (item.id && api) {
+        const result = await api.updateAttachments(
+          item.id,
+          kept.map((file) => file.path),
+          newFiles.map((file) => file.path),
+        );
+        setKept(result.attachments ?? []);
+      }
+      setItem({ ...item, text });
+      setNewFiles([]);
+      setEditing(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <DetailContext.Provider value={value}>
       {children}
@@ -555,9 +657,114 @@ export function DetailProvider({ children }: { children: ReactNode }) {
             {item.subtitle}
           </Text>
         ) : null}
-        <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ paddingBottom: 12 }}>
-          <Text style={styles.detailText}>{item?.text}</Text>
-        </ScrollView>
+        {editing ? (
+          <>
+            <TextInput
+              value={draft}
+              onChangeText={setDraft}
+              multiline
+              autoFocus
+              style={[
+                styles.detailInput,
+                {
+                  color: palette.text,
+                  borderColor: palette.border,
+                  backgroundColor: palette.surface2,
+                },
+              ]}
+            />
+            {item?.id ? (
+              <View style={{ marginTop: 10, gap: 8 }}>
+                {kept.length > 0 ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ color: palette.muted, fontSize: 11, fontWeight: '600' }}>
+                      已有附件（点 × 删除）
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {kept.map((file) => (
+                        <View
+                          key={file.path}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            height: 26,
+                            paddingHorizontal: 8,
+                            borderWidth: 1,
+                            borderColor: palette.border,
+                            borderRadius: 6,
+                          }}
+                        >
+                          <Ionicons name="document-outline" size={11} color={palette.muted} />
+                          <Text
+                            numberOfLines={1}
+                            style={{ color: palette.text, fontSize: 10.5, maxWidth: 150 }}
+                          >
+                            {file.name}
+                          </Text>
+                          <Pressable
+                            hitSlop={6}
+                            onPress={() =>
+                              setKept((prev) => prev.filter((entry) => entry.path !== file.path))
+                            }
+                          >
+                            <Ionicons name="close" size={11} color={palette.faint} />
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
+                ) : null}
+                <Text style={{ color: palette.muted, fontSize: 11, fontWeight: '600' }}>
+                  追加附件
+                </Text>
+                <AttachmentPicker value={newFiles} onChange={setNewFiles} />
+              </View>
+            ) : null}
+          </>
+        ) : (
+          <ScrollView style={{ maxHeight: 460, flexGrow: 1 }} contentContainerStyle={{ paddingBottom: 12 }}>
+            <Text style={styles.detailText}>{item?.text}</Text>
+          </ScrollView>
+        )}
+        {error ? (
+          <Text style={{ color: palette.danger, fontSize: 11.5, marginBottom: 6 }}>{error}</Text>
+        ) : null}
+        <View style={styles.detailActions}>
+          <Pressable
+            onPress={() => void copy()}
+            style={[styles.detailBtn, { borderColor: palette.border }]}
+          >
+            <Ionicons name="copy-outline" size={14} color={palette.muted} />
+            <Text style={{ color: palette.text, fontSize: 12, fontWeight: '600' }}>复制</Text>
+          </Pressable>
+          {item?.onSave ? (
+            <Pressable
+              onPress={() => {
+                setDraft(item.text);
+                setEditing((prev) => !prev);
+                setError('');
+              }}
+              style={[styles.detailBtn, { borderColor: palette.border }]}
+            >
+              <Ionicons name="create-outline" size={14} color={palette.muted} />
+              <Text style={{ color: palette.text, fontSize: 12, fontWeight: '600' }}>
+                {editing ? '取消' : '编辑'}
+              </Text>
+            </Pressable>
+          ) : null}
+          {editing ? (
+            <Pressable
+              onPress={() => void save()}
+              disabled={busy || !draft.trim()}
+              style={[styles.detailBtn, { borderColor: palette.accent, backgroundColor: palette.accent }]}
+            >
+              <Text style={{ color: palette.accentText, fontSize: 12, fontWeight: '700' }}>
+                {busy ? '保存中…' : '保存'}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       </Sheet>
     </DetailContext.Provider>
   );
@@ -645,7 +852,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: space.lg,
   },
-  sheetHandle: { alignItems: 'center', paddingTop: 8, paddingBottom: 4 },
+  sheetHandle: { alignItems: 'center', paddingTop: 10, paddingBottom: 8 },
   sheetBar: { width: 38, height: 4, borderRadius: 2 },
   sheetHead: {
     flexDirection: 'row',
@@ -675,4 +882,32 @@ const styles = StyleSheet.create({
   toastText: { flex: 1, fontSize: 12.5, lineHeight: 17 },
   detailSub: { fontSize: 11.5, color: '#8a8a8a', marginBottom: 6 },
   detailText: { fontSize: 13.5, lineHeight: 21 },
+  detailInput: {
+    minHeight: 120,
+    maxHeight: 300,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.md,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    fontSize: 13.5,
+    lineHeight: 21,
+    textAlignVertical: 'top',
+    marginBottom: 8,
+  },
+  detailActions: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingTop: 6,
+    paddingBottom: 4,
+  },
+  detailBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    minHeight: 36,
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+    borderWidth: 1,
+  },
 });

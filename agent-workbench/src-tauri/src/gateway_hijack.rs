@@ -269,58 +269,8 @@ fn patch_toml(
     out
 }
 
-/// OpenCode's built-in `opencode` provider has no Base URL entry in
-/// `opencode.json`, so the generic rewrite never sees it. The client does honour
-/// `provider.<id>.options.baseURL`, which lets the gateway meter `opencode/*`
-/// models without touching auth or model definitions.
-const OPENCODE_BUILTIN_UPSTREAM: &str = "https://opencode.ai/inference/openai/v1";
-
-fn add_opencode_builtin(text: &str, file: &Path, port: u16) -> Option<(String, HijackEntry)> {
-    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
-    if value
-        .pointer("/provider/opencode/options/baseURL")
-        .is_some()
-        || value
-            .pointer("/provider/opencode/options/base_url")
-            .is_some()
-    {
-        return None;
-    }
-    let (injected, slug) = injected_url(OPENCODE_BUILTIN_UPSTREAM, port);
-    let root = value.as_object_mut()?;
-    let provider = root
-        .entry("provider")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()?;
-    let opencode = provider
-        .entry("opencode")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()?;
-    let options = opencode
-        .entry("options")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()?;
-    options.insert(
-        "baseURL".into(),
-        serde_json::Value::String(injected.clone()),
-    );
-    let text = serde_json::to_string_pretty(&value).ok()?;
-    Some((
-        text,
-        HijackEntry {
-            file: file.to_string_lossy().into_owned(),
-            key: "baseURL".into(),
-            original: OPENCODE_BUILTIN_UPSTREAM.into(),
-            injected,
-            slug,
-            mode: "added".into(),
-        },
-    ))
-}
-
-/// Restore rewritten values one occurrence at a time. Two providers can share
-/// the same injected string (old scheme); a global replace would restore both
-/// with the first provider's original URL.
+/// Restore rewritten values one occurrence at a time so two providers that
+/// shared the same injected URL each get their own original value back.
 fn restore_text(mut text: String, entries: &[HijackEntry]) -> (String, bool) {
     let mut changed = false;
     for entry in entries.iter().filter(|entry| !entry.is_added()) {
@@ -332,6 +282,8 @@ fn restore_text(mut text: String, entries: &[HijackEntry]) -> (String, bool) {
     (text, changed)
 }
 
+/// 旧版本曾往 `opencode.json` 里插入内置 provider 的 baseURL；关闭网关时
+/// 需要把这条历史残留删掉，因此保留这个清理函数。
 fn remove_added_json(text: &str, injected: &str) -> Option<String> {
     let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
     let mut removed = false;
@@ -396,17 +348,9 @@ pub fn enable(port: u16) -> Result<HijackStatus, String> {
         } else {
             patch_json(&original_text, &file, port, &mut file_entries)
         };
-        if !is_toml
-            && file
-                .file_name()
-                .map(|name| name == "opencode.json")
-                .unwrap_or(false)
-        {
-            if let Some((updated, entry)) = add_opencode_builtin(&next, &file, port) {
-                next = updated;
-                file_entries.push(entry);
-            }
-        }
+        // 只改写客户端自己写过的 Base URL。之前还会往 opencode.json 里
+        // 自动插入内置 provider 的 baseURL，一旦上游变化就会让 opencode
+        // 起不来；这里保持配置原样，宁可少计量，也不要改坏客户端。
         if next == original_text || file_entries.is_empty() {
             continue;
         }
@@ -500,26 +444,6 @@ mod tests {
         assert!(next.contains("/v1"));
         assert!(next.contains("env_key"));
         assert_eq!(entries.len(), 1);
-    }
-
-    #[test]
-    fn opencode_builtin_provider_is_added_and_removed() {
-        let text = r#"{"$schema":"https://opencode.ai/config.json","provider":{"open":{"options":{"apiKey":"k"}}}}"#;
-        let file = Path::new("opencode.json");
-        let (next, entry) = add_opencode_builtin(text, file, 8787).expect("builtin entry");
-        assert_eq!(entry.mode, "added");
-        assert!(next.contains("/u/"));
-        assert!(next.contains("/inference/openai/v1"));
-        let restored = remove_added_json(&next, &entry.injected).expect("removed");
-        assert!(!restored.contains("/u/"));
-        assert!(restored.contains("apiKey"));
-        assert!(!restored.contains("opencode\":{\"options\""));
-    }
-
-    #[test]
-    fn existing_opencode_base_url_is_not_overwritten() {
-        let text = r#"{"provider":{"opencode":{"options":{"baseURL":"https://example.com/v1"}}}}"#;
-        assert!(add_opencode_builtin(text, Path::new("opencode.json"), 8787).is_none());
     }
 
     #[test]

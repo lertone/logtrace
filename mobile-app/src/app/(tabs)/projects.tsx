@@ -15,6 +15,7 @@ import {
   useDetail,
 } from '../../components/ui';
 import { fmtTokens, shortPath, timeAgo } from '../../lib/format';
+import { ConversationsButton } from '../../components/ConversationsDrawer';
 import { useApp } from '../../lib/store';
 import { radius, space } from '../../lib/theme';
 
@@ -59,6 +60,7 @@ export default function ProjectsScreen() {
           { backgroundColor: palette.bg, paddingTop: insets.top + 14 },
         ]}
       >
+        <ConversationsButton style={[styles.headAction, { top: insets.top + 14 }]} />
         <Text style={[styles.eyebrow, { color: palette.muted }]}>PROJECTS</Text>
         <Text style={[styles.title, { color: palette.text }]}>项目</Text>
         <Text style={[styles.subtitle, { color: palette.muted }]}>
@@ -174,6 +176,7 @@ export default function ProjectsScreen() {
 }
 
 const styles = StyleSheet.create({
+  headAction: { position: 'absolute', right: 0, top: 0 },
   stickyHead: { paddingBottom: 8 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },

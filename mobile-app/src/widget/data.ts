@@ -70,19 +70,33 @@ export function buildWidgetData(
 }
 
 export async function writeWidgetData(data: WidgetData) {
+  cachedData = data;
   await AsyncStorage.setItem(WIDGET_DATA_KEY, JSON.stringify(data));
 }
 
 export async function readWidgetData(): Promise<WidgetData | null> {
+  if (cachedData) return cachedData;
   const raw = await AsyncStorage.getItem(WIDGET_DATA_KEY);
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as WidgetData;
+    cachedData = JSON.parse(raw) as WidgetData;
+    return cachedData;
   } catch {
     return null;
   }
 }
 
 export async function readWidgetTab(): Promise<WidgetTab> {
-  return (await AsyncStorage.getItem(WIDGET_TAB_KEY)) === 'todos' ? 'todos' : 'notes';
+  if (cachedTab) return cachedTab;
+  cachedTab = (await AsyncStorage.getItem(WIDGET_TAB_KEY)) === 'todos' ? 'todos' : 'notes';
+  return cachedTab;
 }
+
+export async function writeWidgetTab(tab: WidgetTab) {
+  cachedTab = tab;
+  await AsyncStorage.setItem(WIDGET_TAB_KEY, tab);
+}
+
+/** 任务之间复用同一份内存缓存，点击切换时不必先等磁盘读取。 */
+let cachedData: WidgetData | null = null;
+let cachedTab: WidgetTab | null = null;

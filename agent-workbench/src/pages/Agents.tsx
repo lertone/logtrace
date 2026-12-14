@@ -8,6 +8,7 @@ import {
   Info,
   ListPlus,
   MessageSquare,
+  Plus,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -19,6 +20,8 @@ import { api, errText } from "../lib/api";
 import { categoryLabel, fmtDateTime, timeAgo } from "../lib/format";
 import { AgentIcon } from "../components/AgentIcon";
 import { SelectMenu } from "../components/SelectMenu";
+import { SessionChat } from "../components/SessionChat";
+import { Modal } from "../components/Modal";
 
 type Region = "all" | "cn" | "global" | "local";
 
@@ -34,6 +37,14 @@ const REGION_LABEL: Record<string, string> = {
   global: "国际",
   local: "本机发现",
 };
+
+/// 能在 Log Trace 里直接续聊的 CLI：与后端 `is_chattable` 保持一致。
+const CHAT_AGENTS: { id: string; label: string }[] = [
+  { id: "claude-code", label: "Claude Code" },
+  { id: "codex", label: "Codex" },
+  { id: "opencode", label: "OpenCode" },
+  { id: "copilot-cli", label: "GitHub Copilot" },
+];
 
 type RailAgent = DetectedAgent & { sessionCount: number; lastActive: string };
 
@@ -56,6 +67,10 @@ export function Agents({
   const [frozenHeight, setFrozenHeight] = useState<number | null>(null);
   const [installingHooks, setInstallingHooks] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [chat, setChat] = useState<AgentSession | null>(null);
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newAgent, setNewAgent] = useState("claude-code");
+  const [newProject, setNewProject] = useState(snapshot.projects[0]?.id ?? "");
   const pageRef = useRef<HTMLDivElement>(null);
   const sessionsRef = useRef<HTMLDivElement>(null);
 
@@ -180,6 +195,9 @@ export function Agents({
   const agentSessionTotal =
     activeId === "all" ? 0 : sessions.filter((s) => s.agentId === activeId).length;
   const activeAgentCount = railAgents.filter((a) => a.sessionCount > 0).length;
+  const runningChats = new Set(
+    (snapshot.chatRuns ?? []).map((run) => `${run.agentId}:${run.sessionId}`),
+  );
 
   const findProject = (s: AgentSession) => {
     const cwd = s.cwd.replace(/\//g, "\\").toLowerCase();
@@ -331,6 +349,9 @@ export function Agents({
           >
             <ShieldCheck size={12} /> {installingHooks ? "安装中…" : "Claude 守卫"}
           </button>
+          <button className="btn sm" onClick={() => setNewChatOpen(true)}>
+            <Plus size={12} /> 新对话
+          </button>
           <button className="btn sm" onClick={rescan} disabled={scanning || loading}>
             <RefreshCw size={12} className={scanning || loading ? "spin" : ""} /> 重新扫描
           </button>
@@ -455,7 +476,7 @@ export function Agents({
                 <MessageSquare size={14} /> 全部会话
                 <span className="chip muted">{list.length}</span>
               </div>
-              <span className="hint">按最近更新排序 · 只读扫描，不调用 Agent</span>
+              <span className="hint">按最近更新排序 · 列表只读扫描，点「对话」可直接续聊</span>
             </div>
           )}
 
@@ -512,11 +533,23 @@ export function Agents({
                           {s.cwd}
                         </span>
                       )}
+                      {runningChats.has(`${s.agentId}:${s.id}`) ? (
+                        <span className="chip accent">回复中</span>
+                      ) : null}
                       <span>· {timeAgo(s.updatedAt)}</span>
                       {s.messageCount > 0 && <span>· {s.messageCount} 条消息</span>}
                     </div>
                   </div>
                   <div className="session-actions">
+                    {["claude-code", "codex", "opencode", "copilot-cli"].includes(s.agentId) && (
+                      <button
+                        className="btn ghost sm"
+                        onClick={() => setChat(s)}
+                        title="在 Log Trace 里继续这个会话"
+                      >
+                        <MessageSquare size={12} /> 对话
+                      </button>
+                    )}
                     {findProject(s) ? (
                       <button
                         className="btn ghost sm"
@@ -613,6 +646,81 @@ export function Agents({
           </div>
         )}
       </div>
+
+      {chat && (
+        <SessionChat session={chat} onClose={() => setChat(null)} notify={notify} />
+      )}
+
+      {newChatOpen && (
+        <Modal
+          title="新对话"
+          subtitle="选择一个已登记项目作为工作目录；会话会直接由本机 CLI 创建"
+          onClose={() => setNewChatOpen(false)}
+          footer={
+            <>
+              <button className="btn ghost" onClick={() => setNewChatOpen(false)}>
+                取消
+              </button>
+              <button
+                className="btn primary"
+                disabled={!newProject}
+                onClick={() => {
+                  const project = snapshot.projects.find((p) => p.id === newProject);
+                  if (!project) return;
+                  setNewChatOpen(false);
+                  setChat({
+                    id: "",
+                    agentId: newAgent,
+                    agent: CHAT_AGENTS.find((a) => a.id === newAgent)?.label ?? newAgent,
+                    title: "新对话",
+                    project: project.alias || project.name,
+                    cwd: project.path,
+                    updatedAt: new Date().toISOString(),
+                    messageCount: 0,
+                    source: "",
+                    tokens: 0,
+                  });
+                }}
+              >
+                开始
+              </button>
+            </>
+          }
+        >
+          {snapshot.projects.length === 0 ? (
+            <p className="hint" style={{ lineHeight: 1.8 }}>
+              还没有登记项目。先到「项目」页添加一个目录，再回来新建对话。
+            </p>
+          ) : (
+            <>
+              <div className="field">
+                <label>Agent</label>
+                <SelectMenu
+                  value={newAgent}
+                  options={CHAT_AGENTS.map((a) => ({ value: a.id, label: a.label }))}
+                  onChange={setNewAgent}
+                  width="100%"
+                  title="新建对话使用的 CLI"
+                />
+              </div>
+              <div className="field">
+                <label>项目目录</label>
+                <SelectMenu
+                  value={newProject}
+                  options={snapshot.projects.map((project) => ({
+                    value: project.id,
+                    label: project.alias || project.name,
+                    title: project.path,
+                  }))}
+                  onChange={setNewProject}
+                  width="100%"
+                  title="会话的工作目录"
+                />
+              </div>
+            </>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }

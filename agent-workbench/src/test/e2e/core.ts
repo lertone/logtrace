@@ -65,6 +65,30 @@ export async function invoke<T = unknown>(command: string): Promise<T> {
       git: true,
     } as T;
   }
+  if (command === "scan_agent_sessions") {
+    return [
+      {
+        id: "demo-session",
+        agentId: "claude-code",
+        agent: "Claude Code",
+        title: "演示会话：整理构建流程",
+        project: "Log Trace",
+        cwd: "C:\\Users\\HP\\Desktop\\Log Trace",
+        updatedAt: new Date().toISOString(),
+        messageCount: 2,
+        source: "C:\\demo\\session.jsonl",
+        tokens: 0,
+      },
+    ] as T;
+  }
+  if (command === "get_session_messages") {
+    return [
+      { role: "user", text: "帮我看一下这个项目的构建流程" },
+      { role: "assistant", text: "先看 package.json 的 scripts：build 走 tsc + vite build。" },
+    ] as T;
+  }
+  if (command === "send_session_message") return "run-demo" as T;
+  if (command === "stop_session_chat") return null as T;
   if (command === "list_history") return [] as T;
   if (command === "get_usage_report") return [] as T;
   if (command === "list_skills") return [] as T;

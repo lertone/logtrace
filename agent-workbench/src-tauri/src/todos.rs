@@ -16,7 +16,10 @@ pub fn load_states() -> HashMap<String, TodoState> {
 
 fn save_states(states: &HashMap<String, TodoState>) -> Result<(), String> {
     let json = serde_json::to_string_pretty(states).map_err(|e| e.to_string())?;
-    fs::write(paths::todos_state_file(), json).map_err(|e| format!("保存待办状态失败：{e}"))
+    fs::write(paths::todos_state_file(), json).map_err(|e| format!("保存待办状态失败：{e}"))?;
+    // 待办状态（doing / done / failed）变化后立即唤醒手机长轮询。
+    crate::companion::notify_change();
+    Ok(())
 }
 
 fn state_is_newer(state_time: &str, todo_time: &str) -> bool {

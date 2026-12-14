@@ -1,0 +1,1300 @@
+import { Ionicons } from '@expo/vector-icons';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  BackHandler,
+  FlatList,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
+import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { setChatFilesOpener } from '../lib/chat-files-signal';
+import { Text } from '../components/Text';
+import { Markdown } from '../components/Markdown';
+import { AgentBadge, Btn, Card, Chip, EmptyState, Sheet, useToast } from '../components/ui';
+import { ConversationsButton } from '../components/ConversationsDrawer';
+import { extractArtifacts, fileBaseName, base64ToBytes } from '../lib/artifacts';
+import { markChatSeen } from '../lib/chat-seen';
+import { readSessionCache, writeSessionCache } from '../lib/session-cache';
+import * as Clipboard from 'expo-clipboard';
+import { prettySessionTitle } from '../lib/format';
+import * as DocumentPicker from 'expo-document-picker';
+import * as Sharing from 'expo-sharing';
+import { File, Paths } from 'expo-file-system';
+import type { AgentSession, ChatMessage, ChatRunView } from '../lib/types';
+import { useApp } from '../lib/store';
+import { radius, space, type Palette } from '../lib/theme';
+
+/** 能在 Log Trace 里续聊/新建会话的 CLI。 */
+const CHAT_AGENTS = [
+  { id: 'claude-code', label: 'Claude Code' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'opencode', label: 'OpenCode' },
+  { id: 'copilot-cli', label: 'GitHub Copilot' },
+];
+
+/** 手机端的会话续聊：历史只读，回复通过桌面端轮询拿增量。 */
+function formatTokens(count: number): string {
+  if (count < 1000) return String(count);
+  if (count < 1_000_000) return `${(count / 1000).toFixed(1)}k`;
+  return `${(count / 1_000_000).toFixed(2)}M`;
+}
+
+
+/** 手机端的会话正文：交给 Markdown 渲染，保留长文与代码块折叠。 */
+const MessageBody = memo(function MessageBody({
+  text,
+  color,
+  live = false,
+}: {
+  text: string;
+  color: string;
+  live?: boolean;
+}) {
+  return <Markdown text={text} color={color} live={live} />;
+});
+
+/**
+ * 一条已完成的对话。单独 memo：输入框打字、流式增量刷新时不再重排
+ * 整段 Markdown，滑动才不卡。
+ */
+const TOOL_NOISE_PATTERNS = [
+  /^\s*\$\s/,
+  /^\s*X\s+(Shell|Search|Read|Write|Edit)/i,
+  /^\s*\/Search\b/,
+  /^\s*(Get-ChildItem|Set-Content|Add-Content|Remove-Item|Select-Object|Test-Path|New-Item)\b/,
+  /"type"\s*:\s*"agent_record"/,
+  /(Add-Content|LiteralPath|Select-Object|Get-ChildItem).*ledger\.jsonl/,
+  /^\s*Approval check\b/i,
+  /session so the user can approve/i,
+  /^\s*git (status|diff)\b/,
+];
+
+/** 把 CLI 回显的命令行/JSON 噪声折叠起来，默认只显示人话。 */
+function splitToolNoise(text: string): { visible: string; hidden: number } {
+  if (!text.includes('\n')) return { visible: text, hidden: 0 };
+  const lines = text.split('\n');
+  let hidden = 0;
+  const visible = lines.filter((line) => {
+    const noise = TOOL_NOISE_PATTERNS.some((pattern) => pattern.test(line));
+    if (noise) hidden += 1;
+    return !noise;
+  });
+  if (hidden < 3) return { visible: text, hidden: 0 };
+  const cleaned = visible.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return { visible: cleaned, hidden };
+}
+
+const ChatMessageRow = memo(function ChatMessageRow({
+  message,
+  agent,
+  cwd,
+  palette,
+  onCopy,
+  onArtifact,
+}: {
+  message: ChatMessage;
+  agent: string;
+  cwd: string;
+  palette: Palette;
+  onCopy: (text: string) => void;
+  onArtifact: (name: string, path: string) => void;
+}) {
+  const isUser = message.role === 'user';
+  const artifacts = isUser ? [] : extractArtifacts(message.text, cwd);
+  const [raw, setRaw] = useState(false);
+  const noise = useMemo(
+    () => (isUser ? { visible: message.text, hidden: 0 } : splitToolNoise(message.text)),
+    [isUser, message.text],
+  );
+  const shown = raw ? message.text : noise.visible;
+  return (
+    <View
+      style={[
+        styles.bubble,
+        isUser
+          ? { backgroundColor: palette.accentSoft, borderColor: palette.accent }
+          : { backgroundColor: palette.surface2, borderColor: palette.border },
+      ]}
+    >
+      <View style={styles.bubbleMeta}>
+        <Text style={{ color: palette.faint, fontSize: 9.5 }}>
+          {isUser ? '我' : agent}
+        </Text>
+        <Pressable onPress={() => onCopy(message.text)} hitSlop={8}>
+          <Ionicons name="copy-outline" size={12} color={palette.faint} />
+        </Pressable>
+      </View>
+      {noise.hidden > 0 ? (
+        <Pressable onPress={() => setRaw((value) => !value)} hitSlop={6}>
+          <Text style={{ color: palette.accent, fontSize: 9.5, marginBottom: 4 }}>
+            {raw ? '收起命令行/工具输出' : `已折叠 ${noise.hidden} 行命令行/工具输出，点此展开`}
+          </Text>
+        </Pressable>
+      ) : null}
+      {shown ? (
+        <MessageBody text={shown} color={palette.text} />
+      ) : (
+        <Text style={{ color: palette.faint, fontSize: 11.5 }}>（工具执行记录已折叠）</Text>
+      )}
+      {artifacts.length > 0 ? (
+        <View style={styles.artifacts}>
+          {artifacts.map((path) => (
+            <Pressable
+              key={path}
+              onPress={() => onArtifact(fileBaseName(path), path)}
+              style={[styles.artifact, { borderColor: palette.border }]}
+            >
+              <Ionicons name="document-outline" size={12} color={palette.muted} />
+              <Text numberOfLines={1} style={{ color: palette.text, fontSize: 10.5 }}>
+                {fileBaseName(path)}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+});
+
+export default function ChatScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { api, palette, online, snapshot } = useApp();
+  const { show } = useToast();
+  const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [active, setActive] = useState<AgentSession | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [streamText, setStreamText] = useState('');
+  const [tools, setTools] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [usage, setUsage] = useState({ input: 0, output: 0 });
+  // 会话已有的累计 token（来自桌面端扫描），加上本次打开的增量。
+  const [baseTokens, setBaseTokens] = useState(0);
+  const [rate, setRate] = useState(0);
+  // Android 全屏（edge-to-edge）下窗口不会随输入法缩放，KeyboardAvoidingView
+  // 单独用不生效，这里按键盘高度把输入条整体抬起来。
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  // 输入框随内容长高，但最多 120，超出后在框内滚动，避免把对话顶走。
+  const [inputHeight, setInputHeight] = useState(42);
+  const [newOpen, setNewOpen] = useState(false);
+  const [newAgent, setNewAgent] = useState('claude-code');
+  const [newProject, setNewProject] = useState('');
+  const [attachments, setAttachments] = useState<{ name: string; path: string }[]>([]);
+  // 用户上滑离开底部后，流式输出不再把列表拽回底部。
+  const atBottomRef = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [artifact, setArtifact] = useState<{ name: string; path: string } | null>(null);
+  const [artifactBusy, setArtifactBusy] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [downloading, setDownloading] = useState('');
+  const params = useLocalSearchParams<{
+    sessionId?: string;
+    agentId?: string;
+    new?: string;
+  }>();
+  const scrollRef = useRef<FlatList<ChatMessage> | null>(null);
+  const runRef = useRef<{ runId: string; since: number } | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const streamRef = useRef('');
+  const toolsRef = useRef<string[]>([]);
+  const sessionIdRef = useRef('');
+  const startedRef = useRef(0);
+
+  const stopPolling = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+    runRef.current = null;
+  }, []);
+
+  useEffect(() => () => stopPolling(), [stopPolling]);
+
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', (event) => {
+      setKeyboardHeight(event.endCoordinates?.height ?? 0);
+    });
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardHeight(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
+  const loadSessions = useCallback(
+    async (fresh = false) => {
+      if (!api) return [];
+      // 先用本地缓存铺满列表，网络结果回来后再替换，进页面不再白屏等待。
+      const cached = await readSessionCache();
+      if (cached.length) {
+        setSessions((prev) =>
+          prev.length ? prev : cached.filter((session) => session.messageCount > 0 || session.source),
+        );
+      }
+      try {
+        const list = await api.sessions(60, fresh);
+        void writeSessionCache(list);
+        setSessions((prev) => [
+          ...prev.filter((session) => session.id.startsWith('draft-')),
+          ...list,
+        ]);
+        return list;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+        return [];
+      } finally {
+        setLoading(false);
+      }
+    },
+    [api],
+  );
+
+  // 返回键直接离开对话页，不再退回欢迎页（否则会叠出很多重复页面）。
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (active) {
+        stopPolling();
+        setBusy(false);
+        if (router.canGoBack()) router.back();
+        else setActive(null);
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [active, stopPolling, router]);
+
+  // 桌面端正在回复的会话（退出对话页后仍显示状态）。
+  const running = useMemo(() => {
+    const map = new Map<string, ChatRunView>();
+    for (const run of snapshot?.chatRuns ?? []) {
+      map.set(`${run.agentId}:${run.sessionId}`, run);
+    }
+    return map;
+  }, [snapshot?.chatRuns]);
+
+  useEffect(() => {
+    void loadSessions();
+  }, [loadSessions]);
+
+  // 右侧抽屉点「新建对话」时带一个 new 参数进来，直接弹出新建面板。
+  const newParamHandled = useRef('');
+  useEffect(() => {
+    const token = params.new;
+    if (!token || newParamHandled.current === token) return;
+    if (!snapshot?.projects.length) return;
+    newParamHandled.current = token;
+    stopPolling();
+    setActive(null);
+    setNewProject(snapshot.projects[0].id);
+    setNewOpen(true);
+  }, [params.new, snapshot?.projects, stopPolling]);
+
+  const openSession = async (session: AgentSession) => {
+    if (!api) return;
+    stopPolling();
+    setActive(session);
+    setMessages([]);
+    setStreamText('');
+    setTools([]);
+    setError('');
+    setUsage({ input: 0, output: 0 });
+    setBaseTokens(session.tokens ?? 0);
+    setRate(0);
+    streamRef.current = '';
+    toolsRef.current = [];
+    atBottomRef.current = true;
+    setShowJump(false);
+    sessionIdRef.current = session.id.startsWith('draft-') ? '' : session.id;
+    void markChatSeen([session]);
+    if (!session.source) {
+      // 新建的草稿会话还没有落盘文件，也没有历史。
+      return;
+    }
+    try {
+      const list = await api.sessionMessages(
+        session.agentId,
+        session.id,
+        session.source,
+        300,
+      );
+      setMessages(list);
+      // 这个会话在桌面还在回复：接回进度（有远程缓冲区就继续拉流）。
+      const run = running.get(`${session.agentId}:${session.id}`);
+      if (run) {
+        runRef.current = { runId: run.runId, since: 0 };
+        startedRef.current = Date.now();
+        if (run.text) {
+          streamRef.current = run.text;
+          setStreamText(run.text);
+        }
+        setBusy(true);
+        if (run.remote) {
+          timerRef.current = setTimeout(() => void poll(), 250);
+        }
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // 从全局搜索跳进来时，等会话列表就绪后直接打开命中的会话。
+  const focusHandled = useRef('');
+  useEffect(() => {
+    const targetId = typeof params.sessionId === 'string' ? params.sessionId : '';
+    if (!targetId || !sessions.length || focusHandled.current === targetId) return;
+    const match = sessions.find(
+      (session) =>
+        session.id === targetId &&
+        (!params.agentId || session.agentId === params.agentId),
+    );
+    if (match) {
+      focusHandled.current = targetId;
+      void openSession(match);
+    }
+  }, [params.sessionId, params.agentId, sessions]);
+
+  // 进入对话页时直接打开最近一个会话，不再停在多余的空白欢迎页。
+  const autoOpenedRef = useRef(false);
+  useEffect(() => {
+    if (autoOpenedRef.current || active || loading) return;
+    if (params.sessionId || params.new) return;
+    const latest = [...sessions]
+      .filter(
+        (session) =>
+          session.id.startsWith('draft-') ||
+          session.messageCount > 0 ||
+          session.source,
+      )
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))[0];
+    if (latest) {
+      autoOpenedRef.current = true;
+      void openSession(latest);
+    }
+  }, [sessions, loading, active, params.sessionId, params.new]);
+
+  /// 手机端新建会话：选 Agent + 项目，首条消息发送后由桌面创建新 session。
+  const startNew = () => {
+    const project =
+      snapshot?.projects.find((item) => item.id === newProject) ?? snapshot?.projects[0];
+    const agent = CHAT_AGENTS.find((item) => item.id === newAgent) ?? CHAT_AGENTS[0];
+    stopPolling();
+    setNewOpen(false);
+    const draft: AgentSession = {
+      id: `draft-${Date.now()}`,
+      agentId: agent.id,
+      agent: agent.label,
+      title: '新对话',
+      project: project?.name ?? '',
+      cwd: project?.path ?? '',
+      updatedAt: new Date().toISOString(),
+      messageCount: 0,
+      source: '',
+      tokens: 0,
+    };
+    // 草稿先进任务栏，发完第一条消息后由 fresh 扫描替换成真实会话。
+    setSessions((prev) => [draft, ...prev]);
+    setActive(draft);
+    setMessages([]);
+    setStreamText('');
+    setTools([]);
+    setError('');
+    setUsage({ input: 0, output: 0 });
+    setBaseTokens(0);
+    setRate(0);
+    streamRef.current = '';
+    toolsRef.current = [];
+    sessionIdRef.current = '';
+  };
+
+  const poll = useCallback(async () => {
+    const state = runRef.current;
+    if (!state || !api) return;
+    try {
+      const result = await api.chatPoll(state.runId, state.since);
+      state.since += result.events.length;
+      for (const event of result.events) {
+        // 新建会话时，桌面端会在第一个事件里带上真正的 session id。
+        if (!sessionIdRef.current && event.sessionId) {
+          sessionIdRef.current = event.sessionId;
+          setActive((prev) => (prev && !prev.id ? { ...prev, id: event.sessionId } : prev));
+        }
+        if (event.kind === 'delta') {
+          streamRef.current += event.text;
+          setStreamText(streamRef.current);
+        } else if (event.kind === 'final') {
+          streamRef.current = event.text;
+          setStreamText(event.text);
+        } else if (event.kind === 'tool') {
+          toolsRef.current = [...toolsRef.current, event.text];
+          setTools(toolsRef.current);
+        } else if (event.kind === 'error') {
+          setError(event.text);
+        }
+      }
+      if (result.done) {
+        const text = streamRef.current;
+        if (text.trim()) {
+          setMessages((prev) => [...prev, { role: 'assistant', text: text.trim() }]);
+        }
+        const tokens = result.events.find((event) => event.kind === 'done');
+        if (tokens && (tokens.inputTokens > 0 || tokens.outputTokens > 0)) {
+          setUsage((prev) => ({
+            input: prev.input + tokens.inputTokens,
+            output: prev.output + tokens.outputTokens,
+          }));
+          const seconds = (Date.now() - startedRef.current) / 1000;
+          if (seconds > 0.5) {
+            setRate(Math.round(tokens.outputTokens / seconds));
+          }
+        }
+        streamRef.current = '';
+        toolsRef.current = [];
+        setStreamText('');
+        setTools([]);
+        setBusy(false);
+        stopPolling();
+        // 回复结束立刻重扫，新会话马上出现在任务栏，不用等 30 秒缓存。
+        const finishedId = sessionIdRef.current;
+        void loadSessions(true).then((list) => {
+          const real = finishedId
+            ? list.find((session) => session.id === finishedId)
+            : undefined;
+          if (real) setActive((prev) => (prev?.id.startsWith('draft-') ? real : prev));
+        });
+        return;
+      }
+      timerRef.current = setTimeout(() => void poll(), 450);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+      stopPolling();
+    }
+  }, [api, stopPolling, loadSessions]);
+
+  const send = async () => {
+    const text = input.trim();
+    if ((!text && attachments.length === 0) || !api || !active || busy) return;
+    const files = attachments;
+    setError('');
+    const echo = files.length
+      ? `${text || '（附件）'}\n\n附件：${files.map((item) => item.name).join('、')}`
+      : text;
+    setMessages((prev) => [...prev, { role: 'user', text: echo }]);
+    setInput('');
+    setAttachments([]);
+    setBusy(true);
+    streamRef.current = '';
+    toolsRef.current = [];
+    setStreamText('');
+    setTools([]);
+    startedRef.current = Date.now();
+    try {
+      const { runId } = await api.chatSend({
+        agentId: active.agentId,
+        sessionId: sessionIdRef.current,
+        cwd: active.cwd,
+        text: text || '请查看附件',
+        readOnly: false,
+        attachments: files.length ? files.map((item) => item.path) : undefined,
+      });
+      runRef.current = { runId, since: 0 };
+      timerRef.current = setTimeout(() => void poll(), 350);
+    } catch (e) {
+      setBusy(false);
+      const message = e instanceof Error ? e.message : String(e);
+      setError(message);
+      show(message, 'error');
+    }
+  };
+
+  /// 从手机选文件并上传到电脑；对话里只带路径，不内联正文。
+  const pickFiles = async () => {
+    if (!api) {
+      show('还没有连接桌面端', 'error');
+      return;
+    }
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        multiple: true,
+        copyToCacheDirectory: true,
+        type: '*/*',
+      });
+      if (result.canceled || !result.assets.length) return;
+      setUploading(true);
+      const uploaded: { name: string; path: string }[] = [];
+      for (const asset of result.assets) {
+        const file = new File(asset.uri);
+        const base64 = await file.base64();
+        if (base64.length > 27_000_000) {
+          show(`${asset.name} 超过 20MB，请在电脑端添加`, 'error');
+          continue;
+        }
+        const info = await api.uploadFile(asset.name || 'file', base64);
+        uploaded.push({ name: info.name || asset.name || 'file', path: info.path });
+      }
+      if (uploaded.length) {
+        setAttachments((prev) => [...prev, ...uploaded].slice(0, 10));
+      }
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const copyMessage = useCallback(
+    async (text: string) => {
+      await Clipboard.setStringAsync(text).catch(() => {});
+      show('已复制', 'ok');
+    },
+    [show],
+  );
+
+  const copyText = useCallback(
+    (text: string) => {
+      void copyMessage(text);
+    },
+    [copyMessage],
+  );
+
+  const openArtifact = useCallback((name: string, path: string) => {
+    setArtifact({ name, path });
+  }, []);
+
+  /** 这段会话里 Agent 产出的全部文件（右侧附件面板）。 */
+  const artifacts = useMemo(() => {
+    const list: { name: string; path: string }[] = [];
+    const seen = new Set<string>();
+    const push = (path: string) => {
+      if (seen.has(path)) return;
+      seen.add(path);
+      list.push({ name: fileBaseName(path), path });
+    };
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue;
+      extractArtifacts(message.text, active?.cwd ?? '').forEach(push);
+    }
+    if (streamText) extractArtifacts(streamText, active?.cwd ?? '').forEach(push);
+    return list;
+  }, [messages, streamText, active?.cwd]);
+
+  // 根布局把「会话内的右滑」转成这个信号，避免在消息列表外包手势抢滚动。
+  useEffect(() => {
+    if (!active) {
+      setChatFilesOpener(null);
+      setFilesOpen(false);
+      return;
+    }
+    setChatFilesOpener(() => setFilesOpen(true));
+    return () => setChatFilesOpener(null);
+  }, [active]);
+
+  /// 下载 Agent 产物到手机缓存，再交给系统分享/保存。
+  const downloadFile = async (target: { name: string; path: string }) => {
+    if (!api || downloading === target.path) return;
+    setDownloading(target.path);
+    setArtifactBusy(true);
+    try {
+      const info = await api.fileGet(target.path);
+      const file = new File(Paths.cache, info.name || target.name);
+      await file.write(base64ToBytes(info.data));
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(file.uri, { dialogTitle: `保存 ${info.name}` });
+      } else {
+        show(`已保存到 ${file.uri}`, 'ok');
+      }
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setArtifactBusy(false);
+      setDownloading('');
+    }
+  };
+
+  const scrollDown = () => scrollRef.current?.scrollToEnd({ animated: true });
+
+  /** 只有停留在底部附近时才跟随新内容；上滑阅读时不再被拽回底部。 */
+  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const bottom =
+      contentSize.height - contentOffset.y - layoutMeasurement.height < 64;
+    atBottomRef.current = bottom;
+    setShowJump((prev) => (prev === !bottom ? prev : !bottom));
+  };
+
+  const jumpToBottom = () => {
+    atBottomRef.current = true;
+    setShowJump(false);
+    scrollDown();
+  };
+
+  /// 「中断」要把桌面端的 CLI 也停掉，而不只是停止本地轮询。
+  const stopChat = async () => {
+    const state = runRef.current;
+    stopPolling();
+    setBusy(false);
+    if (state && api) {
+      try {
+        await api.chatStop(state.runId);
+      } catch {
+        // 已结束的 run 会被桌面拒绝，忽略即可。
+      }
+    }
+  };
+
+  if (!active) {
+    return (
+      <View style={[styles.flex, { backgroundColor: palette.bg }]}>
+        <Stack.Screen options={{ title: 'Agent 对话' }} />
+        <View style={styles.listBar}>
+          <Text numberOfLines={2} style={{ color: palette.faint, fontSize: 11, flex: 1 }}>
+            新会话会在电脑上创建，手机端直接接着聊
+          </Text>
+          <ConversationsButton size={15} />
+          <Btn
+            title="新建对话"
+            icon="add"
+            small
+            onPress={() => {
+              if (!snapshot?.projects.length) {
+                show('先在电脑端登记一个项目，再新建会话', 'error');
+                return;
+              }
+              setNewProject(snapshot.projects[0].id);
+              setNewOpen(true);
+            }}
+          />
+        </View>
+        {loading ? (
+          <View style={styles.center}>
+            <ActivityIndicator color={palette.accent} />
+          </View>
+        ) : (
+          <Text
+            style={{
+              color: palette.faint,
+              fontSize: 11.5,
+              lineHeight: 18,
+              paddingHorizontal: space.lg,
+              paddingTop: 18,
+            }}
+          >
+            还没有可续聊的会话：点右上角列表按项目切换历史对话，或在电脑上跑一次
+            Claude Code、Codex 等再回来。
+          </Text>
+        )}
+
+        <Sheet visible={newOpen} onClose={() => setNewOpen(false)} title="新建对话">
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingBottom: 10 }}
+          >
+          <Text style={[styles.pickLabel, { color: palette.muted }]}>选择 Agent</Text>
+          <View style={styles.pickWrap}>
+            {CHAT_AGENTS.map((agent) => {
+              const activeAgent = newAgent === agent.id;
+              return (
+                <Pressable
+                  key={agent.id}
+                  onPress={() => setNewAgent(agent.id)}
+                  style={[
+                    styles.pickChip,
+                    {
+                      backgroundColor: activeAgent ? palette.accent : palette.surface2,
+                      borderColor: activeAgent ? palette.accent : palette.border,
+                    },
+                  ]}
+                >
+                  <AgentBadge id={agent.id} name={agent.label} size={14} />
+                  <Text
+                    style={{
+                      color: activeAgent ? palette.accentText : palette.muted,
+                      fontSize: 11.5,
+                      fontWeight: '600',
+                    }}
+                  >
+                    {agent.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text style={[styles.pickLabel, { color: palette.muted, marginTop: 14 }]}>
+            工作目录（项目）
+          </Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View style={styles.pickRow}>
+              {(snapshot?.projects ?? []).map((project) => {
+                const activeProject = newProject === project.id;
+                return (
+                  <Pressable
+                    key={project.id}
+                    onPress={() => setNewProject(project.id)}
+                    style={[
+                      styles.pickChip,
+                      {
+                        backgroundColor: activeProject ? palette.accent : palette.surface2,
+                        borderColor: activeProject ? palette.accent : palette.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: activeProject ? palette.accentText : palette.muted,
+                        fontSize: 11.5,
+                        fontWeight: '600',
+                      }}
+                    >
+                      {project.alias || project.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
+
+          <Btn
+            title="开始对话"
+            onPress={startNew}
+            disabled={!newProject}
+            style={{ marginTop: 18 }}
+          />
+          </ScrollView>
+        </Sheet>
+      </View>
+    );
+  }
+
+  return (
+    <KeyboardAvoidingView
+      style={[styles.flex, { backgroundColor: palette.bg }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <Stack.Screen options={{ title: active.agent, headerBackVisible: false }} />
+      <View style={[styles.detailHead, { borderBottomColor: palette.border }]}>
+        <Pressable
+          onPress={() => {
+            stopPolling();
+            setBusy(false);
+            if (router.canGoBack()) router.back();
+            else setActive(null);
+          }}
+          hitSlop={8}
+        >
+          <Ionicons name="chevron-back" size={20} color={palette.text} />
+        </Pressable>
+        <View style={{ flex: 1 }}>
+          <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.text }]}>
+            {prettySessionTitle(active.title)}
+          </Text>
+          <Text numberOfLines={1} style={[styles.rowSub, { color: palette.faint }]}>
+            {active.agent}
+            {active.project ? ` · ${active.project}` : ''}
+            {baseTokens + usage.input + usage.output > 0
+              ? ` · 累计 ${formatTokens(baseTokens + usage.input + usage.output)} tok`
+              : ''}
+            {usage.input > 0 || usage.output > 0
+              ? `（本次 ${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out）`
+              : ''}
+            {rate > 0 ? ` · ${rate} tok/s` : ''}
+          </Text>
+        </View>
+        {busy && <Chip label="回复中" tone="accent" />}
+        <Pressable
+          onPress={() => setFilesOpen(true)}
+          hitSlop={8}
+          accessibilityLabel="打开文件附件面板"
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}
+        >
+          <Ionicons name="folder-open-outline" size={16} color={palette.muted} />
+          {artifacts.length > 0 ? (
+            <Text style={{ color: palette.faint, fontSize: 9.5 }}>{artifacts.length}</Text>
+          ) : null}
+        </Pressable>
+        <ConversationsButton size={15} style={{ width: 30, height: 30 }} />
+      </View>
+
+      <FlatList
+        ref={scrollRef}
+        data={messages}
+        keyExtractor={(item, index) => `${item.role}-${index}`}
+        renderItem={({ item }) => (
+          <ChatMessageRow
+            message={item}
+            agent={active.agent}
+            cwd={active.cwd}
+            palette={palette}
+            onCopy={copyText}
+            onArtifact={openArtifact}
+          />
+        )}
+        ListFooterComponent={
+          <>
+            {(streamText || busy) && (
+              <View
+                style={[
+                  styles.bubble,
+                  { backgroundColor: palette.surface2, borderColor: palette.border },
+                ]}
+              >
+                {tools.length > 0 && (
+                  <View style={styles.tools}>
+                    {tools.map((tool, index) => (
+                      <Chip key={`${tool}-${index}`} label={tool} tone="muted" />
+                    ))}
+                  </View>
+                )}
+                {streamText ? (
+                  <MessageBody text={streamText} color={palette.text} live />
+                ) : (
+                  <Text style={{ color: palette.text, fontSize: 13, lineHeight: 20 }}>
+                    正在思考…
+                  </Text>
+                )}
+                {streamText ? (
+                  <View style={styles.artifacts}>
+                    {extractArtifacts(streamText, active.cwd).map((path) => (
+                      <Pressable
+                        key={path}
+                        onPress={() => openArtifact(fileBaseName(path), path)}
+                        style={[styles.artifact, { borderColor: palette.border }]}
+                      >
+                        <Ionicons name="document-outline" size={12} color={palette.muted} />
+                        <Text numberOfLines={1} style={{ color: palette.text, fontSize: 10.5 }}>
+                          {fileBaseName(path)}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            )}
+            {error ? (
+              <Text style={{ color: palette.danger, fontSize: 12, lineHeight: 18 }}>{error}</Text>
+            ) : null}
+          </>
+        }
+        style={{ flex: 1 }}
+        contentContainerStyle={{
+          padding: space.lg,
+          paddingBottom: insets.bottom + 18,
+          gap: 12,
+        }}
+        onContentSizeChange={() => {
+          if (atBottomRef.current) scrollDown();
+        }}
+        onScroll={handleScroll}
+        scrollEventThrottle={80}
+        keyboardShouldPersistTaps="handled"
+        initialNumToRender={10}
+        maxToRenderPerBatch={8}
+        updateCellsBatchingPeriod={40}
+        windowSize={7}
+        removeClippedSubviews
+      />
+
+      {showJump ? (
+        <Pressable
+          onPress={jumpToBottom}
+          accessibilityLabel="回到底部"
+          style={[
+            styles.jumpBtn,
+            { backgroundColor: palette.bgElev, borderColor: palette.border },
+          ]}
+        >
+          <Ionicons name="arrow-down" size={12} color={palette.text} />
+          <Text style={{ color: palette.text, fontSize: 10, fontWeight: '600' }}>
+            回到底部
+          </Text>
+        </Pressable>
+      ) : null}
+
+      <View
+        style={[
+          styles.composer,
+          {
+            borderTopColor: palette.border,
+            backgroundColor: palette.bgElev,
+            paddingBottom: keyboardHeight > 0 ? 8 : insets.bottom + 8,
+            // 输入法上报的高度不含底部导航栏，补上 insets.bottom 才不会压住输入条。
+            marginBottom:
+              Platform.OS === 'android' && keyboardHeight > 0
+                ? keyboardHeight + insets.bottom
+                : 0,
+          },
+        ]}
+      >
+        {attachments.length > 0 ? (
+          <View style={styles.attachmentsRow}>
+            {attachments.map((item) => (
+              <View
+                key={item.path}
+                style={[styles.attachmentChip, { borderColor: palette.border }]}
+              >
+                <Text numberOfLines={1} style={{ color: palette.text, fontSize: 10.5, maxWidth: 150 }}>
+                  {item.name}
+                </Text>
+                <Pressable
+                  hitSlop={6}
+                  onPress={() =>
+                    setAttachments((prev) => prev.filter((entry) => entry.path !== item.path))
+                  }
+                >
+                  <Ionicons name="close" size={11} color={palette.faint} />
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        <View style={styles.composerRow}>
+          <Pressable
+            onPress={() => void pickFiles()}
+            disabled={uploading}
+            style={[styles.attachBtn, { borderColor: palette.border }]}
+          >
+            {uploading ? (
+              <ActivityIndicator size="small" color={palette.muted} />
+            ) : (
+              <Ionicons name="attach" size={18} color={palette.muted} />
+            )}
+          </Pressable>
+          <TextInput
+            value={input}
+            onChangeText={setInput}
+            placeholder="发消息给这个会话"
+            placeholderTextColor={palette.faint}
+            multiline
+            scrollEnabled={inputHeight >= 120}
+            onContentSizeChange={(event) => {
+              const next = Math.ceil(event.nativeEvent.contentSize.height);
+              setInputHeight(Math.min(120, Math.max(42, next)));
+            }}
+            style={[
+              styles.input,
+              {
+                height: inputHeight,
+                backgroundColor: palette.surface,
+                borderColor: palette.border,
+                color: palette.text,
+              },
+            ]}
+          />
+          {busy ? (
+            <Btn title="中断" variant="danger" small onPress={() => void stopChat()} />
+          ) : (
+            <Btn
+              title="发送"
+              small
+              onPress={() => void send()}
+              disabled={!input.trim() && attachments.length === 0}
+            />
+          )}
+        </View>
+      </View>
+
+      {filesOpen ? (
+        <View style={styles.filesWrap}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setFilesOpen(false)} />
+          <View
+            style={[
+              styles.filesPanel,
+              {
+                backgroundColor: palette.bgElev,
+                borderColor: palette.border,
+                paddingBottom: insets.bottom + 14,
+              },
+            ]}
+          >
+            <View style={styles.filesHead}>
+              <Text style={[styles.rowTitle, { color: palette.text }]}>文件附件</Text>
+              <Pressable onPress={() => setFilesOpen(false)} hitSlop={8}>
+                <Ionicons name="close" size={16} color={palette.faint} />
+              </Pressable>
+            </View>
+            <Text style={{ color: palette.faint, fontSize: 10.5, lineHeight: 16, marginBottom: 10 }}>
+              这段会话里 Agent 产出的文件。右滑可再次打开；下载会交给系统分享，保存到手机。
+            </Text>
+            {artifacts.length === 0 ? (
+              <Text style={{ color: palette.faint, fontSize: 11.5, lineHeight: 19 }}>
+                还没有产物文件。可以让 Agent 生成文件后再来看，或在对话输入框里附上本机文件。
+              </Text>
+            ) : (
+              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 8 }}>
+                {artifacts.map((item) => (
+                  <View
+                    key={item.path}
+                    style={[styles.fileRow, { borderColor: palette.border }]}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        numberOfLines={1}
+                        style={{ color: palette.text, fontSize: 12, fontWeight: '600' }}
+                      >
+                        {item.name}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: palette.faint, fontSize: 9.5 }}>
+                        {item.path}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={async () => {
+                        if (!api) return;
+                        try {
+                          await api.fileOpen(item.path);
+                          show('已在电脑打开', 'ok');
+                        } catch (e) {
+                          show(e instanceof Error ? e.message : String(e), 'error');
+                        }
+                      }}
+                      style={[styles.fileBtn, { borderColor: palette.border }]}
+                    >
+                      <Ionicons name="desktop-outline" size={12} color={palette.muted} />
+                      <Text style={{ color: palette.muted, fontSize: 10 }}>电脑</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void downloadFile(item)}
+                      disabled={downloading === item.path}
+                      style={[styles.fileBtn, { borderColor: palette.accent }]}
+                    >
+                      {downloading === item.path ? (
+                        <ActivityIndicator size="small" color={palette.accent} />
+                      ) : (
+                        <Ionicons name="download-outline" size={12} color={palette.accent} />
+                      )}
+                      <Text style={{ color: palette.accent, fontSize: 10 }}>
+                        {downloading === item.path ? '下载中…' : '下载'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      ) : null}
+
+      <Sheet visible={!!artifact} onClose={() => setArtifact(null)} title={artifact?.name ?? '产物'}>
+        <Text style={{ color: palette.faint, fontSize: 10.5, marginBottom: 10 }} numberOfLines={2}>
+          {artifact?.path}
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <Btn
+            title="在电脑打开"
+            small
+            onPress={async () => {
+              if (!api || !artifact) return;
+              try {
+                await api.fileOpen(artifact.path);
+                show('已在电脑打开', 'ok');
+              } catch (e) {
+                show(e instanceof Error ? e.message : String(e), 'error');
+              }
+            }}
+          />
+          <Btn
+            title={artifactBusy ? '下载中…' : '下载到手机'}
+            small
+            disabled={artifactBusy}
+            onPress={() => artifact && void downloadFile(artifact)}
+          />
+        </View>
+        <Text style={{ color: palette.faint, fontSize: 10.5, marginTop: 10, lineHeight: 16 }}>
+          下载后会打开系统分享，可保存到文件或相册；超过 15MB 的文件请在电脑端打开。
+        </Text>
+      </Sheet>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  hint: { fontSize: 11, paddingHorizontal: space.lg, paddingTop: 8, lineHeight: 17 },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  rowMain: { flex: 1, minWidth: 0 },
+  rowTitle: { fontSize: 13, fontWeight: '600' },
+  rowSub: { fontSize: 10.5, marginTop: 2 },
+  listBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: space.lg,
+    paddingTop: 10,
+    paddingBottom: 4,
+  },
+  pickLabel: { fontSize: 11.5, fontWeight: '700', marginBottom: 8 },
+  pickWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  pickRow: { flexDirection: 'row', gap: 7 },
+  pickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  detailHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+  },
+  bubble: {
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    maxWidth: '100%',
+  },
+  tools: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 },
+  codeBlock: {
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    fontSize: 11.5,
+    lineHeight: 17,
+    color: '#d7dad9',
+    backgroundColor: '#0b0c0d',
+    borderRadius: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+  },
+  composer: {
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    gap: 6,
+  },
+  jumpBtn: {
+    position: 'absolute',
+    alignSelf: 'center',
+    bottom: 96,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 28,
+    paddingHorizontal: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    zIndex: 20,
+  },
+  composerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+  },
+  attachBtn: {
+    width: 36,
+    height: 42,
+    borderWidth: 1,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  attachmentsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  attachmentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 24,
+    paddingHorizontal: 8,
+    borderWidth: 1,
+    borderRadius: 6,
+  },
+  bubbleMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  artifacts: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  artifact: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 26,
+    paddingHorizontal: 8,
+    borderWidth: 1,
+    borderRadius: 6,
+    maxWidth: '100%',
+  },
+  filesWrap: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    zIndex: 30,
+  },
+  filesPanel: {
+    width: '86%',
+    maxWidth: 380,
+    height: '100%',
+    borderLeftWidth: 1,
+    paddingHorizontal: 14,
+    paddingTop: 16,
+  },
+  filesHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  fileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 8,
+  },
+  fileBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    height: 28,
+    paddingHorizontal: 8,
+    borderWidth: 1,
+    borderRadius: 7,
+  },
+  manageInput: {
+    height: 42,
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: 11,
+    fontSize: 13,
+  },
+  input: {
+    flex: 1,
+    minHeight: 42,
+    maxHeight: 120,
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    fontSize: 13,
+  },});

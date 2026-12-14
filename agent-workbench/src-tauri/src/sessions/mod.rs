@@ -105,8 +105,16 @@ mod messages;
 mod work;
 
 use agents::*;
-pub use messages::read_messages;
-pub use work::{work_spans_fast, SessionWork};
+pub use messages::{read_messages, ChatMessage};
+pub use work::{work_spans_cached, work_spans_fast, SessionWork};
+
+/// 强制重扫：新建会话或回复结束后立刻拿到新条目，不等 30 秒缓存。
+pub fn scan_fresh() -> Vec<AgentSession> {
+    if let Ok(mut c) = cache().lock() {
+        *c = None;
+    }
+    scan()
+}
 
 pub fn scan() -> Vec<AgentSession> {
     if let Ok(c) = cache().lock() {
@@ -249,12 +257,55 @@ pub fn scan() -> Vec<AgentSession> {
             session.agent = name;
         }
     }
+    // 没有有效工作目录（为空或目录已不存在）的会话续聊时会在错误目录启动，
+    // 因而接不上原对话；这类条目在扫描时直接剔除，避免占位。
+    // 只清理列表，不动 Agent 源文件。
+    retain_with_path(&mut out);
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     out.truncate(800);
     if let Ok(mut c) = cache().lock() {
         *c = Some((Instant::now(), out.clone()));
     }
     out
+}
+
+/// 路径为空或目录已不存在的会话无法续聊，也无法归属项目，统一在扫描结果里清掉。
+fn retain_with_path(list: &mut Vec<AgentSession>) {
+    list.retain(|s| {
+        let cwd = s.cwd.trim();
+        !cwd.is_empty() && Path::new(cwd).is_dir()
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(id: &str, cwd: &str) -> AgentSession {
+        AgentSession {
+            id: id.into(),
+            cwd: cwd.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pathless_sessions_are_dropped() {
+        let live = std::env::temp_dir().join(format!("logtrace-live-{}", std::process::id()));
+        fs::create_dir_all(&live).unwrap();
+        let missing = std::env::temp_dir().join(format!("logtrace-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&missing);
+        let mut list = vec![
+            sample("empty", ""),
+            sample("blank", "   "),
+            sample("missing", &missing.to_string_lossy()),
+            sample("ok", &live.to_string_lossy()),
+        ];
+        retain_with_path(&mut list);
+        let _ = fs::remove_dir_all(&live);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "ok");
+    }
 }
 
 /// Non-blocking session list for snapshot builds. A cold cache returns an empty

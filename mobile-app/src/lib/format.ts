@@ -40,6 +40,13 @@ export function initials(name: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
+/** CLI 自动生成的会话名是一串 ISO 时间，显示成简短的中文时间。 */
+export function prettySessionTitle(title: string): string {
+  const match = /^New session - (\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(title);
+  if (!match) return title;
+  return `新会话 · ${match[1].slice(5)} ${match[2]}:${match[3]}`;
+}
+
 export function statusLabel(status: string): string {
   switch (status) {
     case 'open':

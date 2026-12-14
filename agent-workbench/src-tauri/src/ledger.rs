@@ -21,6 +21,7 @@ pub fn invalidate_entries_cache() {
     if let Ok(mut cache) = entries_cache().lock() {
         *cache = None;
     }
+    crate::commands::invalidate_snapshot_cache();
 }
 
 /// Serialize ledger writes inside this process. External Agents append with
@@ -158,6 +159,8 @@ pub fn append_entry(entry: &LedgerEntry) -> Result<String, String> {
         .map_err(|e| format!("无法打开账本：{e}"))?;
     writeln!(file, "{line}").map_err(|e| format!("写入账本失败：{e}"))?;
     invalidate_entries_cache();
+    // 账本变化后唤醒手机端长轮询；桌面侧完成待办、Agent 回写都靠这一下。
+    crate::companion::notify_change();
     Ok(id)
 }
 
@@ -372,6 +375,142 @@ pub fn update_entry_summary(id: &str, summary: &str) -> Result<(), String> {
     }
     replace_ledger(&text)?;
     Ok(())
+}
+
+/// 给已有速记/待办追加附件；按 path 去重，并从备份后整体重写账本。
+pub fn append_attachments(
+    id: &str,
+    additions: Vec<crate::models::Attachment>,
+) -> Result<(), String> {
+    if additions.is_empty() {
+        return Ok(());
+    }
+    let _guard = lock_writes()?;
+    let content = fs::read_to_string(paths::ledger_file()).map_err(|e| e.to_string())?;
+    let mut out: Vec<String> = Vec::new();
+    let mut found = false;
+    let mut occurrences: HashMap<String, usize> = HashMap::new();
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(line) else {
+            out.push(raw.to_string());
+            continue;
+        };
+        let entry_id = match value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            Some(id) => id.to_string(),
+            None => derived_id_for(line, &mut occurrences),
+        };
+        if entry_id == id && !found {
+            found = true;
+            let mut list = value
+                .get("attachments")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for item in &additions {
+                let exists = list.iter().any(|current| {
+                    current.get("path").and_then(|v| v.as_str()) == Some(item.path.as_str())
+                });
+                if !exists {
+                    list.push(serde_json::to_value(item).map_err(|e| e.to_string())?);
+                }
+            }
+            value["attachments"] = serde_json::Value::Array(list);
+            out.push(serde_json::to_string(&value).map_err(|e| e.to_string())?);
+        } else {
+            out.push(raw.to_string());
+        }
+    }
+    if !found {
+        return Err("记录不存在".into());
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+    let backup = paths::backups_dir().join(format!("ledger-{stamp}.jsonl.bak"));
+    let _ = fs::copy(paths::ledger_file(), backup);
+    let mut text = out.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    replace_ledger(&text)?;
+    invalidate_entries_cache();
+    crate::companion::notify_change();
+    Ok(())
+}
+
+/// 编辑附件：`keep` 是保留的已有附件路径白名单，`additions` 是本次新增。
+/// 返回最终附件列表，方便前端刷新但不用重开面板。
+pub fn update_attachments(
+    id: &str,
+    keep: &[String],
+    additions: Vec<crate::models::Attachment>,
+) -> Result<Vec<crate::models::Attachment>, String> {
+    let _guard = lock_writes()?;
+    let content = fs::read_to_string(paths::ledger_file()).map_err(|e| e.to_string())?;
+    let mut out: Vec<String> = Vec::new();
+    let mut found = false;
+    let mut final_items: Vec<crate::models::Attachment> = Vec::new();
+    let mut occurrences: HashMap<String, usize> = HashMap::new();
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(line) else {
+            out.push(raw.to_string());
+            continue;
+        };
+        let entry_id = match value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            Some(id) => id.to_string(),
+            None => derived_id_for(line, &mut occurrences),
+        };
+        if entry_id == id && !found {
+            found = true;
+            let existing: Vec<crate::models::Attachment> = value
+                .get("attachments")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let mut list: Vec<crate::models::Attachment> = existing
+                .into_iter()
+                .filter(|item| keep.iter().any(|path| path == &item.path))
+                .collect();
+            for item in additions.iter() {
+                if !list.iter().any(|current| current.path == item.path) {
+                    list.push(item.clone());
+                }
+            }
+            final_items = list.clone();
+            value["attachments"] =
+                serde_json::to_value(&list).map_err(|e| e.to_string())?;
+            out.push(serde_json::to_string(&value).map_err(|e| e.to_string())?);
+        } else {
+            out.push(raw.to_string());
+        }
+    }
+    if !found {
+        return Err("记录不存在".into());
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+    let backup = paths::backups_dir().join(format!("ledger-{stamp}.jsonl.bak"));
+    let _ = fs::copy(paths::ledger_file(), backup);
+    let mut text = out.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    replace_ledger(&text)?;
+    invalidate_entries_cache();
+    crate::companion::notify_change();
+    Ok(final_items)
 }
 
 pub fn append_security_event(project: &str, summary: &str, detail: &str) -> Result<(), String> {

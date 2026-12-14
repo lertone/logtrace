@@ -132,6 +132,8 @@ export interface ProjectTiming {
   sessionCount: number;
   lastSessionAt: string;
   ledgerMinutes?: number;
+  /** 今天在这个项目上的活跃分钟（账本节奏估算）。 */
+  todayMinutes?: number;
 }
 
 export interface ProjectFileHit {
@@ -477,6 +479,18 @@ export interface DevCleanupResult {
   items: DevCleanupItem[];
 }
 
+/** 全局搜索命中：项目、待办、账本或某个 Agent 会话。 */
+export interface SearchHit {
+  kind: "project" | "todo" | "entry" | "session" | string;
+  title: string;
+  subtitle: string;
+  project: string;
+  sessionId: string;
+  agentId: string;
+  source: string;
+  projectId: string;
+}
+
 export interface AgentSession {
   id: string;
   agentId: string;
@@ -488,6 +502,21 @@ export interface AgentSession {
   messageCount: number;
   source: string;
   tokens: number;
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface SessionChatEvent {
+  runId: string;
+  kind: "delta" | "tool" | "tool-result" | "final" | "error" | "done";
+  text: string;
+  sessionId: string;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
 }
 
 export interface AppUpdate {
@@ -516,6 +545,15 @@ export interface Snapshot {
   gatewayHijack: GatewayHijackStatus;
   taskUsage?: TaskUsage[];
   gatewayCalls?: GatewayCall[];
+  chatRuns?: ChatRunView[];
+}
+
+/// 正在流式回复的会话；退出对话窗口后仍可在列表里看到状态。
+export interface ChatRunView {
+  runId: string;
+  agentId: string;
+  sessionId: string;
+  text: string;
 }
 
 export interface GatewayCall {

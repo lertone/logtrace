@@ -23,6 +23,7 @@ import { Modal } from "../components/Modal";
 import {
   AttachmentChips,
   AttachmentPreview,
+  EntryAttachmentsEditor,
   appendAttachmentRefs,
   useAttachmentIntake,
 } from "../components/Attachments";
@@ -80,6 +81,26 @@ export function Todos({
   const [taskSaving, setTaskSaving] = useState(false);
   const [taskLoading, setTaskLoading] = useState(false);
   const [preview, setPreview] = useState<Attachment | null>(null);
+  // 行内编辑时粘贴附件（截图/文件/路径）立即写回这条待办。
+  const [attachVersion, setAttachVersion] = useState(0);
+  const editIntake = useAttachmentIntake(
+    (items) => {
+      const target = snapshot.todos.find((todo) => todo.id === editing);
+      if (!target) return;
+      void api
+        .updateEntryAttachments(
+          target.id,
+          (target.attachments ?? []).map((item) => item.path),
+          items.map((item) => item.path),
+        )
+        .then(() => {
+          setAttachVersion((value) => value + 1);
+          return refresh();
+        })
+        .catch((e) => notify("error", errText(e)));
+    },
+    notify,
+  );
   const [depTarget, setDepTarget] = useState<TodoView | null>(null);
   const [depSelected, setDepSelected] = useState<string[]>([]);
   const [depSaving, setDepSaving] = useState(false);
@@ -400,13 +421,16 @@ export function Todos({
               <div className="todo-main">
                 {editing === todo.id ? (
                   <div className="todo-edit">
-                    <input
-                      className="input"
+                    <textarea
+                      className="textarea todo-edit-input"
                       autoFocus
+                      rows={3}
                       value={draft}
                       onChange={(e) => setDraft(e.target.value)}
+                      onPaste={editIntake.onPaste}
+                      placeholder="待办内容，Ctrl+Enter 保存；可直接粘贴截图/文件或路径"
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") saveEdit(todo);
+                        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") saveEdit(todo);
                         if (e.key === "Escape") setEditing("");
                       }}
                     />
@@ -427,14 +451,25 @@ export function Todos({
                     className={`todo-content${todo.status === "done" ? " done" : ""}`}
                     data-expandable
                     data-expandable-title="待办详情"
+                    data-entry-kind="todo"
+                    data-entry-id={todo.id}
                   >
                     {todo.content}
                   </div>
                 )}
-                <AttachmentChips
-                  items={todo.attachments ?? []}
-                  onPreview={setPreview}
-                />
+                {editing === todo.id ? (
+                  <EntryAttachmentsEditor
+                    key={`${todo.id}-${attachVersion}`}
+                    entryId={todo.id}
+                    initial={todo.attachments ?? []}
+                    notify={notify}
+                  />
+                ) : (
+                  <AttachmentChips
+                    items={todo.attachments ?? []}
+                    onPreview={setPreview}
+                  />
+                )}
                 <div className="todo-meta">
                   <span className="chip muted" title={todo.project}>
                     {projectLabel(snapshot.projects, todo.project)}

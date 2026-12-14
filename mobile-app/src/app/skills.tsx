@@ -15,6 +15,12 @@ import {
 import { useApp } from '../lib/store';
 import { radius } from '../lib/theme';
 import type { AgentRef, SkillView } from '../lib/types';
+import {
+  readPersonaCache,
+  readSkillCache,
+  writePersonaCache,
+  writeSkillCache,
+} from '../lib/content-cache';
 
 interface Draft {
   original: SkillView | null;
@@ -27,7 +33,7 @@ interface Draft {
 const EMPTY: Draft = { original: null, name: '', description: '', triggers: '', content: '' };
 
 export default function SkillsScreen() {
-  const { palette, api } = useApp();
+  const { palette, api, queueAction, online } = useApp();
   const { show } = useToast();
   const [skills, setSkills] = useState<SkillView[]>([]);
   const [agents, setAgents] = useState<AgentRef[]>([]);
@@ -41,13 +47,29 @@ export default function SkillsScreen() {
     let alive = true;
     (async () => {
       if (!api) return;
+      // 先展示本地缓存，断网时也能查看和编辑。
+      const [cachedSkills, cachedPersonas] = await Promise.all([
+        readSkillCache(),
+        readPersonaCache(),
+      ]);
+      if (alive && cachedSkills) {
+        setSkills(cachedSkills);
+        setLoading(false);
+      }
+      if (alive && cachedPersonas) setAgents(cachedPersonas.agents);
       try {
         const [skillData, personaData] = await Promise.all([api.skills(), api.personas()]);
         if (!alive) return;
         setSkills(skillData.skills);
         setAgents(personaData.agents);
+        void writeSkillCache(skillData.skills);
+        void writePersonaCache(personaData);
       } catch (e) {
-        show(e instanceof Error ? e.message : String(e), 'error');
+        if (cachedSkills && alive) {
+          show('当前离线，显示的是本地缓存', 'info');
+        } else {
+          show(e instanceof Error ? e.message : String(e), 'error');
+        }
       } finally {
         if (alive) setLoading(false);
       }
@@ -72,23 +94,43 @@ export default function SkillsScreen() {
   const save = async () => {
     if (!api || !draft || !draft.name.trim()) return;
     setSaving(true);
+    const original = draft.original;
+    const payload = {
+      id: original?.id || '',
+      name: draft.name.trim(),
+      description: draft.description,
+      triggers: draft.triggers,
+      content: draft.content,
+      agents: original?.agents || [],
+      path: original?.path || '',
+      updatedAt: original?.updatedAt || '',
+    };
     try {
-      const original = draft.original;
-      await api.saveSkill({
-        id: original?.id || '',
-        name: draft.name.trim(),
-        description: draft.description,
-        triggers: draft.triggers,
-        content: draft.content,
-        agents: original?.agents || [],
-        path: original?.path || '',
-        updatedAt: original?.updatedAt || '',
-      });
+      await api.saveSkill(payload);
       show(original ? '技能已保存' : '技能已创建', 'ok');
       setDraft(null);
       reload();
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
+    } catch {
+      if (online) {
+        show('保存失败，请稍后重试', 'error');
+        return;
+      }
+      // 离线：已有技能直接入队；新建技能先给临时 id，联网回放时由服务端创建。
+      queueAction({ kind: 'skill_save', skill: original ? payload : { ...payload, id: '' } });
+      setSkills((prev) =>
+        original
+          ? prev.map((item) => (item.id === original.id ? { ...item, ...payload } : item))
+          : [
+              ...prev,
+              {
+                ...payload,
+                id: `local-skill-${Date.now()}`,
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+      );
+      show('已离线保存，联网后同步', 'ok');
+      setDraft(null);
     } finally {
       setSaving(false);
     }
@@ -108,6 +150,13 @@ export default function SkillsScreen() {
             setDraft(null);
             reload();
           } catch (e) {
+            if (!online) {
+              queueAction({ kind: 'skill_delete', skillId: skill.id });
+              setSkills((prev) => prev.filter((item) => item.id !== skill.id));
+              show('已离线删除，联网后同步', 'ok');
+              setDraft(null);
+              return;
+            }
             show(e instanceof Error ? e.message : String(e), 'error');
           }
         },
@@ -123,8 +172,31 @@ export default function SkillsScreen() {
       show(attached ? '已取消分配' : `已分配给 ${agent.name}`, 'ok');
       reload();
       setAssignSkill(null);
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
+    } catch {
+      if (!online) {
+        queueAction({
+          kind: 'skill_assign',
+          skillId: skill.id,
+          agentId: agent.id,
+          attached: !attached,
+        });
+        setSkills((prev) =>
+          prev.map((item) =>
+            item.id === skill.id
+              ? {
+                  ...item,
+                  agents: attached
+                    ? item.agents.filter((id) => id !== agent.id)
+                    : [...item.agents, agent.id],
+                }
+              : item,
+          ),
+        );
+        show('已离线保存，联网后同步', 'ok');
+        setAssignSkill(null);
+        return;
+      }
+      show('分配失败，请稍后重试', 'error');
     }
   };
 

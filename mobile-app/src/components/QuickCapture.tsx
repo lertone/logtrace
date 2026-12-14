@@ -1,10 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { usePathname } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import type { ScrollViewInstance } from 'react-native';
 import { Text } from './Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Btn, Sheet, useToast } from './ui';
+import { AttachmentPicker, type PickedAttachment } from './AttachmentPicker';
 import { useApp } from '../lib/store';
 import { radius } from '../lib/theme';
 
@@ -24,7 +26,9 @@ export function QuickCaptureFab() {
   const [kind, setKind] = useState<Kind>('todo');
   const [projectId, setProjectId] = useState('');
   const [text, setText] = useState('');
+  const [files, setFiles] = useState<PickedAttachment[]>([]);
   const [saving, setSaving] = useState(false);
+  const scrollRef = useRef<ScrollViewInstance | null>(null);
 
   const project = useMemo(
     () => snapshot?.projects.find((item) => item.id === projectId) ?? snapshot?.projects[0],
@@ -36,6 +40,7 @@ export function QuickCaptureFab() {
   const start = () => {
     setProjectId(snapshot.projects[0]?.id || '');
     setText('');
+    setFiles([]);
     setOpen(true);
   };
 
@@ -75,6 +80,13 @@ export function QuickCaptureFab() {
               id: localId,
               project: project.name,
               content: body,
+              attachments: files.map((item) => ({
+                name: item.name,
+                path: item.path,
+                mime: '',
+                size: 0,
+                kind: 'file',
+              })),
               status: 'open',
               createdAt: now,
               updatedAt: now,
@@ -98,8 +110,14 @@ export function QuickCaptureFab() {
     }
     setSaving(true);
     try {
-      await api.capture(kind === 'todo' ? project?.id || '' : '', body, kind);
+      await api.capture(
+        kind === 'todo' ? project?.id || '' : '',
+        body,
+        kind,
+        files.map((item) => ({ path: item.path })),
+      );
       await refresh(true);
+      setFiles([]);
       setOpen(false);
       show(kind === 'todo' ? '已写入待办' : '已速记', 'ok');
     } catch (e) {
@@ -128,7 +146,11 @@ export function QuickCaptureFab() {
       </Pressable>
 
       <Sheet visible={open} onClose={() => setOpen(false)} title="快速登记">
-        <ScrollView contentContainerStyle={{ paddingBottom: 10 }} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          ref={scrollRef}
+          contentContainerStyle={{ paddingBottom: 10 }}
+          keyboardShouldPersistTaps="handled"
+        >
           <View style={styles.kinds}>
             {(
               [
@@ -214,6 +236,10 @@ export function QuickCaptureFab() {
             placeholderTextColor={palette.faint}
             multiline
             autoFocus
+            onFocus={() => {
+              // 键盘弹出后把输入框和写入按钮滚进可视区。
+              setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 150);
+            }}
             style={[
               styles.input,
               {
@@ -223,6 +249,10 @@ export function QuickCaptureFab() {
               },
             ]}
           />
+          <Text style={[styles.label, { color: palette.muted }]}>附件</Text>
+          <View style={{ marginBottom: 12 }}>
+            <AttachmentPicker value={files} onChange={setFiles} />
+          </View>
           <Btn
             title={saving ? '写入中…' : kind === 'todo' ? '写入待办' : '保存速记'}
             onPress={submit}

@@ -35,6 +35,7 @@ import type {
   Snapshot,
 } from "../lib/types";
 import { useAssistant } from "../lib/assistant-store";
+import { Markdown } from "../components/Markdown";
 import {
   AttachmentChips,
   AttachmentPickerButton,
@@ -582,7 +583,13 @@ export function Assistant({
                       ) : null}
                     </div>
                   ) : null}
-                  <div className="assistant-msg-content">{message.content}</div>
+                  <div className="assistant-msg-content">
+                    {message.role === "assistant" ? (
+                      <Markdown text={message.content} />
+                    ) : (
+                      message.content
+                    )}
+                  </div>
                   <AttachmentChips
                     items={message.attachments ?? []}
                     onPreview={setPreview}

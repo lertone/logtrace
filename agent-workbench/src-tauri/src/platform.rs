@@ -159,17 +159,49 @@ pub fn open_path(path: &Path, select: bool) -> Result<(), String> {
     Err("当前平台不支持打开路径".into())
 }
 
+/// 用系统默认程序直接打开文件（等价于在资源管理器里双击）。
+pub fn open_file(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("rundll32");
+        cmd.arg("url.dll,FileProtocolHandler").arg(path);
+        hide_console(&mut cmd);
+        cmd.spawn().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("open");
+        cmd.arg(path);
+        cmd.spawn().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    Err("当前平台不支持打开文件".into())
+}
+
 /// 在系统终端里运行一个脚本文件。
 pub fn spawn_terminal(script: &Path, title: &str, cwd: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         let script = script.to_string_lossy().into_owned();
         let mut wt = Command::new("wt.exe");
+        // `-w new` 强制新开一个可见窗口。旧实现用 `-w 0` 把任务塞进已有
+        // 窗口的新标签页，窗口最小化或在别的虚拟桌面时看起来像“没启动”。
         wt.args([
-            "-w", "0", "new-tab", "--title", title, "-d", cwd, "powershell.exe", "-NoProfile",
+            "-w", "new", "new-tab", "--title", title, "-d", cwd, "powershell.exe", "-NoProfile",
             "-NoExit", "-ExecutionPolicy", "Bypass", "-File", &script,
         ]);
-        hide_console(&mut wt);
+        // 不能给 wt.exe 加 CREATE_NO_WINDOW：Windows Terminal 是 GUI 应用，
+        // 带上隐藏标志时新窗口可能不显示。它本身不会闪黑框。
         if wt.spawn().is_ok() {
             return Ok(());
         }

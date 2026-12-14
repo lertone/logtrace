@@ -24,9 +24,17 @@ import {
 import { useApp } from '../lib/store';
 import { radius } from '../lib/theme';
 import type { AgentRef, PersonaFile, PersonaPoolView } from '../lib/types';
+import {
+  readPersonaCache,
+  readPersonaContent,
+  readPersonaDraft,
+  writePersonaCache,
+  writePersonaContent,
+  writePersonaDraft,
+} from '../lib/content-cache';
 
 export default function PersonasScreen() {
-  const { palette, api } = useApp();
+  const { palette, api, queueAction, online } = useApp();
   const { show } = useToast();
   const [pools, setPools] = useState<PersonaPoolView[]>([]);
   const [agents, setAgents] = useState<AgentRef[]>([]);
@@ -44,18 +52,35 @@ export default function PersonasScreen() {
   const [newPoolName, setNewPoolName] = useState('');
   const [renaming, setRenaming] = useState<PersonaPoolView | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [newFile, setNewFile] = useState<{
+    pool: PersonaPoolView;
+    name: string;
+    content: string;
+  } | null>(null);
 
   useEffect(() => {
     let alive = true;
     (async () => {
       if (!api) return;
+      // 先展示本地缓存，断网时页面也能打开。
+      const cached = await readPersonaCache();
+      if (cached && alive) {
+        setPools(cached.pools);
+        setAgents(cached.agents);
+        setLoading(false);
+      }
       try {
         const data = await api.personas();
         if (!alive) return;
         setPools(data.pools);
         setAgents(data.agents);
+        void writePersonaCache(data);
       } catch (e) {
-        show(e instanceof Error ? e.message : String(e), 'error');
+        if (cached && alive) {
+          show('当前离线，显示的是本地缓存', 'info');
+        } else {
+          show(e instanceof Error ? e.message : String(e), 'error');
+        }
       } finally {
         if (alive) setLoading(false);
       }
@@ -76,8 +101,23 @@ export default function PersonasScreen() {
       show(target ? '已分配人设池' : '已移出人设池', 'ok');
       setAssignPool(null);
       reload();
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
+    } catch {
+      if (online) {
+        show('分配失败，请稍后重试', 'error');
+        return;
+      }
+      queueAction({ kind: 'persona_assign', agentId, poolId: target });
+      setPools((prev) =>
+        prev.map((pool) => ({
+          ...pool,
+          agents:
+            pool.id === target
+              ? [...pool.agents.filter((id) => id !== agentId), agentId]
+              : pool.agents.filter((id) => id !== agentId),
+        })),
+      );
+      show('已离线保存，联网后同步', 'ok');
+      setAssignPool(null);
     }
   };
 
@@ -90,8 +130,21 @@ export default function PersonasScreen() {
     try {
       const data = await api.readPersona(pool.id, file.name);
       setEditing({ pool, file, content: data.content, base: data.content });
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
+      void writePersonaContent(pool.id, file.name, data.content);
+    } catch {
+      const draft = await readPersonaDraft(pool.id, file.name);
+      if (draft != null) {
+        setEditing({ pool, file, content: draft, base: '' });
+        show('离线草稿，联网后会自动同步', 'info');
+        return;
+      }
+      const cached = await readPersonaContent(pool.id, file.name);
+      if (cached != null) {
+        setEditing({ pool, file, content: cached, base: '' });
+        show('当前离线，显示的是本地缓存', 'info');
+        return;
+      }
+      show('读取失败，请检查桌面端是否在线', 'error');
     }
   };
 
@@ -108,8 +161,71 @@ export default function PersonasScreen() {
       show('已保存', 'ok');
       setEditing(null);
       reload();
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
+    } catch {
+      if (online) {
+        show('保存失败，请稍后重试', 'error');
+        return;
+      }
+      // 离线：正文落草稿，操作入队，联网后回放。
+      await writePersonaDraft(editing.pool.id, editing.file.name, editing.content);
+      queueAction({
+        kind: 'persona_save',
+        poolId: editing.pool.id,
+        name: editing.file.name,
+        content: editing.content,
+        base: editing.base,
+      });
+      show('已离线保存，联网后同步', 'ok');
+      setEditing(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveNewFile = async () => {
+    if (!api || !newFile || !newFile.name.trim()) return;
+    const raw = newFile.name.trim();
+    const name = raw.endsWith('.md') ? raw : `${raw}.md`;
+    setSaving(true);
+    try {
+      await api.savePersona(newFile.pool.id, name, newFile.content, '');
+      show('已新建记忆文件', 'ok');
+      setNewFile(null);
+      reload();
+    } catch {
+      if (online) {
+        show('新建失败，请稍后重试', 'error');
+        return;
+      }
+      await writePersonaDraft(newFile.pool.id, name, newFile.content);
+      queueAction({
+        kind: 'persona_save',
+        poolId: newFile.pool.id,
+        name,
+        content: newFile.content,
+        base: '',
+      });
+      setPools((prev) =>
+        prev.map((pool) =>
+          pool.id === newFile.pool.id
+            ? {
+                ...pool,
+                files: [
+                  ...pool.files,
+                  {
+                    name,
+                    path: `${pool.dir}/${name}`,
+                    size: newFile.content.length,
+                    modified: new Date().toISOString(),
+                    kind: 'persona',
+                  },
+                ],
+              }
+            : pool,
+        ),
+      );
+      show('已离线保存，联网后同步', 'ok');
+      setNewFile(null);
     } finally {
       setSaving(false);
     }
@@ -129,6 +245,10 @@ export default function PersonasScreen() {
             setEditing(null);
             reload();
           } catch (e) {
+            if (!online) {
+              show('离线时不能删除文件，请联网后再试', 'info');
+              return;
+            }
             show(e instanceof Error ? e.message : String(e), 'error');
           }
         },
@@ -145,6 +265,10 @@ export default function PersonasScreen() {
       setNewPoolName('');
       reload();
     } catch (e) {
+      if (!online) {
+        show('离线时不能新建人设池，请联网后再试', 'info');
+        return;
+      }
       show(e instanceof Error ? e.message : String(e), 'error');
     }
   };
@@ -157,6 +281,10 @@ export default function PersonasScreen() {
       setRenaming(null);
       reload();
     } catch (e) {
+      if (!online) {
+        show('离线时不能重命名，请联网后再试', 'info');
+        return;
+      }
       show(e instanceof Error ? e.message : String(e), 'error');
     }
   };
@@ -174,6 +302,10 @@ export default function PersonasScreen() {
             show('已删除人设池', 'ok');
             reload();
           } catch (e) {
+            if (!online) {
+              show('离线时不能删除人设池，请联网后再试', 'info');
+              return;
+            }
             show(e instanceof Error ? e.message : String(e), 'error');
           }
         },
@@ -303,6 +435,15 @@ export default function PersonasScreen() {
                         </Pressable>
                       ))
                     )}
+                    <Pressable
+                      onPress={() => setNewFile({ pool, name: '', content: '' })}
+                      style={styles.addAgent}
+                    >
+                      <Ionicons name="add" size={13} color={palette.muted} />
+                      <Text style={{ color: palette.muted, fontSize: 10.5, fontWeight: '600' }}>
+                        新建记忆文件
+                      </Text>
+                    </Pressable>
                   </View>
                 </Card>
               ))}
@@ -312,6 +453,66 @@ export default function PersonasScreen() {
           <View style={{ height: 40 }} />
         </View>
       </Screen>
+
+      <Sheet
+        visible={Boolean(newFile)}
+        onClose={() => setNewFile(null)}
+        title={`新建记忆 · ${newFile?.pool.name || ''}`}
+      >
+        <Text style={{ color: palette.muted, fontSize: 11.5, lineHeight: 17 }}>
+          写进人设池后，分配过的 Agent 下一次会话就会读到。
+        </Text>
+        <TextInput
+          value={newFile?.name ?? ''}
+          onChangeText={(value) =>
+            setNewFile((current) => (current ? { ...current, name: value } : current))
+          }
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder="文件名，例如 memory.md"
+          placeholderTextColor={palette.faint}
+          style={{
+            marginTop: 10,
+            borderRadius: radius.md,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: palette.border,
+            backgroundColor: palette.surface2,
+            color: palette.text,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            fontSize: 13,
+          }}
+        />
+        <TextInput
+          value={newFile?.content ?? ''}
+          onChangeText={(value) =>
+            setNewFile((current) => (current ? { ...current, content: value } : current))
+          }
+          multiline
+          textAlignVertical="top"
+          placeholder="写点什么…"
+          placeholderTextColor={palette.faint}
+          style={{
+            marginTop: 10,
+            marginBottom: 12,
+            minHeight: 170,
+            borderRadius: radius.md,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: palette.border,
+            backgroundColor: palette.surface2,
+            color: palette.text,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            fontSize: 13,
+            lineHeight: 19,
+          }}
+        />
+        <Btn
+          title="保存"
+          onPress={() => void saveNewFile()}
+          disabled={!newFile?.name.trim() || saving}
+        />
+      </Sheet>
 
       <Sheet
         visible={Boolean(assignPool)}

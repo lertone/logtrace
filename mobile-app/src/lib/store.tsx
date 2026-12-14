@@ -11,7 +11,7 @@ import {
 import { AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
-import { CompanionApi, type PairPayload } from './api';
+import { CompanionApi, normalizeBaseUrl, type PairPayload } from './api';
 import {
   readPending,
   writePending,
@@ -19,6 +19,7 @@ import {
   type PendingInput,
 } from './pending';
 import type { Snapshot } from './types';
+import { detectSnapshotEvents, ensureNotifications } from './notifications';
 import {
   DEFAULT_APPEARANCE,
   normalizeAppearance,
@@ -27,7 +28,7 @@ import {
   type Palette,
   type ThemeMode,
 } from './theme';
-import { SESSION_KEY, SNAPSHOT_KEY, WIDGET_TAB_KEY } from './keys';
+import { ACTIVE_HOST_KEY, HOSTS_KEY, SESSION_KEY, SNAPSHOT_KEY, WIDGET_TAB_KEY } from './keys';
 
 const LEGACY_SESSION_KEY = 'logtrace.session.v1';
 const LEGACY_THEME_KEY = 'logtrace.theme.v1';
@@ -68,6 +69,12 @@ interface Session {
   name?: string;
 }
 
+/** 一台已配对的电脑。同一台电脑重新配对时按 deviceId 覆盖。 */
+export interface HostProfile extends Session {
+  id: string;
+  addedAt: number;
+}
+
 interface AppContextValue {
   session: Session | null;
   api: CompanionApi | null;
@@ -84,6 +91,14 @@ interface AppContextValue {
   activeUrl: string;
   /// Actions saved offline and waiting for the next successful sync.
   pending: PendingAction[];
+  /// 已配对的电脑列表，支持一人管理多台机器。
+  hosts: HostProfile[];
+  activeHostId: string;
+  switchHost: (id: string) => Promise<void>;
+  /// 修改某台电脑的地址或备注（IP 变化后不用重新扫码）。
+  updateHost: (id: string, patch: { baseUrl?: string; name?: string }) => Promise<void>;
+  /// 从列表里删除一台电脑；删的是当前电脑时自动切到下一台。
+  removeHost: (id: string) => Promise<void>;
   setAppearance: (patch: Partial<Appearance>) => void;
   pair: (payload: PairPayload) => Promise<void>;
   refresh: (silent?: boolean) => Promise<void>;
@@ -115,6 +130,21 @@ async function replayPending(client: CompanionApi, action: PendingAction) {
     case 'delete_entry':
       await client.deleteEntry(action.entryId);
       return;
+    case 'persona_assign':
+      await client.assignPersona(action.agentId, action.poolId);
+      return;
+    case 'persona_save':
+      await client.savePersona(action.poolId, action.name, action.content, action.base);
+      return;
+    case 'skill_save':
+      await client.saveSkill(action.skill);
+      return;
+    case 'skill_assign':
+      await client.assignSkill(action.skillId, action.agentId, action.attached);
+      return;
+    case 'skill_delete':
+      await client.deleteSkill(action.skillId);
+      return;
   }
 }
 
@@ -134,13 +164,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [lastSync, setLastSync] = useState<number | null>(null);
   const [activeUrl, setActiveUrl] = useState('');
   const [pending, setPending] = useState<PendingAction[]>([]);
+  const [hosts, setHosts] = useState<HostProfile[]>([]);
+  const [activeHostId, setActiveHostId] = useState('');
   const mounted = useRef(true);
+  const snapshotRef = useRef<Snapshot | null>(null);
   const pendingRef = useRef<PendingAction[]>([]);
   const flushing = useRef(false);
+
+  // 通知权限只在启动时申请一次（Android 13+ 需要运行时授权）。
+  useEffect(() => {
+    void ensureNotifications();
+  }, []);
 
   /// Single write path for snapshots: React state, offline cache and the
   /// Android widget all follow the same data.
   const applySnapshot = useCallback((next: Snapshot) => {
+    const previous = snapshotRef.current;
+    snapshotRef.current = next;
+    if (previous) detectSnapshotEvents(previous, next);
     setSnapshot(next);
     if (Platform.OS !== 'web') {
       AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(next)).catch(() => {});
@@ -236,7 +277,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const { LogTraceWidget } = await import('../widget/LogTraceWidget');
         await requestWidgetUpdate({
           widgetName: WIDGET_NAME,
-          renderWidget: () => <LogTraceWidget data={data} />,
+          renderWidget: (info) => (
+            <LogTraceWidget data={data} width={info.width} height={info.height} />
+          ),
         });
       } catch {
         // The widget is optional; a failure must never break syncing.
@@ -247,35 +290,99 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [snapshot, pending.length]);
 
+  // 组件原生「+」弹窗读取这份项目列表；alias 优先，方便快速选项目。
+  useEffect(() => {
+    if (!snapshot || Platform.OS !== 'android') return;
+    (async () => {
+      try {
+        const { File, Paths } = await import('expo-file-system');
+        const list = snapshot.projects.map((project) => ({
+          id: project.id,
+          label: project.alias || project.name,
+        }));
+        const file = new File(Paths.document, 'quick-capture-projects.json');
+        file.write(JSON.stringify(list));
+      } catch {
+        // 组件弹窗是可选能力，写文件失败不影响主流程。
+      }
+    })();
+  }, [snapshot]);
+
   useEffect(() => {
     mounted.current = true;
     (async () => {
       try {
-        const [rawSession, storedAppearance, previousAppearance, storedTheme, rawSnapshot] =
+        const [rawSession, rawHosts, rawActiveHost, storedAppearance, previousAppearance, storedTheme, rawSnapshot] =
           await Promise.all([
             storage.get(SESSION_KEY),
+            storage.get(HOSTS_KEY),
+            storage.get(ACTIVE_HOST_KEY),
             storage.get(APPEARANCE_KEY),
             storage.get(PREVIOUS_APPEARANCE_KEY),
             storage.get(LEGACY_THEME_KEY),
             Platform.OS === 'web' ? Promise.resolve(null) : AsyncStorage.getItem(SNAPSHOT_KEY),
           ]);
-        if (rawSession) {
-          const parsed = JSON.parse(rawSession) as Session;
-          if (parsed?.baseUrl && parsed?.deviceId && parsed?.secret) {
-            setSession({
-              ...parsed,
-              altUrls: Array.isArray(parsed.altUrls) ? parsed.altUrls : [],
-            });
-            setActiveUrl(parsed.baseUrl);
-            // Show the last known data immediately; the event loop will
-            // replace it once the desktop answers.
-            if (rawSnapshot) {
-              try {
-                const cached = JSON.parse(rawSnapshot) as Snapshot;
-                if (cached && Array.isArray(cached.projects)) setSnapshot(cached);
-              } catch {
-                // Ignore a corrupt cache.
-              }
+        // 多台电脑：hosts 是主数据，SESSION_KEY 只保存当前激活的那一台，
+        // 兼容旧版本只存一台的格式（首次启动自动迁移）。
+        let list: HostProfile[] = [];
+        if (rawHosts) {
+          try {
+            const parsed = JSON.parse(rawHosts) as HostProfile[];
+            if (Array.isArray(parsed)) {
+              list = parsed.filter(
+                (host) => host && host.baseUrl && host.deviceId && host.secret,
+              );
+            }
+          } catch {
+            // 忽略损坏的列表，退回单机会话。
+          }
+        }
+        if (list.length === 0 && rawSession) {
+          try {
+            const parsed = JSON.parse(rawSession) as Session;
+            if (parsed?.baseUrl && parsed?.deviceId && parsed?.secret) {
+              list = [
+                {
+                  ...parsed,
+                  altUrls: Array.isArray(parsed.altUrls) ? parsed.altUrls : [],
+                  id: parsed.deviceId,
+                  addedAt: Date.now(),
+                },
+              ];
+              await storage.set(HOSTS_KEY, JSON.stringify(list));
+            }
+          } catch {
+            // 旧会话损坏时保持未配对状态。
+          }
+        }
+        // 旧版本每次重新配对都会新增一条，按地址去重只保留最近的一条。
+        const byUrl = new Map<string, HostProfile>();
+        for (const host of list) {
+          const key = normalizeBaseUrl(host.baseUrl);
+          const current = byUrl.get(key);
+          if (!current || (host.addedAt || 0) > (current.addedAt || 0)) {
+            byUrl.set(key, host);
+          }
+        }
+        if (byUrl.size !== list.length) {
+          list = [...byUrl.values()];
+          await storage.set(HOSTS_KEY, JSON.stringify(list));
+        }
+        const active =
+          list.find((host) => host.id === rawActiveHost) ?? list[0] ?? null;
+        setHosts(list);
+        setActiveHostId(active?.id ?? '');
+        if (active) {
+          setSession(active);
+          setActiveUrl(active.baseUrl);
+          // Show the last known data immediately; the event loop will
+          // replace it once the desktop answers.
+          if (rawSnapshot) {
+            try {
+              const cached = JSON.parse(rawSnapshot) as Snapshot;
+              if (cached && Array.isArray(cached.projects)) setSnapshot(cached);
+            } catch {
+              // Ignore a corrupt cache.
             }
           }
         }
@@ -450,13 +557,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
       payload.urls.slice(1),
     );
     const first = await nextApi.snapshot();
+    // 二维码里的 name 是旧版留下的设备名，可能编码不对；按列表顺序给一个好认的默认名。
+    const existing = hosts.find((host) => host.id === payload.deviceId);
+    const name = existing?.name?.trim() || `电脑 ${hosts.length + 1}`;
     const next: Session = {
       baseUrl: nextApi.baseUrl,
       altUrls: nextApi.altUrls,
       deviceId: payload.deviceId,
       secret: payload.secret,
-      name: payload.name,
+      name,
     };
+    const profile: HostProfile = {
+      ...next,
+      id: payload.deviceId,
+      addedAt: Date.now(),
+    };
+    setHosts((current) => {
+      const kept = current.filter(
+        (host) =>
+          host.id !== profile.id &&
+          normalizeBaseUrl(host.baseUrl) !== normalizeBaseUrl(profile.baseUrl),
+      );
+      const merged = [...kept, profile];
+      storage.set(HOSTS_KEY, JSON.stringify(merged)).catch(() => {});
+      return merged;
+    });
+    setActiveHostId(profile.id);
+    await storage.set(ACTIVE_HOST_KEY, profile.id);
     await storage.set(SESSION_KEY, JSON.stringify(next));
     setSession(next);
     applySnapshot(first);
@@ -464,7 +591,51 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setError('');
     setLastSync(Date.now());
     setActiveUrl(nextApi.baseUrl);
-  }, [applySnapshot]);
+  }, [applySnapshot, hosts]);
+
+  /// 在多台已配对的电脑之间切换：清掉上一台的缓存，避免数据串台。
+  const switchHost = useCallback(
+    async (id: string) => {
+      if (id === activeHostId) return;
+      const target = hosts.find((host) => host.id === id);
+      if (!target) throw new Error('这台电脑已从列表里移除');
+      await storage.set(ACTIVE_HOST_KEY, id);
+      await storage.set(SESSION_KEY, JSON.stringify(target));
+      setActiveHostId(id);
+      setSession(target);
+      setSnapshot(null);
+      setOnline(false);
+      setError('');
+      setLastSync(null);
+      setActiveUrl(target.baseUrl);
+      if (Platform.OS !== 'web') {
+        AsyncStorage.removeItem(SNAPSHOT_KEY).catch(() => {});
+      }
+    },
+    [activeHostId, hosts],
+  );
+
+  /// 修改电脑地址或备注：换网络后不用重新扫码配对。
+  const updateHost = useCallback(
+    async (id: string, patch: { baseUrl?: string; name?: string }) => {
+      const current = hosts.find((host) => host.id === id);
+      if (!current) throw new Error('这台电脑已从列表里移除');
+      const baseUrl = patch.baseUrl ? normalizeBaseUrl(patch.baseUrl) : current.baseUrl;
+      const next: HostProfile = { ...current, ...patch, baseUrl };
+      const list = hosts.map((host) => (host.id === id ? next : host));
+      setHosts(list);
+      await storage.set(HOSTS_KEY, JSON.stringify(list));
+      if (id === activeHostId) {
+        await storage.set(SESSION_KEY, JSON.stringify(next));
+        setSession(next);
+        setSnapshot(null);
+        setOnline(false);
+        setError('');
+        setActiveUrl(baseUrl);
+      }
+    },
+    [hosts, activeHostId],
+  );
 
   const act = useCallback(
     async <T,>(run: (client: CompanionApi) => Promise<T>) => {
@@ -474,6 +645,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return result;
     },
     [api, refresh],
+  );
+
+  /// 删除一台已配对的电脑。删当前电脑时自动切到列表里的下一台。
+  const removeHost = useCallback(
+    async (id: string) => {
+      const rest = hosts.filter((host) => host.id !== id);
+      setHosts(rest);
+      await storage.set(HOSTS_KEY, JSON.stringify(rest));
+      if (id !== activeHostId) return;
+      const next = rest[0] ?? null;
+      if (Platform.OS !== 'web') {
+        AsyncStorage.removeItem(SNAPSHOT_KEY).catch(() => {});
+      }
+      pendingRef.current = [];
+      setPending([]);
+      void writePending([]);
+      setSnapshot(null);
+      setLastSync(null);
+      if (next) {
+        await storage.set(ACTIVE_HOST_KEY, next.id);
+        await storage.set(SESSION_KEY, JSON.stringify(next));
+        setActiveHostId(next.id);
+        setSession(next);
+        setOnline(false);
+        setActiveUrl(next.baseUrl);
+      } else {
+        await storage.remove(SESSION_KEY);
+        await storage.remove(ACTIVE_HOST_KEY);
+        setActiveHostId('');
+        setSession(null);
+        setOnline(false);
+        setActiveUrl('');
+      }
+      setError('');
+    },
+    [hosts, activeHostId],
   );
 
   const disconnect = useCallback(async () => {
@@ -489,20 +696,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // Local logout still proceeds.
       }
     }
-    await storage.remove(SESSION_KEY);
+    const rest = hosts.filter((host) => host.id !== activeHostId);
+    const next = rest[0] ?? null;
+    setHosts(rest);
+    await storage.set(HOSTS_KEY, JSON.stringify(rest));
     if (Platform.OS !== 'web') {
       AsyncStorage.removeItem(SNAPSHOT_KEY).catch(() => {});
     }
     pendingRef.current = [];
     setPending([]);
     void writePending([]);
-    setSession(null);
     setSnapshot(null);
-    setOnline(false);
-    setError('');
     setLastSync(null);
-    setActiveUrl('');
-  }, [api]);
+    if (next) {
+      // 还有别的电脑：直接切过去，不打断使用。
+      await storage.set(ACTIVE_HOST_KEY, next.id);
+      await storage.set(SESSION_KEY, JSON.stringify(next));
+      setActiveHostId(next.id);
+      setSession(next);
+      setOnline(false);
+      setActiveUrl(next.baseUrl);
+    } else {
+      await storage.remove(SESSION_KEY);
+      await storage.remove(ACTIVE_HOST_KEY);
+      setActiveHostId('');
+      setSession(null);
+      setOnline(false);
+      setActiveUrl('');
+    }
+    setError('');
+  }, [api, hosts, activeHostId]);
 
   const setAppearance = useCallback((patch: Partial<Appearance>) => {
     setAppearanceState((current) => {
@@ -526,6 +749,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     lastSync,
     activeUrl,
     pending,
+    hosts,
+    activeHostId,
+    switchHost,
+    updateHost,
+    removeHost,
     setAppearance,
     pair,
     refresh,

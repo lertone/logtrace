@@ -55,3 +55,23 @@ test("外观设置可切换配色与字体", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expect(page.locator("html")).toHaveAttribute("data-font", "charter");
 });
+
+test("会话列表可以打开对话面板并载入历史", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  await page.goto("/");
+  await page.locator("button.nav-item").filter({ hasText: /^检测$/ }).click();
+  await expect(page.getByText("演示会话：整理构建流程")).toBeVisible();
+
+  await page.getByRole("button", { name: "对话", exact: true }).first().click();
+  await expect(page.locator(".chat-drawer")).toBeVisible();
+  await expect(page.getByText("帮我看一下这个项目的构建流程")).toBeVisible();
+  await expect(page.getByText(/先看 package\.json 的 scripts/)).toBeVisible();
+
+  await page.locator(".chat-composer textarea").fill("继续说");
+  await page.getByRole("button", { name: /发送$/ }).click();
+  await expect(page.locator(".chat-msg.is-user").last()).toContainText("继续说");
+
+  expect(errors).toEqual([]);
+});

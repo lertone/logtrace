@@ -3,7 +3,7 @@
     "name": "Log Trace",
     "slug": "logtrace",
     "scheme": "logtrace",
-    "version": "0.11.2",
+    "version": "0.12.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -43,18 +43,19 @@
             {
               "name": "LogTraceWidget",
               "label": "Log Trace 工作台",
-              "description": "速记与待办：左右切换、勾选完成、一键执行",
+              "description": "速记与待办：分段切换、垂直列表、勾选完成、一键执行",
               "minWidth": "250dp",
-              "minHeight": "110dp",
+              "minHeight": "180dp",
               "targetCellWidth": 4,
-              "targetCellHeight": 2,
-              "resizeMode": "horizontal|vertical",
+              "targetCellHeight": 3,
+              "resizeMode": "none",
               "updatePeriodMillis": 1800000,
               "widgetCategory": "home_screen"
             }
           ]
         }
-      ]
+      ],
+      "expo-sharing"
     ],
     "extra": {
       "router": {}

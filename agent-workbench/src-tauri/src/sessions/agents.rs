@@ -26,17 +26,49 @@ fn claude_total_tokens(path: &Path) -> i64 {
     };
     let mut reader = BufReader::new(file);
     let mut line = String::new();
-    let mut total = 0i64;
+    // 同一条 assistant 消息在流式日志里会写成多行，而且每行都带整段 usage；
+    // 按 message.id 只保留一条，否则 token 会被重复累加成几倍。
+    let mut usage_by_message: HashMap<String, i64> = HashMap::new();
+    let mut anonymous = 0i64;
     while reader.read_line(&mut line).ok().unwrap_or(0) > 0 {
         if let Ok(v) = serde_json::from_str::<Value>(&line) {
-            total += usage_tokens(&v);
+            let tokens = usage_tokens(&v);
+            match v.pointer("/message/id").and_then(|x| x.as_str()) {
+                Some(id) if tokens > 0 => {
+                    usage_by_message.insert(id.to_string(), tokens);
+                }
+                Some(_) => {}
+                None => anonymous += tokens,
+            }
         }
         line.clear();
     }
+    let total = anonymous + usage_by_message.values().sum::<i64>();
     if let Ok(mut map) = cache.lock() {
         map.insert(path.to_path_buf(), (stamp, len, total));
     }
     total
+}
+
+/// 许多 AI 工具（Cindy、豆包、OpenMotion 等）底层走 Claude Agent SDK，
+/// 日志也写进 `~/.claude/projects`。按 cwd 识别真实来源，避免全算到 Claude Code 头上。
+fn claude_agent_for(cwd: &str) -> (&'static str, &'static str) {
+    let lower = cwd.replace('/', "\\").to_lowercase();
+    if lower.contains("\\appdata\\roaming\\cindy")
+        || lower.contains("\\appdata\\local\\programs\\cindy")
+    {
+        ("cindy", "Cindy")
+    } else if lower.contains("\\doubao\\") {
+        ("doubao", "豆包")
+    } else if lower.contains("openmotion") {
+        ("openmotion", "OpenMotion")
+    } else if lower.contains("\\tencent\\marvis") {
+        ("marvis", "Marvis")
+    } else if lower.contains("deepseekharness") {
+        ("deepseek-harness", "DeepSeek Harness")
+    } else {
+        ("claude-code", "Claude Code")
+    }
 }
 
 pub(super) fn parse_claude_file(path: &Path) -> Option<AgentSession> {
@@ -45,6 +77,7 @@ pub(super) fn parse_claude_file(path: &Path) -> Option<AgentSession> {
     let mut title = String::new();
     let mut cwd = String::new();
     let mut count = 0usize;
+    let mut seen_messages: HashSet<String> = HashSet::new();
     let mut line = String::new();
     let mut lines = 0;
     while reader.read_line(&mut line).unwrap_or(0) > 0 {
@@ -60,6 +93,13 @@ pub(super) fn parse_claude_file(path: &Path) -> Option<AgentSession> {
             }
             let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
             if typ == "user" || typ == "assistant" {
+                // 流式日志里同一条消息会出现多行，消息数也要按 id 去重。
+                if let Some(mid) = v.pointer("/message/id").and_then(|x| x.as_str()) {
+                    if !seen_messages.insert(mid.to_string()) {
+                        line.clear();
+                        continue;
+                    }
+                }
                 count += 1;
                 if typ == "user" && title.is_empty() {
                     if let Some(content) = v.get("message").and_then(|m| m.get("content")) {
@@ -91,10 +131,11 @@ pub(super) fn parse_claude_file(path: &Path) -> Option<AgentSession> {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         });
+    let (agent_id, agent_name) = claude_agent_for(&cwd);
     Some(AgentSession {
         id,
-        agent_id: "claude-code".into(),
-        agent: "Claude Code".into(),
+        agent_id: agent_id.into(),
+        agent: agent_name.into(),
         title: if title.is_empty() { "（无标题会话）".into() } else { title },
         project,
         cwd,

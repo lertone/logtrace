@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { TodoStatus } from './types';
+import type { SkillView, TodoStatus } from './types';
 
 export const PENDING_KEY = 'logtrace.pending.v1';
 
@@ -22,6 +22,12 @@ export type PendingAction = { id: string; at: number } & (
   | { kind: 'run'; todoId: string; agentId?: string }
   | { kind: 'stop'; todoId: string }
   | { kind: 'delete_entry'; entryId: string }
+  /// 人设与技能：离线编辑先落本地，联网后按顺序回放。
+  | { kind: 'persona_assign'; agentId: string; poolId: string | null }
+  | { kind: 'persona_save'; poolId: string; name: string; content: string; base: string }
+  | { kind: 'skill_save'; skill: Partial<SkillView> & { id: string; name: string } }
+  | { kind: 'skill_assign'; skillId: string; agentId: string; attached: boolean }
+  | { kind: 'skill_delete'; skillId: string }
 );
 
 type DistributiveOmit<T, K extends keyof any> = T extends unknown ? Omit<T, K> : never;

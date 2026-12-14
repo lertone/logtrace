@@ -10,6 +10,7 @@ mod gateway_hijack;
 mod git_guard;
 mod github;
 mod history;
+mod ide_dispatch;
 mod injector;
 mod ledger;
 mod models;
@@ -198,9 +199,17 @@ pub fn run() {
             commands::delete_entry,
             commands::restore_entry,
             commands::update_note,
+            commands::edit_todo_content,
+            commands::add_entry_attachments,
+            commands::update_entry_attachments,
+            commands::entry_attachments,
             commands::delete_todo,
             commands::cleanup_todos,
             commands::scan_agent_sessions,
+            commands::global_search,
+            commands::get_session_messages,
+            commands::send_session_message,
+            commands::stop_session_chat,
             commands::preview_todo_agent,
             commands::run_todo,
             commands::stop_todo,
@@ -286,10 +295,12 @@ pub fn run() {
             commands::set_widget_mini,
             commands::set_widget_click_through,
             commands::set_widget_expanded,
+            commands::set_widget_height,
             commands::show_main,
             commands::install_claude_guard,
             commands::get_commits,
             commands::open_path,
+            commands::open_file,
             commands::get_config,
             commands::get_guard_state,
         ])

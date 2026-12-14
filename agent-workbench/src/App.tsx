@@ -19,11 +19,14 @@ import { Todos } from "./pages/Todos";
 import { Usage } from "./pages/Usage";
 import { Personas } from "./pages/Personas";
 import { Settings } from "./pages/Settings";
+import { Workspace } from "./pages/Workspace";
 import { Assistant } from "./pages/Assistant";
+import { GlobalSearch } from "./components/GlobalSearch";
 import { useDialog } from "./components/Dialog";
 import { api, errText } from "./lib/api";
 import { readTheme } from "./lib/theme";
 import { markProjectOpened } from "./lib/recent-projects";
+import { useWorkspaceUnread } from "./lib/workspace-prefs";
 import type { ProjectView, Snapshot } from "./lib/types";
 
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
@@ -50,6 +53,16 @@ export default function App() {
     { kind: "quick_note" | "todo"; projectId?: string } | null
   >(null);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const workspaceUnread = useWorkspaceUnread(workspaceOpen);
+  const [workspaceFocus, setWorkspaceFocus] = useState<{
+    id: string;
+    agentId: string;
+  } | null>(null);
+  const [sidebarHidden, setSidebarHidden] = useState(
+    () => localStorage.getItem("sidebar-hidden.v1") === "1",
+  );
+  const [searchOpen, setSearchOpen] = useState(false);
   const [selectedProject, setSelectedProject] = useState("");
   const [focusProjectId, setFocusProjectId] = useState("");
   const [personaStats, setPersonaStats] = useState<{
@@ -169,14 +182,34 @@ export default function App() {
   useEffect(() => {
     refresh();
     let timer: number | undefined;
-    const unlisten = listen("ledger-changed", () => {
+    let dirty = false;
+    const schedule = (delay: number) => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        refresh();
-      }, 260);
-    });
+        // 窗口在后台时先记账，回到前台再刷新，避免无谓的 git/会话扫描抢 CPU。
+        if (document.visibilityState === "hidden") {
+          dirty = true;
+          return;
+        }
+        dirty = false;
+        void refresh();
+      }, delay);
+    };
+    const unlisten = listen("ledger-changed", () => schedule(800));
+    // 详情弹窗内编辑速记/待办后，不依赖文件监听，直接刷新一次。
+    const onLocalRefresh = () => schedule(150);
+    const onVisible = () => {
+      if (dirty && document.visibilityState === "visible") {
+        dirty = false;
+        void refresh();
+      }
+    };
+    window.addEventListener("logtrace:refresh", onLocalRefresh);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearTimeout(timer);
+      window.removeEventListener("logtrace:refresh", onLocalRefresh);
+      document.removeEventListener("visibilitychange", onVisible);
       unlisten.then((fn) => fn());
     };
   }, [refresh]);
@@ -257,6 +290,13 @@ export default function App() {
     },
     [notify],
   );
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarHidden((current) => {
+      localStorage.setItem("sidebar-hidden.v1", current ? "0" : "1");
+      return !current;
+    });
+  }, []);
 
   const openProjectInProjects = useCallback((projectId: string) => {
     markProjectOpened(projectId);
@@ -423,7 +463,7 @@ export default function App() {
           : PAGE_META[page];
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${sidebarHidden ? " sidebar-hidden" : ""}`}>
       <Sidebar page={page} snapshot={snapshot} onNavigate={setPage} />
       <div className="main">
         <TopBar
@@ -433,6 +473,11 @@ export default function App() {
           onRefresh={refresh}
           onQuickCapture={() => setQuickOpen({ kind: "quick_note" })}
           captureDisabled={snapshot.projects.length === 0}
+          onOpenWorkspace={() => setWorkspaceOpen(true)}
+          workspaceUnread={workspaceUnread}
+          sidebarHidden={sidebarHidden}
+          onToggleSidebar={toggleSidebar}
+          onOpenSearch={() => setSearchOpen(true)}
         />
         <div
           className={`content${page === "assistant" ? " content-fixed" : ""}${
@@ -554,6 +599,47 @@ export default function App() {
           )}
         </div>
       </div>
+
+      {snapshot ? (
+        <Workspace
+          open={workspaceOpen}
+          snapshot={snapshot}
+          notify={notify}
+          focusSession={workspaceFocus}
+          onClose={() => {
+            setWorkspaceOpen(false);
+            setWorkspaceFocus(null);
+          }}
+        />
+      ) : null}
+
+      {searchOpen && snapshot ? (
+        <GlobalSearch
+          snapshot={snapshot}
+          onClose={() => setSearchOpen(false)}
+          onOpenProject={(projectId) => {
+            setSearchOpen(false);
+            if (projectId) {
+              openProjectInProjects(projectId);
+            } else {
+              setPage("projects");
+            }
+          }}
+          onOpenTodo={() => {
+            setSearchOpen(false);
+            setPage("todos");
+          }}
+          onOpenEntry={() => {
+            setSearchOpen(false);
+            setPage("overview");
+          }}
+          onOpenSession={(hit) => {
+            setSearchOpen(false);
+            setWorkspaceFocus({ id: hit.sessionId, agentId: hit.agentId });
+            setWorkspaceOpen(true);
+          }}
+        />
+      ) : null}
 
       {quickOpen && (
         <QuickCapture

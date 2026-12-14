@@ -99,8 +99,8 @@ export default function ProjectDetailScreen() {
 
         <View style={styles.stats}>
           <Stat
-            label="处理时间"
-            value={fmtDuration(timing?.sessionMinutes ?? 0)}
+            label="今日处理"
+            value={fmtDuration(timing?.todayMinutes || timing?.sessionMinutes || 0)}
             foot={`${timing?.sessionCount ?? 0} 个会话`}
             icon="time-outline"
           />

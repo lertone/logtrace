@@ -15,6 +15,7 @@ import {
   useDetail,
 } from '../../components/ui';
 import { statusLabel, timeAgo } from '../../lib/format';
+import { ConversationsButton } from '../../components/ConversationsDrawer';
 import { useApp } from '../../lib/store';
 
 type NoticeTone = 'ok' | 'warn' | 'danger' | 'muted';
@@ -139,6 +140,7 @@ export default function InboxScreen() {
   return (
     <Screen refreshing={syncing} onRefresh={() => refresh()}>
       <View style={{ paddingTop: insets.top + 14 }}>
+        <ConversationsButton style={[styles.headAction, { top: insets.top + 14 }]} />
         <Text style={[styles.eyebrow, { color: palette.muted }]}>NOTIFICATIONS</Text>
         <Text style={[styles.title, { color: palette.text }]}>通知</Text>
         <Text style={[styles.subtitle, { color: palette.muted }]}>
@@ -255,6 +257,7 @@ export default function InboxScreen() {
 }
 
 const styles = StyleSheet.create({
+  headAction: { position: 'absolute', right: 0, top: 0 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   subtitle: { fontSize: 12, marginTop: 5, lineHeight: 18 },

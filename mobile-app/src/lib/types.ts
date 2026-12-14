@@ -122,6 +122,7 @@ export interface ProjectTiming {
   sessionCount: number;
   lastSessionAt: string;
   ledgerMinutes?: number;
+  todayMinutes?: number;
 }
 
 export interface DetectedAgent {
@@ -188,6 +189,17 @@ export interface Snapshot {
   usage?: ProjectUsage[];
   timing?: ProjectTiming[];
   gatewayHijack?: GatewayHijackStatus;
+  chatRuns?: ChatRunView[];
+}
+
+/// 桌面端正在流式回复的会话；退出对话页后仍能看到状态。
+export interface ChatRunView {
+  runId: string;
+  agentId: string;
+  sessionId: string;
+  text: string;
+  /// 是否有远程事件缓冲区，重进对话页可以继续拉取。
+  remote?: boolean;
 }
 
 export interface PersonaFile {
@@ -222,4 +234,44 @@ export interface AgentRef {
   name: string;
   installed: boolean;
   category: string;
+}
+
+/** 全局搜索命中：项目、待办、账本或某个 Agent 会话。 */
+export interface SearchHit {
+  kind: 'project' | 'todo' | 'entry' | 'session' | string;
+  title: string;
+  subtitle: string;
+  project: string;
+  sessionId: string;
+  agentId: string;
+  source: string;
+  projectId: string;
+}
+
+export interface AgentSession {
+  id: string;
+  agentId: string;
+  agent: string;
+  title: string;
+  project: string;
+  cwd: string;
+  updatedAt: string;
+  messageCount: number;
+  source: string;
+  tokens: number;
+}
+
+export interface ChatMessage {
+  role: 'user' | 'assistant' | string;
+  text: string;
+}
+
+export interface ChatEvent {
+  runId: string;
+  kind: 'delta' | 'tool' | 'tool-result' | 'final' | 'error' | 'done';
+  text: string;
+  sessionId: string;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
 }

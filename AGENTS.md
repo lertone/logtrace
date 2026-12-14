@@ -1,0 +1,127 @@
+# AGENTS.md · Log Trace 交接说明
+
+给接手这个仓库的 Agent（无论模型/账号）看的项目级说明。功能与架构细节见
+`README.md`、`CHANGELOG.md`、`agent-workbench/README.md`，手机端规则见
+`mobile-app/AGENTS.md`；这里只写**代码里读不到、但会踩坑的部分**。
+
+## 1. 速览
+
+| 部分 | 位置 | 技术栈 |
+|---|---|---|
+| 桌面 | `agent-workbench/` | Tauri 2 + Rust（`src-tauri/src`）+ React 19/Vite |
+| 手机 | `mobile-app/` | Expo Router + React Native 0.88（arm64） |
+| 打包 | `scripts/` | 版本同步、Android APK（复制到 `C:\lt-mobile` 短路径编译） |
+
+- 账本：`~/.agent-ledger/ledger.jsonl`（append-only JSONL，只记待办/速记/事件，**不存对话正文**）
+- 网关：`127.0.0.1:8787`（只转发 + 计量）
+- 手机通道 companion：`127.0.0.1:8790`（端口在 `~/.agent-ledger/config.json`）
+- 桌面前端 dev：`localhost:1420`
+
+## 2. 常用命令
+
+```bash
+# 桌面
+cd agent-workbench
+npm install
+npm run tauri dev                     # 开发（同时起 vite:1420 与 Rust）
+npm run build                         # 类型检查 + 生产构建
+npm test                              # Vitest 单元测试
+npm run e2e                           # Playwright 浏览器冒烟（需 1420 空闲，会自己起 VITE_E2E 服务）
+cd src-tauri && cargo check           # Rust 编译检查
+cd src-tauri && cargo test --lib      # Rust 单测（52 项）
+
+# 手机
+cd mobile-app
+npx tsc --noEmit
+npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk（约 5-10 分钟）
+```
+
+真机（用户机器固定流程）：`adb` 不在 PATH，路径
+`C:\Users\HP\AppData\Local\Android\Sdk\platform-tools\adb.exe`；设备
+`AAHBVB5516013845` 用 USB 连接。
+
+```powershell
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r "mobile-app\dist\LogTrace-0.12.0-arm64.apk"
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell am start -n com.agentledger.logtrace/.MainActivity
+```
+
+## 3. 当前进度（截至 2026-12-12）
+
+已完成：
+- **P2 手机端**：扫码配对、概览、项目、待办启停、通知、速记、主屏小组件；会话扫描 +
+  续聊（claude-code / codex / opencode / copilot-cli）、token 与速率、键盘避让、返回键
+  先退回会话列表。
+- **网关**：接管只改写已有 baseURL，不再往 `opencode.json` 插 provider；上游返回
+  「HTTP 200 + error body」会按失败记账。
+- **IDE 派单**：`ide_dispatch` 用 UI Automation 找聊天输入框 → 真实粘贴 → 回车。
+  Qoder CN、CodeBuddy CN 实测可输入并发送；Trae CN、豆包不暴露输入框。
+
+未完成 / 下一步：
+- **P3 飞书**：通知 + 待办执行；**P4 飞书**：问答 + 多维表格镜像（需要 App ID/Secret）。
+- **IDE 派单定位项目/会话**：当前只会往“当前那一个输入框”发，不会切工作区、不会点开
+  历史会话。计划走 CDP（IDE 以 `--remote-debugging-port` 启动后用 `Runtime.evaluate`
+  操作 DOM），**尚未验证**。
+- `xiaoye` / `openrouter` 两把 API Key 已失效；opencode 目前靠新增的 `dashscope`
+  provider（复用 Claude Code 的 Key）可用。
+
+## 4. 坑与约束（别重犯）
+
+1. **不要往 `opencode.json` 插 provider**：一旦插入固定 baseURL，opencode 会起不来。
+   网关接管只允许改写客户端自己写过的 baseURL。
+2. **opencode 数据库**：`~/.local/share/opencode/opencode.db` 缺 `project_id` 列会让
+   `opencode` 直接报 `no such column`（desktop 2.3.0 与 npm 1.19.x 共用同一个 DB）。
+   已手工补列并升级到 1.19.6；升级 opencode 时要留意 schema 是否再次错位。
+3. **Claude `-p` 不支持权限回调**，只分「只读 `--permission-mode plan`」和
+   「可改文件 `acceptEdits`」两档，命令仍会被拒。
+4. **Codex 只从环境变量取 Key**：桌面从 `~/.codex/auth.json` 读出后只注入子进程。
+5. **Copilot 是 winget 安装**（PATH 里的 `copilot.exe`，不在 npm 目录），因此 CLI 解析
+   要先用 `resolve_npm_cli` 再回退 PATH；它的 token 只能从 `--usage-output-file` 的
+   `lastCallInputTokens/lastCallOutputTokens` 读。
+6. **opencode 续聊**：`run --format json --session <id>`，正文在 `text` 事件的
+   `part.text`，token 在 `step_finish.part.tokens`；只读档用 `--agent plan`。
+7. **Trae CN / 豆包不向 UI Automation 暴露任何 Edit**（按 Ctrl+U 打开 Chat 后仍是 0 个），
+   所以自动派单只能回退「打开项目 + 复制到剪贴板」，**不要**改成盲贴（会污染代码文件）。
+8. **端口冲突**：8787 / 8790 / 1420 被残留进程占用时先释放；E2E 必须让 1420 空闲，
+   否则会复用普通 dev server（没有 mock，测试必挂）。
+
+## 5. 协作约定
+
+- 注释、提交说明、界面文案用中文。
+- 用户要求：**暂时不要 commit / push**，先本地开发。
+- 手机端改动一律真机验证（USB + adb），测试完把输入法切回用户原来的（百度输入法）。
+- 收尾必须跑：`cargo test --lib`、`npm run build`、`npm test`、`npx playwright test`、
+  `cd mobile-app && npx tsc --noEmit`。
+- 会话内容不落盘：Log Trace 只读各家 CLI 的原始会话文件，不复制对话正文到账本。
+
+## 6. 关键文件索引
+
+| 主题 | 文件 |
+|---|---|
+| 会话扫描 / 历史解析 | `src-tauri/src/sessions/{mod.rs,agents.rs,messages.rs}` |
+| 续聊（桌面 + 远程） | `src-tauri/src/commands/session_chat.rs`、`src/components/SessionChat.tsx`、`mobile-app/src/app/chat.tsx` |
+| 手机通道 | `src-tauri/src/companion.rs`、`mobile-app/src/lib/api.ts`（加密 + 签名） |
+| 网关 / 接管 | `src-tauri/src/gateway.rs`、`src-tauri/src/gateway_hijack.rs` |
+| 派单 | `src-tauri/src/commands/mod.rs`（`run_todo_inner`）、`platform.rs`、`ide_dispatch.rs` + `ide_dispatch.ps1` |
+| 模型识别 / 引导 | `src-tauri/src/detection.rs`、`agent_profiles.rs`、`injector.rs` |
+
+<!-- agent-ledger:contract v5 -->
+## Agent Ledger 记账契约（自动记录 · v5）
+
+> 本段由 Log Trace 维护，为 `Log Trace` 建立记录契约；请保留标记行。
+
+**会话开始时**
+
+- 只有任务含 `todo:<id>` 或用户明确要求接手时，才读取 `~/.agent-ledger/inbox/Log_Trace.md` 与 `~/.agent-ledger/inbox/Log_Trace.todos.md` 各一次；普通对话不读任何文件。
+- 人设、记忆和技能由 Log Trace 常驻写入全局指令或项目规则，拖拽分配后立即生效，与是否执行 Log Trace 任务无关；不要为找它们搜索用户目录。
+
+**完成时（只写一次）**
+
+- 有 `todo:<id>`：只在项目根目录写 `.logtrace/todo-<id>.json`，内容 `{"status":"done","summary":"一句话结果"}`。Log Trace 会自动把它合并成 `todo_update`，不要重复写账本。
+- 普通任务：向 `~/.agent-ledger/ledger.jsonl` 追加一行 `{"type":"agent_record","timestamp":"ISO8601","project":"Log Trace","agent":"通用契约","summary":"一句话结果"}`。
+- 账本追加只执行一次；命令没有输出也算成功，不要重复追加，也不要用 Set-Content 覆盖。
+- 尽量把任务结果和账本记录放在相邻的两次写入里；不要做额外检查（Test-Path、列目录、读上下文）。
+- 版本号、改动行数和文件数由 Log Trace 自动补全；不要为此执行 git 统计命令。
+- 不要自行 commit / push / release；不要写入、读取或上传任何密钥。
+
+没有实质产出时不写记录，不要编造未发生的操作。
+<!-- /agent-ledger:contract -->

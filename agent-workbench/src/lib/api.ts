@@ -8,9 +8,11 @@ import type {
   AppUpdate,
   AssistantStatus,
   AssistantChatMessage,
+  ChatMessage,
   AssistantMode,
   AssistantTask,
   Attachment,
+  SearchHit,
   SkillView,
   TaskPersona,
   CleanupResult,
@@ -69,6 +71,7 @@ export const api = {
     invoke<void>("set_widget_click_through", { enabled }),
   setWidgetExpanded: (expanded: boolean) =>
     invoke<void>("set_widget_expanded", { expanded }),
+  setWidgetHeight: (height: number) => invoke<void>("set_widget_height", { height }),
   showMain: () => invoke<void>("show_main"),
   removeProject: (id: string) => invoke<void>("remove_project", { id }),
   trashProject: (id: string, deleteFiles: boolean) =>
@@ -105,6 +108,12 @@ export const api = {
   restoreEntry: (entry: LedgerEntry) => invoke<void>("restore_entry", { entry }),
   updateNote: (entryId: string, content: string) =>
     invoke<void>("update_note", { entryId, content }),
+  entryAttachments: (entryId: string) =>
+    invoke<Attachment[]>("entry_attachments", { entryId }),
+  updateEntryAttachments: (entryId: string, keep: string[], add: string[]) =>
+    invoke<Attachment[]>("update_entry_attachments", { entryId, keep, add }),
+  editTodoContent: (id: string, content: string) =>
+    invoke<void>("edit_todo_content", { id, content }),
   deleteTodo: (id: string) => invoke<LedgerEntry | null>("delete_todo", { id }),
   cleanupTodos: (status: "done" | "failed") =>
     invoke<number>("cleanup_todos", { status }),
@@ -146,7 +155,32 @@ export const api = {
   autostartSet: (enabled: boolean) => invoke<boolean>("autostart_set", { enabled }),
   assistantDispatchTodo: (todoId: string) =>
     invoke<string>("assistant_dispatch_todo", { todoId }),
-  scanSessions: () => invoke<AgentSession[]>("scan_agent_sessions"),
+  scanSessions: (fresh = false) =>
+    invoke<AgentSession[]>("scan_agent_sessions", { fresh }),
+  globalSearch: (query: string, limit = 40) =>
+    invoke<SearchHit[]>("global_search", { query, limit }),
+  getSessionMessages: (
+    agentId: string,
+    sessionId: string,
+    source: string,
+    limit = 400,
+  ) =>
+    invoke<ChatMessage[]>("get_session_messages", {
+      agentId,
+      sessionId,
+      source,
+      limit,
+    }),
+  sendSessionMessage: (params: {
+    agentId: string;
+    sessionId: string;
+    cwd: string;
+    text: string;
+    readOnly: boolean;
+    attachments?: string[];
+  }) => invoke<string>("send_session_message", params),
+  stopSessionChat: (runId: string) =>
+    invoke<void>("stop_session_chat", { runId }),
   cleanupDevArtifacts: () => invoke<DevCleanupResult>("cleanup_dev_artifacts"),
   rescanAgents: () => invoke<DetectedAgent[]>("rescan_agents"),
   setContainerPolicy: (projectId: string, allow: boolean) =>
@@ -235,6 +269,7 @@ export const api = {
   commits: (projectId: string, limit = 20) =>
     invoke<GitCommit[]>("get_commits", { projectId, limit }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
+  openFile: (path: string) => invoke<void>("open_file", { path }),
   openUrl: (url: string) => openUrl(url),
 };
 

@@ -297,6 +297,20 @@ fn parse_sse_usage(bytes: &[u8]) -> (i64, i64, i64, i64, String, bool) {
     (input, output, cache_read, cache_write, model, found)
 }
 
+/// 有些兼容网关在鉴权失败时仍返回 HTTP 200，只在 body 里放
+/// `{"error":...}` 或 `{"code":"INVALID_API_KEY"}`。若照 200 记账，「用量与
+/// 耗时」会把坏掉的 Key 显示成成功调用，因此这里把它降级为失败。
+fn payload_error(value: &serde_json::Value) -> bool {
+    match value.get("error") {
+        Some(serde_json::Value::Null) | None => {}
+        Some(_) => return true,
+    }
+    value.get("code").is_some()
+        && value.get("usage").is_none()
+        && value.get("choices").is_none()
+        && value.get("content").is_none()
+}
+
 fn header_of(response: &reqwest::blocking::Response, name: &str) -> String {
     response
         .headers()
@@ -623,6 +637,7 @@ fn handle(mut request: tiny_http::Request) {
         let mut cache_read = 0i64;
         let mut cache_write = 0i64;
         let mut observed = false;
+        let mut status = status;
         if is_stream {
             let (i, o, cr, cw, m, found) = parse_sse_usage(&bytes);
             input = i;
@@ -643,6 +658,9 @@ fn handle(mut request: tiny_http::Request) {
             cache_read = cr;
             cache_write = cw;
             observed = found;
+            if (200..300).contains(&status) && payload_error(&value) {
+                status = 502;
+            }
         }
         let mut call = usage::new_call();
         call.project = project_name;
@@ -717,6 +735,14 @@ mod tests {
             .send()
             .expect("report request");
         assert_eq!(response.status().as_u16(), 403);
+    }
+
+    #[test]
+    fn upstream_error_body_is_not_counted_as_success() {
+        let error = serde_json::json!({"code":"INVALID_API_KEY","message":"Invalid API key"});
+        assert!(payload_error(&error));
+        let ok = serde_json::json!({"choices":[{"message":{"content":"OK"}}],"usage":{"prompt_tokens":5,"completion_tokens":1}});
+        assert!(!payload_error(&ok));
     }
 
     #[test]

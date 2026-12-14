@@ -1,6 +1,8 @@
 use super::*;
+use serde::Serialize;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     pub role: String,
     pub text: String,
@@ -44,14 +46,80 @@ pub fn read_messages(session: &AgentSession, limit: usize) -> Vec<ChatMessage> {
         "opencode" | "zcode" if extension == "db" => {
             opencode_messages(source, &session.id, limit)
         }
-        "codex" | "trae-cn" | "trae" | "doubao" | "minimax-code" => Vec::new(),
+        "codex" => codex_messages(&session.id, limit),
+        "trae-cn" | "trae" | "doubao" | "minimax-code" => Vec::new(),
         _ if extension == "jsonl" => jsonl_messages(source, limit),
         _ => Vec::new(),
     }
 }
 
-fn jsonl_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
-    let Ok(file) = File::open(path) else {
+/// Codex 的索引只存元数据，正文在各线程的 rollout 文件里
+/// （`~/.codex/sessions/<年>/<月>/<日>/rollout-<时间>-<会话 id>.jsonl`），
+/// 因此按会话 id 匹配文件名再解析消息。
+fn codex_messages(session_id: &str, limit: usize) -> Vec<ChatMessage> {
+    let root = paths::home().join(".codex").join("sessions");
+    let mut stack = vec![root];
+    let mut found: Option<PathBuf> = None;
+    let mut newest = std::time::SystemTime::UNIX_EPOCH;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if !name.ends_with(".jsonl") || !name.contains(session_id) {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if found.is_none() || modified > newest {
+                newest = modified;
+                found = Some(path);
+            }
+        }
+    }
+    let Some(path) = found else { return Vec::new() };
+    let Ok(file) = File::open(&path) else { return Vec::new() };
+    let mut out = Vec::new();
+    for line in BufReader::new(file).lines().flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+        let Some(payload) = value.get("payload") else { continue };
+        if payload.get("type").and_then(|x| x.as_str()) != Some("message") {
+            continue;
+        }
+        let role = payload
+            .get("role")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        if role != "user" && role != "assistant" {
+            continue;
+        }
+        let Some(content) = payload.get("content") else { continue };
+        let Some(text) = text_of(content) else { continue };
+        let text = clean_chat_text(&text, role);
+        if text.is_empty() {
+            continue;
+        }
+        out.push(ChatMessage {
+            role: role.to_string(),
+            text,
+        });
+    }
+    out
+}
+
+fn jsonl_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {    let Ok(file) = File::open(path) else {
         return Vec::new();
     };
     let reader = BufReader::new(file);

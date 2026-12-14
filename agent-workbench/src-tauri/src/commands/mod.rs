@@ -22,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 #[cfg(windows)]
@@ -36,6 +37,8 @@ mod project_contracts;
 mod project_lifecycle;
 mod project_registry;
 mod project_search;
+mod search;
+mod session_chat;
 pub use depgraph::*;
 pub use notes::*;
 pub(crate) use process::*;
@@ -43,6 +46,8 @@ pub use project_contracts::*;
 pub use project_lifecycle::*;
 pub use project_registry::*;
 pub use project_search::*;
+pub use search::*;
+pub use session_chat::*;
 pub(crate) use project_search::search_project_files_blocking;
 
 /// widget is a small always-on-top surface and must not start agents, push,
@@ -64,6 +69,19 @@ fn entry_is_recent(ts: &str, days: i64) -> bool {
         .unwrap_or(false)
 }
 
+/// 时间戳是否落在本地今天，用于「今日」统计。
+fn entry_is_today(ts: &str) -> bool {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d")
+                .to_string()
+                == today
+        })
+        .unwrap_or(false)
+}
+
 fn ensure_project_allowed(project: &Project) -> Result<(), String> {
     if projects::is_container_blocked(project) {
         Err("这是容器目录，记账/注入/导入已暂停。请在项目页选择「仍然保留」或移除后登记具体子项目。".into())
@@ -72,12 +90,40 @@ fn ensure_project_allowed(project: &Project) -> Result<(), String> {
     }
 }
 
+/// 账本短时间连续变化时复用快照，避免每个文件事件都重跑 git / 会话扫描。
+fn snapshot_cache() -> &'static Mutex<Option<(Instant, Snapshot)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Snapshot)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// 账本被本进程改写后立刻让快照缓存失效。
+pub(crate) fn invalidate_snapshot_cache() {
+    if let Ok(mut cache) = snapshot_cache().lock() {
+        *cache = None;
+    }
+}
+
+fn cached_snapshot() -> Result<Snapshot, String> {
+    if let Ok(cache) = snapshot_cache().lock() {
+        if let Some((at, snapshot)) = cache.as_ref() {
+            if at.elapsed() < Duration::from_millis(1500) {
+                return Ok(snapshot.clone());
+            }
+        }
+    }
+    let snapshot = build_snapshot()?;
+    if let Ok(mut cache) = snapshot_cache().lock() {
+        *cache = Some((Instant::now(), snapshot.clone()));
+    }
+    Ok(snapshot)
+}
+
 #[tauri::command]
 pub async fn get_snapshot() -> Result<Snapshot, String> {
     // Snapshot building touches git, sessions and every project. Running it on
     // the blocking pool keeps the WebView responsive while the user creates or
     // deletes todos.
-    tauri::async_runtime::spawn_blocking(build_snapshot)
+    tauri::async_runtime::spawn_blocking(cached_snapshot)
         .await
         .map_err(|e| format!("读取快照失败：{e}"))?
 }
@@ -150,6 +196,7 @@ pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
         task_usage: crate::usage::task_summaries(),
         gateway_calls: crate::usage::recent_calls(30),
         gateway_hijack: crate::gateway_hijack::status(),
+        chat_runs: crate::commands::running_chats(),
     })
 }
 
@@ -169,6 +216,17 @@ pub fn background_sync() {
     let projects_list = projects::load_projects();
     let view = todos::build(&ledger::load_entries());
     todos::sync_all(&projects_list, &view);
+    // 桌面重启、手机提前退出或 watcher 被杀时，完成文件可能没人消费。
+    // 慢速 tick 兜底扫一次，避免待办永远停在 doing。
+    for todo in view
+        .iter()
+        .filter(|t| t.status == "open" || t.status == "doing")
+    {
+        if let Some(project) = projects_list.iter().find(|p| p.name == todo.project) {
+            consume_project_result(&todo.id, &project.path, &project.name);
+        }
+    }
+    // 飞书接入已移除，这里不再做额外同步。
 }
 
 /// Todo cycle time per project: created_at -> done. This is derivable from the
@@ -221,7 +279,7 @@ fn build_timings(
     todos: &[crate::models::TodoView],
     entries: &[LedgerEntry],
 ) -> Vec<crate::models::ProjectTiming> {
-    let work = crate::sessions::work_spans_fast();
+    let work = crate::sessions::work_spans_cached();
     let mut out = Vec::new();
     for project in projects {
         let mut open = 0usize;
@@ -284,6 +342,13 @@ fn build_timings(
                 .cloned()
                 .collect::<Vec<_>>(),
         );
+        let today_minutes = ledger_active_minutes(
+            &entries
+                .iter()
+                .filter(|entry| entry.project == project.name && entry_is_today(&entry.timestamp))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
         if open + doing + done == 0 && session_count == 0 && ledger_minutes == 0 {
             continue;
         }
@@ -300,6 +365,7 @@ fn build_timings(
             session_count,
             last_session_at,
             ledger_minutes,
+            today_minutes,
         });
     }
     out.sort_by(|a, b| {
@@ -316,14 +382,10 @@ fn build_timings(
 /// 30 minutes count as work; longer gaps are away time. This is the fallback
 /// for Agents whose local session logs cannot be parsed (Trae, Cursor chats).
 /// Kinds that describe work the Agent actually did. Imported Git history,
-/// watcher noise, pushes and contract injection are bookkeeping, not active
-/// time; counting them would make an old repository look like it was worked on
-/// for hundreds of hours.
+/// contract injection and push bookkeeping are backfill, not active time;
+/// workspace_change is a live watcher event, so it counts as work.
 fn counts_as_active_time(kind: &str) -> bool {
-    !matches!(
-        kind,
-        "injection" | "git_commit" | "push_result" | "workspace_change"
-    )
+    !matches!(kind, "injection" | "git_commit" | "push_result")
 }
 
 fn ledger_active_minutes(entries: &[LedgerEntry]) -> i64 {
@@ -341,15 +403,13 @@ fn ledger_active_minutes(entries: &[LedgerEntry]) -> i64 {
     }
     times.sort_unstable();
     let mut seconds = 0i64;
-    // A gap shorter than 30 minutes is real active time. Wider gaps start a new
-    // work cluster; each cluster gets one minute of credit so a project with a
-    // single completion record still shows a conservative, non-zero duration.
+    // 10 分钟内的连续记录算作同一段专注时间，和 Agent 会话的判定一致。
     let mut clusters = 1i64;
     for pair in times.windows(2) {
         let gap = pair[1] - pair[0];
-        if gap > 0 && gap <= 30 * 60 {
+        if gap > 0 && gap <= 10 * 60 {
             seconds += gap;
-        } else if gap > 30 * 60 {
+        } else if gap > 10 * 60 {
             clusters += 1;
         }
     }
@@ -384,12 +444,19 @@ fn today_active_minutes(entries: &[LedgerEntry]) -> i64 {
 
 
 #[tauri::command]
-pub async fn scan_agent_sessions() -> Vec<AgentSession> {
+pub async fn scan_agent_sessions(fresh: Option<bool>) -> Vec<AgentSession> {
     // Claude/Codex/WorkBuddy logs can be large; keep the blocking file walk
     // off the IPC worker and await it asynchronously.
-    tauri::async_runtime::spawn_blocking(sessions::scan)
-        .await
-        .unwrap_or_default()
+    let force = fresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        if force {
+            sessions::scan_fresh()
+        } else {
+            sessions::scan()
+        }
+    })
+    .await
+    .unwrap_or_default()
 }
 
 fn recent_project_agent(project_path: &str) -> Option<String> {
@@ -915,7 +982,7 @@ fn choose_todo_agent(
     candidates.iter().find_map(|id| {
         let agent = agents.iter().find(|a| &a.id == id && a.installed)?;
         let can_cli = agent.command.is_some();
-        let can_gui = detection::find_launcher(id).is_some();
+        let can_gui = detection::launcher_for(agent).is_some();
         if can_cli || can_gui {
             Some(agent.clone())
         } else {
@@ -1074,6 +1141,12 @@ fn watch_manual_todo_exit(
                 "待办执行失败",
                 &format!("{}：Agent 退出码 {code}", project_name),
             );
+            let content = todos::build(&ledger::load_entries())
+                .into_iter()
+                .find(|t| t.id == todo_id)
+                .map(|t| t.content)
+                .unwrap_or_default();
+            let _ = content;
             let _ = app.emit("ledger-changed", ());
             return;
         }
@@ -1402,7 +1475,7 @@ fn run_todo_inner(
     }
 
     // GUI / IDE agent: open the project, put the task on the clipboard.
-    let launcher = detection::find_launcher(&agent.id);
+    let launcher = detection::launcher_for(&agent);
     let desktop = agent.category == "desktop";
     let opened = match launcher {
         // Desktop assistants (Doubao) take no project argument. Passing the
@@ -1432,22 +1505,64 @@ fn run_todo_inner(
     };
     copy_text_to_clipboard(&clipboard_text);
     let _ = todos::update(&todo_id, "doing", None);
-    Ok(RunTodoOutcome {
-        message: if opened {
+    // IDE 暴露了聊天输入框时，直接把任务送进去；否则沿用「打开项目 +
+    // 复制到剪贴板」，绝不在代码编辑器里盲贴。
+    // IDE 聊天框读不到本机的 persona/技能文件，所以直接给一段自包含的
+    // 精简任务：正文 + 完成约定，避免把整包契约粘进输入框。
+    let ide_text = format!(
+        "Log Trace 待办 todo:{todo_id}\n项目：{project}\n目录：{path}\n任务：{content}\n\n完成后：在项目根目录写 .logtrace/todo-{todo_id}.json，内容 {{\"status\":\"done\",\"summary\":\"一句话结果\"}}；不要 commit / push。",
+        todo_id = todo_id,
+        project = project.name,
+        path = project.path,
+        content = todo.content,
+    );
+    let dispatched = if opened {
+        crate::ide_dispatch::dispatch(&agent.id, &ide_text, 6, 1500)
+    } else {
+        crate::ide_dispatch::DispatchOutcome::NoWindow
+    };
+    let (mode, message) = match dispatched {
+        crate::ide_dispatch::DispatchOutcome::Sent => (
+            "ide",
+            format!(
+                "已把任务直接发到 {} 的对话框；它跑完后按契约回写 todo done 就会结束这条待办。",
+                agent.name
+            ),
+        ),
+        crate::ide_dispatch::DispatchOutcome::NoEditor if opened => (
+            "gui",
+            format!(
+                "已在 {} 打开项目并把任务复制到剪贴板：这个版本没有可写入的聊天输入框，粘贴发送即可。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+                agent.name, todo_id
+            ),
+        ),
+        crate::ide_dispatch::DispatchOutcome::Failed(err) if opened => (
+            "gui",
+            format!(
+                "已在 {} 打开项目，任务在剪贴板（自动派单失败：{}）。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+                agent.name, err, todo_id
+            ),
+        ),
+        _ if opened => (
+            "gui",
             format!(
                 "已在 {} 打开项目并把任务复制到剪贴板；到对话框粘贴发送即可。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
-                agent.name,
-                todo_id
-            )
-        } else {
+                agent.name, todo_id
+            ),
+        ),
+        _ => (
+            "gui",
             format!(
                 "未找到 {} 的启动入口。任务已复制到剪贴板（也保存在 {}）；请手动打开该 Agent 并粘贴，或在项目页改选执行 Agent。",
                 agent.name,
                 prompt_file.to_string_lossy()
-            )
-        },
+            ),
+        ),
+    };
+    Ok(RunTodoOutcome {
+        message,
         agent: agent.name.clone(),
-        mode: "gui",
+        mode,
         exit_marker: None,
         project_path: project.path.clone(),
         project_name: project.name.clone(),
@@ -4086,6 +4201,21 @@ pub const ISLAND_WIDTH_EXPANDED: f64 = 340.0;
 pub const ISLAND_COLLAPSED: f64 = 10.0;
 pub const ISLAND_EXPANDED: f64 = 360.0;
 
+/// 展开面板被用户拖动后的高度。只保存在本次进程内，重启回到默认值，
+/// 符合「自定义暂时的窗口长度」的预期。
+static WIDGET_HEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[tauri::command]
+pub fn set_widget_height(app: tauri::AppHandle, height: f64) -> Result<(), String> {
+    let win = app
+        .get_webview_window("widget")
+        .ok_or("桌面组件窗口未初始化")?;
+    let height = height.clamp(220.0, 720.0);
+    WIDGET_HEIGHT.store(height as u32, std::sync::atomic::Ordering::Relaxed);
+    place_widget_sized(&win, ISLAND_WIDTH_EXPANDED, height);
+    Ok(())
+}
+
 pub fn place_widget_top_right(win: &tauri::WebviewWindow) {
     place_widget(win, ledger::load_config().widget_mini);
 }
@@ -4219,7 +4349,12 @@ pub fn set_widget_expanded(app: tauri::AppHandle, expanded: bool) -> Result<(), 
             ISLAND_WIDTH
         },
         if expanded {
-            ISLAND_EXPANDED
+            let saved = WIDGET_HEIGHT.load(std::sync::atomic::Ordering::Relaxed);
+            if saved > 0 {
+                saved as f64
+            } else {
+                ISLAND_EXPANDED
+            }
         } else {
             ISLAND_COLLAPSED
         },
@@ -4277,6 +4412,23 @@ pub fn open_path(path: String) -> Result<(), String> {
     }
     crate::platform::open_path(&canonical, !canonical.is_dir())?;
     Ok(())
+}
+
+/// 双击文件的效果：直接用系统默认程序打开（目录则打开目录）。
+#[tauri::command]
+pub fn open_file(path: String) -> Result<(), String> {
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Err("不支持网络路径".into());
+    }
+    let p = Path::new(&path);
+    if !p.exists() {
+        return Err("路径不存在".into());
+    }
+    let canonical = fs::canonicalize(p).map_err(|_| "路径不存在")?;
+    if canonical.is_dir() {
+        return crate::platform::open_path(&canonical, false);
+    }
+    crate::platform::open_file(&canonical)
 }
 
 #[tauri::command]

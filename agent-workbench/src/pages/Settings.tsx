@@ -295,23 +295,39 @@ export function Settings({
     }
   };
 
-  useEffect(() => {
-    loadInfo();
-    loadGithub();
-    api.aclStatus().then(setAcl).catch(() => {});
-    api.assistantStatus().then(setAssistant).catch(() => {});
-    api.gatewayStatus().then(setGateway).catch(() => {});
+
+  const companionLoaded = useRef(false);
+  const loadCompanionStatus = () => {
+    if (companionLoaded.current) return;
+    companionLoaded.current = true;
     api.companionStatus().then(setCompanion).catch(() => {});
     api.companionDevices().then(setDevices).catch(() => {});
     api.relayStatus().then(setRelay).catch(() => {});
     api.officialRelayAvailable().then(setOfficialRelay).catch(() => {});
-    api.autostartStatus().then(setAutostart).catch(() => {});
+  };
+
+  useEffect(() => {
+    void loadInfo();
+    window.setTimeout(() => void loadGithub(), 80);
+    window.setTimeout(() => api.aclStatus().then(setAcl).catch(() => {}), 160);
+    window.setTimeout(() => api.assistantStatus().then(setAssistant).catch(() => {}), 240);
+    window.setTimeout(() => api.gatewayStatus().then(setGateway).catch(() => {}), 320);
+    window.setTimeout(() => api.autostartStatus().then(setAutostart).catch(() => {}), 400);
+    // 伴侣/中转状态较慢，等页面稳定后再加载，避免一打开设置就卡一下。
+    window.setTimeout(loadCompanionStatus, 1200);
   }, []);
+
+  // 切到「手机与配对」时立即补齐状态，不等延迟。
+  useEffect(() => {
+    if (active === "companion") loadCompanionStatus();
+  }, [active]);
 
   // Pairing is a state machine: the phone proves the QR secret in the
   // background, so the desktop must poll instead of relying on the last click.
   // This keeps "待扫码 → 已配对" accurate and removes expired rows.
+  // 只在「手机与配对」页打开时轮询，其他页面不再每 3 秒打扰一次。
   useEffect(() => {
+    if (active !== "companion") return;
     let alive = true;
     const tick = async () => {
       try {
@@ -329,7 +345,7 @@ export function Settings({
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
     };
-  }, []);
+  }, [active]);
 
   useEffect(() => {
     setDraft(snapshot.config);
@@ -2303,7 +2319,9 @@ export function Settings({
                   </div>
                   <p className="muted small" style={{ lineHeight: 1.7, marginTop: 12 }}>
                     项目级 GitHub 数据（commits / PR / issues）在「进度折线」页按项目同步；
-                    这里负责全局 Token 与账本跨设备同步。GitHub 写权限不交给任何 Agent。
+                    这里负责全局 Token 与账本跨设备同步。账本快照是整台设备共用的一份，不按项目区分；
+                    项目代码请在项目卡片点「推送 / GitHub 推送」，只会推到该项目自己的 remote。
+                    GitHub 写权限不交给任何 Agent。
                   </p>
                 </div>
               </section>

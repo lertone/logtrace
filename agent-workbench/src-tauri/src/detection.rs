@@ -994,6 +994,42 @@ pub fn find_launcher(agent_id: &str) -> Option<String> {
     shortcuts.into_iter().next()
 }
 
+/// 国内发行版（Trae CN / Qoder / WorkBuddy AI 等）的显示名和静态 Agent id
+/// 常常对不上，静态表找不到入口时按检测到的名字再匹配一次快捷方式/exe。
+pub fn find_launcher_by_name(name: &str) -> Option<String> {
+    let tokens: Vec<String> = normalize_name(name)
+        .split(' ')
+        .filter(|token| token.chars().count() >= 3)
+        .map(|token| token.to_string())
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, String)> = None;
+    for app in discover_local_apps() {
+        if app.path.to_lowercase().contains("browser") || app.path.contains("浏览器") {
+            continue;
+        }
+        let hay = normalize_name(&format!("{} {}", app.name, app.path));
+        let score = tokens
+            .iter()
+            .filter(|token| hay.contains(token.as_str()))
+            .count();
+        if score == 0 {
+            continue;
+        }
+        if best.as_ref().map(|(value, _)| score > *value).unwrap_or(true) {
+            best = Some((score, app.path.clone()));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// 先走静态 id 表，再按显示名兜底；待办执行用它判断 GUI Agent 能否启动。
+pub fn launcher_for(agent: &crate::models::DetectedAgent) -> Option<String> {
+    find_launcher(&agent.id).or_else(|| find_launcher_by_name(&agent.name))
+}
+
 /// One directory listing per PATH entry, instead of probing every command in
 /// every directory (which made the first snapshot take seconds on Windows).
 fn index_path(index: &mut std::collections::HashMap<String, String>) {

@@ -1,6 +1,11 @@
 import type {
   AgentRef,
+  AgentSession,
+  Attachment,
+  ChatEvent,
+  ChatMessage,
   PersonaPoolView,
+  SearchHit,
   SkillView,
   Snapshot,
 } from './types';
@@ -234,6 +239,79 @@ export class CompanionApi {
     return this.request<Snapshot>('/companion/v1/snapshot');
   }
 
+  /** 可续聊的 Agent 会话（Claude Code / Codex）；fresh 绕过桌面扫描缓存。 */
+  sessions(limit = 60, fresh = false) {
+    return this.request<AgentSession[]>('/companion/v1/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ limit, fresh }),
+    });
+  }
+
+  /** 读取某个会话的历史消息；历史归 Agent 自己所有，这里只读。 */
+  sessionMessages(
+    agentId: string,
+    sessionId: string,
+    source: string,
+    limit = 300,
+  ) {
+    return this.request<ChatMessage[]>('/companion/v1/session/messages', {
+      method: 'POST',
+      body: JSON.stringify({ agentId, sessionId, source, limit }),
+    });
+  }
+
+  /** 发一条消息；返回 runId，随后用 chatPoll 拉流式事件。 */
+  chatSend(params: {
+    agentId: string;
+    sessionId: string;
+    cwd: string;
+    text: string;
+    readOnly: boolean;
+    attachments?: string[];
+  }) {
+    return this.request<{ runId: string }>('/companion/v1/chat/send', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  /** 上传手机上的附件到电脑；返回电脑上的绝对路径。 */
+  uploadFile(name: string, base64: string) {
+    return this.request<{ path: string; name: string; size: number }>(
+      '/companion/v1/upload',
+      { method: 'POST', body: JSON.stringify({ name, data: base64 }) },
+    );
+  }
+
+  /** 读取 Agent 产物（base64），用于手机端保存/分享。 */
+  fileGet(path: string) {
+    return this.request<{ name: string; size: number; data: string }>(
+      '/companion/v1/file/get',
+      { method: 'POST', body: JSON.stringify({ path }) },
+    );
+  }
+
+  fileOpen(path: string) {
+    return this.request<{ ok?: boolean }>('/companion/v1/file/open', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    });
+  }
+
+  chatPoll(runId: string, since: number) {
+    return this.request<{ events: ChatEvent[]; done: boolean }>(
+      '/companion/v1/chat/poll',
+      { method: 'POST', body: JSON.stringify({ runId, since }) },
+    );
+  }
+
+  chatStop(runId: string) {
+    return this.request<{ ok?: boolean }>('/companion/v1/chat/stop', {
+      method: 'POST',
+      body: JSON.stringify({ runId }),
+    });
+  }
+
   /**
    * 长轮询：桌面端有任何写操作就立刻返回，最多等 waitMs 后返回当前版本号。
    * 版本号放在未参与签名的提示头里，因此不会改变已有的签名约定。
@@ -255,10 +333,36 @@ export class CompanionApi {
     });
   }
 
-  capture(projectId: string, content: string, kind: 'todo' | 'quick_note' = 'todo') {
+  /** 全局搜索：项目、待办、账本与 Agent 对话正文。 */
+  search(query: string, limit = 40) {
+    return this.request<SearchHit[]>('/companion/v1/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, limit }),
+    });
+  }
+
+  /** 保存附件编辑结果：keep 是保留的已有路径，add 是新上传到 inbox 的路径。 */
+  updateAttachments(entryId: string, keep: string[], add: string[]) {
+    return this.request<{ attachments: Attachment[] }>('/companion/v1/attachment/update', {
+      method: 'POST',
+      body: JSON.stringify({ entryId, keep, add }),
+    });
+  }
+
+  capture(
+    projectId: string,
+    content: string,
+    kind: 'todo' | 'quick_note' = 'todo',
+    attachments?: { path: string }[],
+  ) {
     return this.request<{ ok?: boolean; message?: string }>('/companion/v1/capture', {
       method: 'POST',
-      body: JSON.stringify({ project_id: projectId, content, kind }),
+      body: JSON.stringify({
+        project_id: projectId,
+        content,
+        kind,
+        attachments: attachments?.length ? attachments : undefined,
+      }),
     });
   }
 
@@ -266,6 +370,20 @@ export class CompanionApi {
     return this.request<{ ok?: boolean }>('/companion/v1/note/status', {
       method: 'POST',
       body: JSON.stringify({ note_id: noteId, done }),
+    });
+  }
+
+  editNote(noteId: string, content: string) {
+    return this.request<{ ok?: boolean }>('/companion/v1/note/edit', {
+      method: 'POST',
+      body: JSON.stringify({ note_id: noteId, content }),
+    });
+  }
+
+  editTodoContent(todoId: string, content: string) {
+    return this.request<{ ok?: boolean }>('/companion/v1/todo/edit', {
+      method: 'POST',
+      body: JSON.stringify({ todo_id: todoId, content }),
     });
   }
 

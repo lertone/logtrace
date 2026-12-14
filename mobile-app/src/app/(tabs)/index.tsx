@@ -1,10 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { Text } from '../../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandMark } from '../../components/BrandMark';
+import { ConversationsButton } from '../../components/ConversationsDrawer';
 import {
   AgentBadge,
   Card,
@@ -18,6 +19,8 @@ import {
   useToast,
 } from '../../components/ui';
 import { fmtDuration, fmtTokens, shortPath, statusLabel, timeAgo } from '../../lib/format';
+import { countChatUnread, readChatSeen } from '../../lib/chat-seen';
+import { writeSessionCache } from '../../lib/session-cache';
 import { useApp } from '../../lib/store';
 import type { LedgerEntry } from '../../lib/types';
 
@@ -43,12 +46,37 @@ export default function OverviewScreen() {
   const [savingNote, setSavingNote] = useState(false);
   const [deletedNote, setDeletedNote] = useState<LedgerEntry | null>(null);
   const [noteBusy, setNoteBusy] = useState('');
+  const [chatUnread, setChatUnread] = useState(0);
+
+  // 入口上的消息数：有更新且真正有消息的会话，空会话不提醒。
+  useEffect(() => {
+    if (!api || !online) {
+      setChatUnread(0);
+      return;
+    }
+    let alive = true;
+    const load = async () => {
+      try {
+        const [sessions, seen] = await Promise.all([api.sessions(60), readChatSeen()]);
+        void writeSessionCache(sessions);
+        if (alive) setChatUnread(countChatUnread(sessions, seen));
+      } catch {
+        // 桌面端短暂不可达时保留上一次的数字。
+      }
+    };
+    void load();
+    const timer = setInterval(load, 60000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [api, online]);
 
   if (!snapshot) {
     return (
       <Screen refreshing={syncing} onRefresh={() => refresh()}>
         <View style={{ paddingTop: insets.top + 18 }}>
-          <BrandHeader online={online} syncing={syncing} lastSync={lastSync} />
+          <BrandHeader online={online} syncing={syncing} lastSync={lastSync} unread={chatUnread} />
           {error ? (
             <Card style={{ marginTop: 18 }}>
               <EmptyState
@@ -71,7 +99,7 @@ export default function OverviewScreen() {
   const nativeTokens = usage.reduce((sum, item) => sum + (item.nativeTokens ?? 0), 0);
   const localTokens = snapshot.projects.reduce((sum, project) => sum + project.tokens, 0);
   const totalMinutes = timing.reduce(
-    (sum, item) => sum + (item.sessionMinutes || item.ledgerMinutes || 0),
+    (sum, item) => sum + (item.todayMinutes || item.sessionMinutes || item.ledgerMinutes || 0),
     0,
   );
   const timingWithData = timing.filter((item) => item.doneTodos > 0);
@@ -227,7 +255,7 @@ export default function OverviewScreen() {
     <>
     <Screen refreshing={syncing} onRefresh={() => refresh()}>
       <View style={{ paddingTop: insets.top + 14 }}>
-        <BrandHeader online={online} syncing={syncing} lastSync={lastSync} />
+        <BrandHeader online={online} syncing={syncing} lastSync={lastSync} unread={chatUnread} />
         <Text style={[styles.eyebrow, { color: palette.muted }]}>WORKBENCH</Text>
         <Text style={[styles.title, { color: palette.text }]}>工作台概览</Text>
         <Text style={[styles.subtitle, { color: palette.muted }]}>
@@ -359,6 +387,14 @@ export default function OverviewScreen() {
                           title: '速记详情',
                           subtitle: timeAgo(note.timestamp),
                           text: note.summary || note.message || note.content || '速记',
+                          kind: 'note',
+                          id: note.id,
+                          attachments: note.attachments ?? [],
+                          onSave: async (text) => {
+                            if (!api) throw new Error('还没有连接桌面端');
+                            await api.editNote(note.id, text);
+                            await refresh(true);
+                          },
                         })
                       }
                     >
@@ -512,6 +548,14 @@ export default function OverviewScreen() {
                       title: '待办详情',
                       subtitle: `${todo.project} · ${statusLabel(todo.status)}`,
                       text: todo.content,
+                      kind: 'todo',
+                      id: todo.id,
+                      attachments: todo.attachments ?? [],
+                      onSave: async (text) => {
+                        if (!api) throw new Error('还没有连接桌面端');
+                        await api.editTodoContent(todo.id, text);
+                        await refresh(true);
+                      },
                     })
                   }
                 >
@@ -538,44 +582,75 @@ function BrandHeader({
   online,
   syncing,
   lastSync,
+  unread,
 }: {
   online: boolean;
   syncing: boolean;
   lastSync: number | null;
+  unread: number;
 }) {
   const { palette } = useApp();
+  const router = useRouter();
   return (
     <View style={styles.brandRow}>
       <BrandMark size={38} />
       <View style={{ flex: 1 }}>
         <Text style={[styles.brandName, { color: palette.text }]}>Log Trace</Text>
-        <Text style={[styles.brandMeta, { color: palette.faint }]}>
-          {syncing
-            ? '同步中…'
-            : lastSync
-              ? `上次同步 ${timeAgo(new Date(lastSync).toISOString())}`
-              : '等待同步'}
-        </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 }}>
+          <View
+            style={[
+              styles.connDot,
+              { backgroundColor: online ? palette.ok : palette.danger },
+            ]}
+          />
+          <Text
+            style={[
+              styles.brandMeta,
+              { color: online ? palette.ok : palette.danger, marginTop: 0 },
+            ]}
+          >
+            {online ? '桌面在线' : '离线'}
+            <Text style={{ color: palette.faint }}>
+              {' · '}
+              {syncing
+                ? '同步中…'
+                : lastSync
+                  ? `上次同步 ${timeAgo(new Date(lastSync).toISOString())}`
+                  : '等待同步'}
+            </Text>
+          </Text>
+        </View>
       </View>
-      <View
+      <Pressable
+        onPress={() => router.push('/search')}
+        hitSlop={8}
+        accessibilityLabel="搜索所有项目和对话"
         style={[
           styles.connPill,
-          {
-            backgroundColor: online ? palette.okSoft : palette.dangerSoft,
-            borderColor: online ? 'transparent' : palette.danger,
-          },
+          { backgroundColor: palette.surface2, borderColor: palette.border, marginRight: 6 },
         ]}
       >
-        <View
-          style={[
-            styles.connDot,
-            { backgroundColor: online ? palette.ok : palette.danger },
-          ]}
-        />
-        <Text style={{ color: online ? palette.ok : palette.danger, fontSize: 10.5, fontWeight: '600' }}>
-          {online ? '桌面在线' : '离线'}
-        </Text>
-      </View>
+        <Ionicons name="search" size={12} color={palette.text} />
+      </Pressable>
+      <Pressable
+        onPress={() => router.push('/chat')}
+        hitSlop={8}
+        style={[
+          styles.connPill,
+          { backgroundColor: palette.surface2, borderColor: palette.border, marginRight: 6 },
+        ]}
+      >
+        <Ionicons name="sparkles-outline" size={11} color={palette.text} />
+        <Text style={{ color: palette.text, fontSize: 10.5, fontWeight: '700' }}>Agent</Text>
+        {unread > 0 ? (
+          <View style={[styles.agentBadge, { backgroundColor: palette.accent }]}>
+            <Text style={{ color: palette.accentText, fontSize: 8.5, fontWeight: '800' }}>
+              {unread > 99 ? '99+' : unread}
+            </Text>
+          </View>
+        ) : null}
+      </Pressable>
+      <ConversationsButton size={15} style={{ width: 30, height: 30 }} />
     </View>
   );
 }
@@ -584,6 +659,14 @@ const styles = StyleSheet.create({
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
   brandName: { fontSize: 15.5, fontWeight: '700' },
   brandMeta: { fontSize: 10.5, marginTop: 1 },
+  agentBadge: {
+    minWidth: 15,
+    height: 15,
+    paddingHorizontal: 3,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   connPill: {
     flexDirection: 'row',
     alignItems: 'center',

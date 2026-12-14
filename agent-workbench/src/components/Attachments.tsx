@@ -5,8 +5,8 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { File, FileImage, FileVideo, Paperclip, X } from "lucide-react";
 import type { Attachment } from "../lib/types";
+import { fileParent } from "../lib/artifacts";
 import { api, errText } from "../lib/api";
-import { Modal } from "./Modal";
 
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -15,6 +15,18 @@ function fileToDataUrl(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
   });
+}
+
+/** 剪贴板文本全部是绝对本地路径时，返回这些路径；否则返回空数组。 */
+function pathsFromText(text: string): string[] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+  return lines.every((line) => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(line))
+    ? lines.slice(0, 10)
+    : [];
 }
 
 /**
@@ -64,6 +76,22 @@ export function useAttachmentIntake(
     }
   };
 
+  /** 剪贴板里是本地路径时，按「复制路径 → 粘贴成附件」处理。 */
+  const importPaths = async (paths: string[]) => {
+    setImporting(true);
+    try {
+      const imported = await api.importAttachments(paths);
+      if (imported.length > 0) {
+        onPicked(imported);
+        notify("ok", `已添加 ${imported.length} 个附件`);
+      }
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const filesFromClipboard = (event: ClipboardEvent<HTMLElement>) => {
     const data = event.clipboardData;
     const files = data ? Array.from(data.files ?? []) : [];
@@ -84,9 +112,18 @@ export function useAttachmentIntake(
     zoneProps: attachZoneProps(zoneId),
     onPaste: (event: ClipboardEvent<HTMLElement>) => {
       const files = filesFromClipboard(event);
-      if (files.length === 0) return;
-      event.preventDefault();
-      void importFiles(files);
+      if (files.length > 0) {
+        event.preventDefault();
+        void importFiles(files);
+        return;
+      }
+      // 从别处复制本地路径后，Ctrl+V 直接变成附件。
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      const paths = pathsFromText(text);
+      if (paths.length > 0) {
+        event.preventDefault();
+        void importPaths(paths);
+      }
     },
     onDragOver: (event: DragEvent<HTMLElement>) => {
       if (!Array.from(event.dataTransfer?.types ?? []).includes("Files")) return;
@@ -143,11 +180,16 @@ export function AttachmentChips({
         <span
           key={`${item.path}-${index}`}
           className={`attachment-chip ${item.kind}`}
-          title={`${item.name} · 点击预览`}
+          title={`${item.name} · 点击预览，Ctrl+C 复制路径`}
           role="button"
           tabIndex={0}
           onClick={() => onPreview(item)}
           onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
+              event.preventDefault();
+              void navigator.clipboard.writeText(item.path).catch(() => {});
+              return;
+            }
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
               onPreview(item);
@@ -235,6 +277,75 @@ export function AttachmentPickerButton({
   );
 }
 
+/**
+ * 编辑已有速记/待办的附件：添加或删除都立刻写回账本，
+ * 不依赖外层「保存」按钮，重新进入编辑不会丢。
+ */
+export function EntryAttachmentsEditor({
+  entryId,
+  initial,
+  notify,
+}: {
+  entryId: string;
+  initial: Attachment[];
+  notify: (kind: "ok" | "error" | "info", message: string) => void;
+}) {
+  const [items, setItems] = useState<Attachment[]>(initial);
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<Attachment | null>(null);
+
+  const persist = async (keep: string[], add: string[] = []) => {
+    setBusy(true);
+    try {
+      const result = await api.updateEntryAttachments(entryId, keep, add);
+      setItems(result);
+      notify("ok", "附件已更新");
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pick = async () => {
+    try {
+      const selected = await open({
+        multiple: true,
+        title: "选择要添加到这条记录的附件",
+      });
+      const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
+      if (paths.length === 0) return;
+      await persist(items.map((item) => item.path), paths);
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  return (
+    <div className="entry-attachments">
+      <div className="entry-attachments-head">
+        <strong>附件</strong>
+        <button className="btn ghost sm" onClick={() => void pick()} disabled={busy}>
+          <Paperclip size={12} /> {busy ? "保存中…" : "添加附件"}
+        </button>
+      </div>
+      {items.length === 0 ? (
+        <p className="muted small">还没有附件；添加后会立即写回这条记录。</p>
+      ) : (
+        <AttachmentChips
+          items={items}
+          onPreview={setPreview}
+          onRemove={(index) => {
+            const next = items.filter((_, current) => current !== index);
+            void persist(next.map((item) => item.path));
+          }}
+        />
+      )}
+      <AttachmentPreview item={preview} onClose={() => setPreview(null)} />
+    </div>
+  );
+}
+
 export function AttachmentPreview({
   item,
   onClose,
@@ -242,41 +353,62 @@ export function AttachmentPreview({
   item: Attachment | null;
   onClose: () => void;
 }) {
+  useEffect(() => {
+    if (!item) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [item, onClose]);
   if (!item) return null;
   const src = convertFileSrc(item.path);
   return (
-    <Modal
-      title={item.name}
-      subtitle={`${item.kind === "image" ? "图片" : item.kind === "video" ? "视频" : "文件"} · ${(item.size / 1024).toFixed(0)} KB`}
-      onClose={onClose}
-      wide
-      footer={
-        <>
-          <button className="btn ghost" onClick={onClose}>
-            关闭
+    <div className="attachment-viewer" onMouseDown={onClose}>
+      <div
+        className="attachment-viewer-head"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="attachment-viewer-title">
+          <strong>{item.name}</strong>
+          <span>
+            {item.kind === "image" ? "图片" : item.kind === "video" ? "视频" : "文件"} ·{" "}
+            {(item.size / 1024).toFixed(0)} KB
+          </span>
+        </div>
+        <div className="row">
+          <button className="btn ghost sm" onClick={() => void api.openPath(fileParent(item.path))}>
+            所在文件夹
           </button>
-          <button className="btn" onClick={() => api.openPath(item.path)}>
+          <button className="btn sm" onClick={() => void api.openFile(item.path)}>
             用系统打开
           </button>
-        </>
-      }
-    >
-      {item.kind === "image" ? (
-        <img className="attachment-preview-image" src={src} alt={item.name} />
-      ) : item.kind === "video" ? (
-        <video className="attachment-preview-video" src={src} controls autoPlay />
-      ) : (
-        <div className="attachment-preview-file">
-          <File size={42} />
-          <strong>{item.name}</strong>
-          <p className="muted small">
-            这个类型不能内嵌预览，可以交给系统默认程序打开。
-          </p>
-          <p className="mono small muted" style={{ wordBreak: "break-all" }}>
-            {item.path}
-          </p>
+          <button className="icon-btn" onClick={onClose} aria-label="关闭预览">
+            <X size={15} />
+          </button>
         </div>
-      )}
-    </Modal>
+      </div>
+      <div
+        className="attachment-viewer-body"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        {item.kind === "image" ? (
+          <img src={src} alt={item.name} />
+        ) : item.kind === "video" ? (
+          <video src={src} controls autoPlay />
+        ) : (
+          <div className="attachment-preview-file">
+            <File size={42} />
+            <strong>{item.name}</strong>
+            <p className="muted small">
+              这个类型不能内嵌预览，可以交给系统默认程序打开。
+            </p>
+            <p className="mono small muted" style={{ wordBreak: "break-all" }}>
+              {item.path}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

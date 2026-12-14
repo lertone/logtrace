@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -8,9 +8,11 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import type { ScrollViewInstance } from 'react-native';
 import { Text } from '../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Btn, Loading, useToast } from '../components/ui';
+import { Btn, Loading, useKeyboardHeight, useToast } from '../components/ui';
+import { AttachmentPicker, type PickedAttachment } from '../components/AttachmentPicker';
 import { useApp } from '../lib/store';
 import { radius } from '../lib/theme';
 
@@ -33,9 +35,12 @@ export default function CaptureScreen() {
     patchSnapshot,
   } = useApp();
   const { show } = useToast();
+  const keyboard = useKeyboardHeight();
+  const scrollRef = useRef<ScrollViewInstance | null>(null);
   const [kind, setKind] = useState<Kind>('quick_note');
   const [projectId, setProjectId] = useState('');
   const [text, setText] = useState('');
+  const [files, setFiles] = useState<PickedAttachment[]>([]);
   const [saving, setSaving] = useState(false);
 
   const project = useMemo(
@@ -81,6 +86,13 @@ export default function CaptureScreen() {
               id: localId,
               project: project.name,
               content: body,
+              attachments: files.map((item) => ({
+                name: item.name,
+                path: item.path,
+                mime: '',
+                size: 0,
+                kind: 'file',
+              })),
               status: 'open',
               createdAt: now,
               updatedAt: now,
@@ -104,7 +116,12 @@ export default function CaptureScreen() {
     }
     setSaving(true);
     try {
-      await api.capture(kind === 'todo' ? project?.id || '' : '', body, kind);
+      await api.capture(
+        kind === 'todo' ? project?.id || '' : '',
+        body,
+        kind,
+        files.map((item) => ({ path: item.path })),
+      );
       await refresh(true);
       show(kind === 'todo' ? '已写入待办' : '已速记', 'ok');
       router.back();
@@ -117,8 +134,12 @@ export default function CaptureScreen() {
 
   return (
     <ScrollView
+      ref={scrollRef}
       keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24 }}
+      contentContainerStyle={{
+        padding: 16,
+        paddingBottom: insets.bottom + 24 + keyboard,
+      }}
     >
       <View style={styles.kinds}>
         {(
@@ -205,6 +226,9 @@ export default function CaptureScreen() {
         placeholderTextColor={palette.faint}
         multiline
         autoFocus
+        onFocus={() =>
+          setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 150)
+        }
         style={[
           styles.input,
           {
@@ -214,9 +238,13 @@ export default function CaptureScreen() {
           },
         ]}
       />
+      <Text style={[styles.label, { color: palette.muted }]}>附件</Text>
+      <View style={{ marginBottom: 12 }}>
+        <AttachmentPicker value={files} onChange={setFiles} />
+      </View>
       {!online ? (
         <Text style={{ color: palette.warn, fontSize: 11, marginBottom: 10 }}>
-          当前离线：内容会先保存在手机上，连上桌面后自动同步。
+          当前离线：文字会先保存在手机上，附件需要联网后重新添加。
         </Text>
       ) : null}
       <Btn

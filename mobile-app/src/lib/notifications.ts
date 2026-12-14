@@ -1,0 +1,87 @@
+import * as Notifications from 'expo-notifications';
+import { Platform } from 'react-native';
+import type { Snapshot } from './types';
+
+// APP 在前台时也把通知显示在通知栏，而不是静默吞掉。
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
+
+let permission: Promise<boolean> | null = null;
+
+/** 请求一次通知权限并建好 Android 通知渠道；结果缓存在模块里。 */
+export function ensureNotifications(): Promise<boolean> {
+  if (!permission) {
+    permission = (async () => {
+      try {
+        if (Platform.OS === 'android') {
+          await Notifications.setNotificationChannelAsync('logtrace', {
+            name: 'Log Trace 提醒',
+            importance: Notifications.AndroidImportance.DEFAULT,
+            vibrationPattern: [0, 250, 250, 250],
+          });
+        }
+        const current = await Notifications.getPermissionsAsync();
+        if (current.granted) return true;
+        const asked = await Notifications.requestPermissionsAsync();
+        return asked.granted;
+      } catch {
+        return false;
+      }
+    })();
+  }
+  return permission;
+}
+
+/** 立即弹一条系统通知。失败不影响业务。 */
+export async function pushNotification(title: string, body: string) {
+  try {
+    if (!(await ensureNotifications())) return;
+    await Notifications.scheduleNotificationAsync({
+      content: { title, body, sound: 'default' },
+      trigger: null,
+    });
+  } catch {
+    // 通知只是提醒，不能影响同步。
+  }
+}
+
+/**
+ * 对比前后两份快照，把「电脑端发生的事」推到通知栏。
+ * 只在已有上一份快照时比较，避免首次加载把历史事件全部弹一遍。
+ */
+export function detectSnapshotEvents(previous: Snapshot, next: Snapshot) {
+  const beforeTodos = new Map(previous.todos.map((todo) => [todo.id, todo.status]));
+  for (const todo of next.todos) {
+    const before = beforeTodos.get(todo.id);
+    if (before === todo.status) continue;
+    if (todo.status === 'done' && before === 'doing') {
+      void pushNotification('待办已完成', `${todo.project} · ${todo.content}`);
+    } else if (todo.status === 'failed' && before === 'doing') {
+      void pushNotification('待办执行失败', `${todo.project} · ${todo.content}`);
+    }
+  }
+
+  const knownProposals = new Set(previous.proposals.map((proposal) => proposal.id));
+  const freshProposals = next.proposals.filter(
+    (proposal) => proposal.status === 'pending' && !knownProposals.has(proposal.id),
+  );
+  if (freshProposals.length > 0) {
+    void pushNotification(
+      '有新的提交待审批',
+      `${freshProposals.length} 个提交等待你在电脑端确认`,
+    );
+  }
+
+  const running = new Set((next.chatRuns ?? []).map((run) => run.runId));
+  for (const run of previous.chatRuns ?? []) {
+    if (!running.has(run.runId)) {
+      void pushNotification('Agent 对话已结束', run.agentId ? `${run.agentId} 的会话已完成` : '电脑端会话已完成');
+    }
+  }
+}

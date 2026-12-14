@@ -48,11 +48,61 @@ fn change_signal() -> &'static ChangeSignal {
     })
 }
 
+fn inbox_dir() -> std::path::PathBuf {
+    let dir = crate::paths::ledger_home().join("inbox");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+/// 手机上传的附件只允许落在 inbox，或已登记项目目录内；
+/// 防止设备端借对话读取任意系统文件。
+fn allowed_local_path(raw: &str) -> bool {
+    let Ok(path) = fs::canonicalize(raw) else {
+        return false;
+    };
+    if !path.is_file() {
+        return false;
+    }
+    let inbox = fs::canonicalize(inbox_dir()).unwrap_or_else(|_| inbox_dir());
+    if path.starts_with(&inbox) {
+        return true;
+    }
+    // 账本是 Agent 常引用的产物，允许手机打开/下载；凭据和密钥类文件
+    // （companion.json、gateway.token、relay/ 等）不在白名单内。
+    let home = crate::paths::ledger_home();
+    let home = fs::canonicalize(&home).unwrap_or(home);
+    if let Ok(rel) = path.strip_prefix(&home) {
+        let head = rel
+            .components()
+            .next()
+            .and_then(|part| part.as_os_str().to_str())
+            .unwrap_or("");
+        if matches!(
+            head,
+            "ledger.jsonl" | "llm-calls.jsonl" | "attachments" | "proposals" | "agents" | "personas"
+        ) || head.starts_with("ledger.jsonl.")
+        {
+            return true;
+        }
+    }
+    crate::projects::load_projects().iter().any(|project| {
+        fs::canonicalize(&project.path)
+            .map(|root| path.starts_with(root))
+            .unwrap_or(false)
+    })
+}
+
 fn bump_revision() {
     let signal = change_signal();
     let mut revision = signal.revision.lock().unwrap_or_else(|e| e.into_inner());
     *revision = revision.wrapping_add(1);
     signal.cv.notify_all();
+}
+
+/// 桌面侧（Agent 回写、待办状态、速记删除）也需要唤醒手机长轮询。
+/// 只推进版本号，不暴露任何数据。
+pub(crate) fn notify_change() {
+    bump_revision();
 }
 
 fn current_revision() -> u64 {
@@ -982,22 +1032,27 @@ fn handle(mut request: tiny_http::Request) {
         );
         return;
     }
+    let body_limit = if path == "/companion/v1/upload" {
+        48 * 1024 * 1024
+    } else {
+        MAX_BODY
+    };
     if header(&request, "content-length")
         .and_then(|value| value.parse::<usize>().ok())
-        .is_some_and(|length| length > MAX_BODY)
+        .is_some_and(|length| length > body_limit)
     {
         respond_json(request, 413, None, json!({ "error": "request body too large" }));
         return;
     }
     let mut body = Vec::new();
     {
-        let mut reader = request.as_reader().take((MAX_BODY + 1) as u64);
+        let mut reader = request.as_reader().take((body_limit + 1) as u64);
         if reader.read_to_end(&mut body).is_err() {
             respond_json(request, 400, None, json!({ "error": "cannot read body" }));
             return;
         }
     }
-    if body.len() > MAX_BODY {
+    if body.len() > body_limit {
         respond_json(request, 413, None, json!({ "error": "request body too large" }));
         return;
     }
@@ -1106,6 +1161,294 @@ fn dispatch(
                 Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
+        ("POST", "/companion/v1/sessions") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            let limit = value
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(60)
+                .clamp(1, 200) as usize;
+            // 手机新建/续聊后带 fresh 过来，绕过扫描缓存立刻看到新会话。
+            let fresh = value.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false);
+            let sessions: Vec<_> = commands::list_chat_sessions(fresh)
+                .into_iter()
+                .filter(|s| crate::commands::is_chattable(&s.agent_id))
+                .take(limit)
+                .collect();
+            respond_json(
+                request,
+                200,
+                Some(auth),
+                serde_json::to_value(sessions).unwrap_or_else(|_| json!([])),
+            );
+        }
+        ("POST", "/companion/v1/search") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            let query = value.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let limit = value
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(40)
+                .clamp(1, 80) as usize;
+            let hits = commands::global_search_blocking(query, limit);
+            respond_json(
+                request,
+                200,
+                Some(auth),
+                serde_json::to_value(hits).unwrap_or_else(|_| json!([])),
+            );
+        }
+        ("POST", "/companion/v1/session/messages") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            let agent_id = value
+                .get("agentId")
+                .or_else(|| value.get("agent_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let session_id = value
+                .get("sessionId")
+                .or_else(|| value.get("session_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let source = value.get("source").and_then(|v| v.as_str()).unwrap_or("");
+            if session_id.is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "sessionId is required" }));
+                return;
+            }
+            let limit = value
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(300)
+                .clamp(1, 2000) as usize;
+            let messages = commands::read_session_messages(agent_id, session_id, source, limit);
+            respond_json(
+                request,
+                200,
+                Some(auth),
+                serde_json::to_value(messages).unwrap_or_else(|_| json!([])),
+            );
+        }
+        ("POST", "/companion/v1/chat/send") => {
+            if !auth.allows("run") {
+                respond_json(
+                    request,
+                    403,
+                    Some(auth),
+                    json!({ "error": "device cannot start agents" }),
+                );
+                return;
+            }
+            let agent_id = value
+                .get("agentId")
+                .or_else(|| value.get("agent_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let session_id = value
+                .get("sessionId")
+                .or_else(|| value.get("session_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let cwd = value.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            let text = value.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let attachments: Vec<String> = value
+                .get("attachments")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str())
+                        .map(|item| item.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for path in &attachments {
+                if !allowed_local_path(path) {
+                    respond_json(
+                        request,
+                        403,
+                        Some(auth),
+                        json!({ "error": format!("附件不在允许的目录里：{path}") }),
+                    );
+                    return;
+                }
+            }
+            let text = commands::with_attachments(text, &attachments);
+            let read_only = value
+                .get("readOnly")
+                .or_else(|| value.get("read_only"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            match commands::start_remote_chat(agent_id, session_id, cwd, &text, read_only) {
+                Ok(run_id) => {
+                    respond_json(request, 200, Some(auth), json!({ "runId": run_id }))
+                }
+                Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/chat/poll") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            let run_id = value
+                .get("runId")
+                .or_else(|| value.get("run_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if run_id.is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "runId is required" }));
+                return;
+            }
+            let since = value.get("since").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let (events, done) = commands::poll_remote_chat(run_id, since, 200);
+            respond_json(
+                request,
+                200,
+                Some(auth),
+                json!({ "events": events, "done": done }),
+            );
+        }
+        ("POST", "/companion/v1/chat/stop") => {
+            if !auth.allows("run") {
+                respond_json(
+                    request,
+                    403,
+                    Some(auth),
+                    json!({ "error": "device cannot stop agents" }),
+                );
+                return;
+            }
+            let run_id = value
+                .get("runId")
+                .or_else(|| value.get("run_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if run_id.is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "runId is required" }));
+                return;
+            }
+            match commands::stop_session_chat(run_id.to_string()) {
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/upload") => {
+            if !auth.allows("run") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot upload" }));
+                return;
+            }
+            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("file");
+            let data = value.get("data").and_then(|v| v.as_str()).unwrap_or("");
+            if data.is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "data is required" }));
+                return;
+            }
+            let bytes = match base64::engine::general_purpose::STANDARD.decode(data) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    respond_json(request, 400, Some(auth), json!({ "error": "invalid base64" }));
+                    return;
+                }
+            };
+            if bytes.len() > 20 * 1024 * 1024 {
+                respond_json(
+                    request,
+                    413,
+                    Some(auth),
+                    json!({ "error": "单个附件最大 20MB，更大的文件请在电脑端添加" }),
+                );
+                return;
+            }
+            let safe: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || ".-_ ()".contains(c) {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let stem = if safe.trim().is_empty() { "file" } else { safe.trim() };
+            let file_name = format!(
+                "{}-{}",
+                chrono::Local::now().format("%Y%m%d-%H%M%S"),
+                stem
+            );
+            let path = inbox_dir().join(file_name);
+            if let Err(e) = fs::write(&path, &bytes) {
+                respond_json(request, 500, Some(auth), json!({ "error": format!("保存附件失败：{e}") }));
+                return;
+            }
+            respond_json(
+                request,
+                200,
+                Some(auth),
+                json!({
+                    "path": path.to_string_lossy(),
+                    "name": stem,
+                    "size": bytes.len(),
+                }),
+            );
+        }
+        ("POST", "/companion/v1/file/get") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            let path = value.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if !allowed_local_path(path) {
+                respond_json(request, 403, Some(auth), json!({ "error": "文件不存在或不在允许目录" }));
+                return;
+            }
+            let size = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            if size > 15 * 1024 * 1024 {
+                respond_json(
+                    request,
+                    413,
+                    Some(auth),
+                    json!({ "error": "文件超过 15MB，请在电脑端打开" }),
+                );
+                return;
+            }
+            match fs::read(path) {
+                Ok(bytes) => respond_json(
+                    request,
+                    200,
+                    Some(auth),
+                    json!({
+                        "name": std::path::Path::new(path).file_name().and_then(|v| v.to_str()).unwrap_or("file"),
+                        "size": bytes.len(),
+                        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                    }),
+                ),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": format!("读取文件失败：{e}") })),
+            }
+        }
+        ("POST", "/companion/v1/file/open") => {
+            if !auth.allows("run") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot open files" }));
+                return;
+            }
+            let path = value.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if !allowed_local_path(path) {
+                respond_json(request, 403, Some(auth), json!({ "error": "文件不存在或不在允许目录" }));
+                return;
+            }
+            match commands::open_path(path.to_string()) {
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
         ("POST", "/companion/v1/device/revoke") => {
             if !auth.allows("manage") {
                 respond_json(
@@ -1138,10 +1481,33 @@ fn dispatch(
                 respond_json(request, 400, Some(auth), json!({ "error": "content is required" }));
                 return;
             }
+            // 手机先上传到 inbox，再把路径带过来；这里统一导入附件库，
+            // 和桌面端拖入附件走同一套记录（名字、大小、类型）。
+            let attachment_paths: Vec<String> = value
+                .get("attachments")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            item.get("path")
+                                .and_then(|x| x.as_str())
+                                .or_else(|| item.as_str())
+                        })
+                        .map(|path| path.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let attachments = if attachment_paths.is_empty() {
+                Vec::new()
+            } else {
+                crate::attachments::import_many(&attachment_paths).unwrap_or_default()
+            };
             let kind = if kind == "quick_note" { "quick_note" } else { "todo" };
             if kind == "quick_note" && project_key.trim().is_empty() {
                 // Global notebook: notes no longer belong to a project.
-                return match ledger::append_quick_note("", "quick_note", content.trim()) {
+                return match ledger::append_quick_note_with("", "quick_note", content.trim(), attachments)
+                {
                     Ok(entry) => respond_json(
                         request,
                         200,
@@ -1158,12 +1524,112 @@ fn dispatch(
                 respond_json(request, 404, Some(auth), json!({ "error": "project not found" }));
                 return;
             };
-            match ledger::append_quick_note(&project.name, kind, content.trim()) {
+            match ledger::append_quick_note_with(&project.name, kind, content.trim(), attachments) {
                 Ok(entry) => respond_json(
                     request,
                     200,
                     Some(auth),
                     serde_json::to_value(entry).unwrap_or_else(|_| json!({ "ok": true })),
+                ),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/attachment/add") => {
+            if !auth.allows("capture") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot attach files" }));
+                return;
+            }
+            let entry_id = value
+                .get("entryId")
+                .or_else(|| value.get("entry_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if entry_id.trim().is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "entryId is required" }));
+                return;
+            }
+            let paths: Vec<String> = value
+                .get("attachments")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            item.get("path")
+                                .and_then(|x| x.as_str())
+                                .or_else(|| item.as_str())
+                        })
+                        .map(|path| path.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if paths.is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "attachments are required" }));
+                return;
+            }
+            match crate::attachments::import_many(&paths) {
+                Ok(items) => match ledger::append_attachments(entry_id, items.clone()) {
+                    Ok(()) => respond_json(
+                        request,
+                        200,
+                        Some(auth),
+                        json!({ "attachments": serde_json::to_value(items).unwrap_or_default() }),
+                    ),
+                    Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+                },
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/attachment/update") => {
+            if !auth.allows("capture") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot attach files" }));
+                return;
+            }
+            let entry_id = value
+                .get("entryId")
+                .or_else(|| value.get("entry_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if entry_id.trim().is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "entryId is required" }));
+                return;
+            }
+            let list_of_paths = |key: &str| -> Vec<String> {
+                value
+                    .get(key)
+                    .and_then(|v| v.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| {
+                                item.get("path")
+                                    .and_then(|x| x.as_str())
+                                    .or_else(|| item.as_str())
+                            })
+                            .map(|path| path.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let keep = list_of_paths("keep");
+            let add = list_of_paths("add");
+            let imported = if add.is_empty() {
+                Vec::new()
+            } else {
+                match crate::attachments::import_many(&add) {
+                    Ok(items) => items,
+                    Err(e) => {
+                        respond_json(request, 500, Some(auth), json!({ "error": e }));
+                        return;
+                    }
+                }
+            };
+            match ledger::update_attachments(entry_id, &keep, imported) {
+                Ok(items) => respond_json(
+                    request,
+                    200,
+                    Some(auth),
+                    json!({ "attachments": serde_json::to_value(items).unwrap_or_default() }),
                 ),
                 Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
@@ -1184,6 +1650,46 @@ fn dispatch(
             }
             let done = value.get("done").and_then(|v| v.as_bool()).unwrap_or(true);
             match commands::set_note_status(note_id.to_string(), done) {
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/note/edit") => {
+            if !auth.allows("capture") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot edit entries" }));
+                return;
+            }
+            let note_id = value
+                .get("note_id")
+                .or_else(|| value.get("noteId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let content = value.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            if note_id.trim().is_empty() || content.trim().is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "note_id and content are required" }));
+                return;
+            }
+            match commands::update_note(note_id.to_string(), content.trim().to_string()) {
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/todo/edit") => {
+            if !auth.allows("capture") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot edit entries" }));
+                return;
+            }
+            let todo_id = value
+                .get("todo_id")
+                .or_else(|| value.get("todoId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let content = value.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            if todo_id.trim().is_empty() || content.trim().is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "todo_id and content are required" }));
+                return;
+            }
+            match commands::edit_todo_content(todo_id.to_string(), content.trim().to_string()) {
                 Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
                 Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
@@ -1621,6 +2127,30 @@ mod tests {
         let tailscale = lan_score("Tailscale", ip("100.100.1.2")).unwrap();
         assert!(ethernet < lan);
         assert!(lan < tailscale);
+    }
+
+    /// 账本产物允许手机打开/下载，凭据类文件必须继续被白名单挡住。
+    #[test]
+    fn ledger_artifacts_are_reachable_but_secrets_are_not() {
+        let home = crate::paths::ledger_home();
+        let _ = fs::create_dir_all(&home);
+        let allowed = home.join(format!("ledger.jsonl.test-{}", std::process::id()));
+        fs::write(&allowed, b"{}\n").unwrap();
+        assert!(allowed_local_path(&allowed.to_string_lossy()));
+
+        let blocked = home.join(format!("secret-test-{}.txt", std::process::id()));
+        fs::write(&blocked, b"{}").unwrap();
+        assert!(!allowed_local_path(&blocked.to_string_lossy()));
+
+        let agents_dir = home.join("agents");
+        let _ = fs::create_dir_all(&agents_dir);
+        let persona = agents_dir.join(format!("test-{}.md", std::process::id()));
+        fs::write(&persona, b"x").unwrap();
+        assert!(allowed_local_path(&persona.to_string_lossy()));
+
+        let _ = fs::remove_file(&persona);
+        let _ = fs::remove_file(&allowed);
+        let _ = fs::remove_file(&blocked);
     }
 
     /// Vectors generated with the exact @noble/ciphers + @noble/hashes code

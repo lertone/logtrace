@@ -20,10 +20,17 @@ export function Widget() {
   const [expanded, setExpanded] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [detail, setDetail] = useState<{ title: string; text: string } | null>(null);
+  const [detail, setDetail] = useState<{
+    title: string;
+    text: string;
+    noteId?: string;
+  } | null>(null);
+  const [detailEditing, setDetailEditing] = useState(false);
+  const [detailDraft, setDetailDraft] = useState("");
 
   const dragStart = useRef<number | null>(null);
   const dragged = useRef(false);
+  const resizeRef = useRef<{ y: number; height: number; sent: number } | null>(null);
 
   const load = () =>
     api
@@ -96,6 +103,35 @@ export function Widget() {
     if (!expanded && event.deltaY > 2) expand();
   };
 
+  // 底部横杠：上下拖动调整展开面板高度（仅本次运行生效）。窗口锚定顶部，
+  // 因此用起始高度加上鼠标位移即可；40ms 节流避免每一步都触发 IPC。
+  const startResize = (event: React.PointerEvent) => {
+    resizeRef.current = {
+      y: event.clientY,
+      height: window.innerHeight,
+      sent: 0,
+    };
+    try {
+      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best effort.
+    }
+  };
+
+  const moveResize = (event: React.PointerEvent) => {
+    const state = resizeRef.current;
+    if (!state) return;
+    const now = Date.now();
+    if (now - state.sent < 40) return;
+    state.sent = now;
+    const next = Math.round(state.height + (event.clientY - state.y));
+    api.setWidgetHeight(next).catch(() => {});
+  };
+
+  const endResize = () => {
+    resizeRef.current = null;
+  };
+
   const submit = async () => {
     if (!text.trim() || busy) return;
     setBusy(true);
@@ -137,7 +173,11 @@ export function Widget() {
     .slice(0, 30);
   const openCount = notes.length;
 
-  const openDetail = (title: string, text: string) => setDetail({ title, text });
+  const openDetail = (title: string, text: string, noteId?: string) => {
+    setDetailEditing(false);
+    setDetailDraft(text.split("\n\n")[0] ?? text);
+    setDetail({ title, text, noteId });
+  };
 
   return (
     <div className={`island-shell${expanded ? " expanded" : ""}`}>
@@ -218,6 +258,7 @@ export function Widget() {
                         openDetail(
                           "速记详情",
                           `${noteTitle(note)}\n\n${timeAgo(note.timestamp)}`,
+                          note.id,
                         )
                       }
                     >
@@ -232,11 +273,12 @@ export function Widget() {
 
           <div
             className="island-grab"
-            onPointerDown={startDrag}
-            onPointerMove={moveDrag}
-            onPointerUp={endDrag}
-            onPointerCancel={endDrag}
-            title="上滑收起"
+            onPointerDown={startResize}
+            onPointerMove={moveResize}
+            onPointerUp={endResize}
+            onPointerCancel={endResize}
+            onDoubleClick={collapse}
+            title="拖动调整高度 · 双击收起"
           >
             <i />
           </div>
@@ -244,8 +286,63 @@ export function Widget() {
       )}
 
       {detail && (
-        <Modal title={detail.title} onClose={() => setDetail(null)} wide>
-          <div className="island-detail">{detail.text}</div>
+        <Modal
+          title={detail.title}
+          onClose={() => setDetail(null)}
+          wide
+          footer={
+            <div className="dialog-actions">
+              <button
+                className="btn sm ghost"
+                onClick={() => {
+                  navigator.clipboard?.writeText(detail.text).catch(() => {});
+                }}
+              >
+                复制
+              </button>
+              {detail.noteId ? (
+                <>
+                  <button
+                    className="btn sm"
+                    onClick={() => setDetailEditing((prev) => !prev)}
+                  >
+                    {detailEditing ? "取消编辑" : "编辑"}
+                  </button>
+                  {detailEditing ? (
+                    <button
+                      className="btn sm primary"
+                      disabled={!detailDraft.trim()}
+                      onClick={async () => {
+                        if (!detail.noteId || !detailDraft.trim()) return;
+                        try {
+                          await api.updateNote(detail.noteId, detailDraft.trim());
+                          setDetail({ ...detail, text: detailDraft.trim() });
+                          setDetailEditing(false);
+                          await load();
+                        } catch {
+                          // Keep the draft so the user can retry.
+                        }
+                      }}
+                    >
+                      保存
+                    </button>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          }
+        >
+          {detailEditing ? (
+            <textarea
+              className="textarea"
+              value={detailDraft}
+              onChange={(event) => setDetailDraft(event.target.value)}
+              rows={6}
+              autoFocus
+            />
+          ) : (
+            <div className="island-detail">{detail.text}</div>
+          )}
         </Modal>
       )}
     </div>

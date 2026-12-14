@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { File, Paths } from 'expo-file-system';
 import { CompanionApi } from '../lib/api';
 import { SESSION_KEY } from '../lib/keys';
 import { enqueuePending, readPending } from '../lib/pending';
@@ -67,5 +68,34 @@ export async function completeNoteFromWidget(noteId: string): Promise<void> {
     await api.setNoteStatus(noteId, true);
   } catch {
     await enqueuePending({ kind: 'note_status', noteId, done: true });
+  }
+}
+
+/**
+ * 原生弹窗（桌面小组件的 +）把草稿写到 quick-capture.json。
+ * 组件任务每次更新时把它发到电脑；失败则保留文件，下次再试。
+ */
+export async function flushQuickCapture(): Promise<boolean> {
+  const file = new File(Paths.document, 'quick-capture.json');
+  if (!file.exists) return false;
+  try {
+    const draft = JSON.parse(await file.text()) as {
+      kind?: string;
+      content?: string;
+      projectId?: string;
+    };
+    const content = (draft.content || '').trim();
+    if (!content) {
+      file.delete();
+      return false;
+    }
+    const api = await client();
+    if (!api) return false;
+    const kind = draft.kind === 'todo' ? 'todo' : 'quick_note';
+    await api.capture(kind === 'todo' ? draft.projectId || '' : '', content, kind);
+    file.delete();
+    return true;
+  } catch {
+    return false;
   }
 }

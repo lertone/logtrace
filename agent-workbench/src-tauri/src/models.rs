@@ -266,6 +266,9 @@ pub struct ProjectTiming {
     /// Cursor, IDE chats), so the card still shows a useful number.
     #[serde(default)]
     pub ledger_minutes: i64,
+    /// 今天在这个项目上的活跃分钟（按账本记录节奏估算，含文件变更）。
+    #[serde(default)]
+    pub today_minutes: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -826,6 +829,21 @@ pub struct Snapshot {
     /// Most recent gateway calls with agent/model attribution, newest first.
     #[serde(default)]
     pub gateway_calls: Vec<crate::usage::LlmCall>,
+    /// 正在流式回复的 Agent 会话；手机上退出对话页后靠它显示状态。
+    #[serde(default)]
+    pub chat_runs: Vec<ChatRunView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatRunView {
+    pub run_id: String,
+    pub agent_id: String,
+    pub session_id: String,
+    /// 该会话最近一段回复已经输出的文字（用于状态预览，最多 200 字）。
+    pub text: String,
+    /// 远程端是否有事件缓冲区：为 true 时手机重进对话页可以接着拉取。
+    pub remote: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

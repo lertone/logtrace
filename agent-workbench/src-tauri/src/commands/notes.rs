@@ -112,6 +112,55 @@ pub fn update_note(entry_id: String, content: String) -> Result<(), String> {
     ledger::update_entry_summary(&entry_id, &content)
 }
 
+/// 编辑速记/待办时追加附件：先把文件导入附件库，再挂到账本记录上。
+#[tauri::command]
+pub fn add_entry_attachments(
+    entry_id: String,
+    paths: Vec<String>,
+) -> Result<Vec<Attachment>, String> {
+    let items = crate::attachments::import_many(&paths)?;
+    ledger::append_attachments(&entry_id, items.clone())?;
+    Ok(items)
+}
+
+/// 编辑附件时保存完整结果：保留 keep 里的已有附件，导入并追加 add。
+#[tauri::command]
+pub fn update_entry_attachments(
+    entry_id: String,
+    keep: Vec<String>,
+    add: Vec<String>,
+) -> Result<Vec<Attachment>, String> {
+    let imported = if add.is_empty() {
+        Vec::new()
+    } else {
+        crate::attachments::import_many(&add)?
+    };
+    ledger::update_attachments(&entry_id, &keep, imported)
+}
+
+#[tauri::command]
+pub fn entry_attachments(entry_id: String) -> Vec<Attachment> {
+    ledger::load_entries()
+        .into_iter()
+        .find(|entry| entry.id == entry_id)
+        .map(|entry| entry.attachments)
+        .unwrap_or_default()
+}
+
+/// 只改内容，不改状态；桌面详情弹窗和手机详情页共用。
+#[tauri::command]
+pub fn edit_todo_content(id: String, content: String) -> Result<(), String> {
+    if content.trim().is_empty() {
+        return Err("待办内容不能为空".into());
+    }
+    let status = todos::build(&ledger::load_entries())
+        .into_iter()
+        .find(|todo| todo.id == id)
+        .map(|todo| todo.status)
+        .unwrap_or_else(|| "open".into());
+    update_todo(id, status, Some(content))
+}
+
 #[tauri::command]
 pub fn delete_todo(id: String) -> Result<Option<LedgerEntry>, String> {
     let removed = ledger::load_entries()

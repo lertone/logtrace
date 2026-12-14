@@ -1,6 +1,7 @@
 use super::*;
 
 /// One local session's wall-clock duration, used for project work-time totals.
+#[derive(Clone)]
 pub struct SessionWork {
     pub project: String,
     pub cwd: String,
@@ -18,6 +19,26 @@ pub struct SessionWork {
 /// DB file is shared by many sessions and would overstate the span.
 pub fn work_spans_fast() -> Vec<SessionWork> {
     work_spans_from(scan_fast())
+}
+
+/// 账本事件会频繁触发快照；工作时长 20 秒内复用，避免反复解析大会话文件。
+pub fn work_spans_cached() -> Vec<SessionWork> {
+    fn cache() -> &'static Mutex<Option<(Instant, Vec<SessionWork>)>> {
+        static CACHE: OnceLock<Mutex<Option<(Instant, Vec<SessionWork>)>>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(None))
+    }
+    if let Ok(guard) = cache().lock() {
+        if let Some((at, spans)) = guard.as_ref() {
+            if at.elapsed() < std::time::Duration::from_secs(20) {
+                return spans.clone();
+            }
+        }
+    }
+    let spans = work_spans_fast();
+    if let Ok(mut guard) = cache().lock() {
+        *guard = Some((Instant::now(), spans.clone()));
+    }
+    spans
 }
 
 /// A gap longer than this is treated as away-from-keyboard and not counted.

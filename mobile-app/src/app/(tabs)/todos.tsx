@@ -22,6 +22,7 @@ import {
   useToast,
 } from '../../components/ui';
 import { statusLabel, timeAgo } from '../../lib/format';
+import { ConversationsButton } from '../../components/ConversationsDrawer';
 import { useApp } from '../../lib/store';
 import { radius, space } from '../../lib/theme';
 import type { TodoStatus, TodoView } from '../../lib/types';
@@ -150,6 +151,7 @@ export default function TodosScreen() {
     <>
       <Screen refreshing={syncing} onRefresh={() => refresh()}>
         <View style={{ paddingTop: insets.top + 14 }}>
+          <ConversationsButton style={[styles.headAction, { top: insets.top + 14 }]} />
           <Text style={[styles.eyebrow, { color: palette.muted }]}>TODOS</Text>
           <Text style={[styles.title, { color: palette.text }]}>待办</Text>
           <Text style={[styles.subtitle, { color: palette.muted }]}>
@@ -287,6 +289,14 @@ export default function TodosScreen() {
                           title: '待办详情',
                           subtitle: `${todo.project} · ${statusLabel(todo.status)}`,
                           text: todo.content,
+                          kind: 'todo',
+                          id: todo.id,
+                          attachments: todo.attachments ?? [],
+                          onSave: async (text) => {
+                            if (!api) throw new Error('还没有连接桌面端');
+                            await api.editTodoContent(todo.id, text);
+                            await refresh(true);
+                          },
                         })
                       }
                     >
@@ -295,6 +305,13 @@ export default function TodosScreen() {
                       </Text>
                     </Pressable>
                   </View>
+                  {todo.attachments?.length ? (
+                    <View style={styles.attachments}>
+                      {todo.attachments.map((item) => (
+                        <Chip key={item.path} label={item.name} icon="document-outline" />
+                      ))}
+                    </View>
+                  ) : null}
                   <View style={styles.metaRow}>
                     <AgentBadge id={todo.executorAgent} name={todo.executorAgent} size={16} />
                     <Chip label={todo.project} icon="folder-outline" />
@@ -419,6 +436,8 @@ export default function TodosScreen() {
 }
 
 const styles = StyleSheet.create({
+  headAction: { position: 'absolute', right: 0, top: 0 },
+  attachments: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   subtitle: { fontSize: 12, marginTop: 5 },

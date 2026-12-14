@@ -1,15 +1,19 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Tabs } from 'expo-router';
+import { Tabs, useRouter } from 'expo-router';
 import { useEffect, useRef } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ComponentProps } from 'react';
+import { Text } from '../../components/Text';
 import { useApp } from '../../lib/store';
 import { useToast } from '../../components/ui';
 
 export default function TabsLayout() {
   const { palette, snapshot } = useApp();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const pending = snapshot?.stats.pendingProposals ?? 0;
+  const running = snapshot?.chatRuns ?? [];
   const icon =
     (name: ComponentProps<typeof Ionicons>['name']) =>
     ({ color, size }: { color: any; size: number }) => (
@@ -19,6 +23,29 @@ export default function TabsLayout() {
   return (
     <>
       <NoticeWatcher />
+      {running.length > 0 ? (
+        <View
+          pointerEvents="box-none"
+          style={[styles.bannerWrap, { top: Math.max(2, insets.top - 20) }]}
+        >
+          <Pressable
+            onPress={() => router.push('/chat')}
+            style={[
+              styles.chatBanner,
+              { backgroundColor: palette.accent, borderColor: palette.accentLine },
+            ]}
+          >
+            <ActivityIndicator
+              size="small"
+              color={palette.accentText}
+              style={{ transform: [{ scale: 0.55 }], marginHorizontal: -3 }}
+            />
+            <Text numberOfLines={1} style={styles.bannerText}>
+              {running.length > 1 ? `${running.length} 个回复中` : '回复中'}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
     <Tabs
       screenOptions={{
         headerShown: false,
@@ -62,6 +89,17 @@ function NoticeWatcher() {
   const { snapshot } = useApp();
   const { show } = useToast();
   const seen = useRef<Set<string> | null>(null);
+  const runningPrev = useRef<number | null>(null);
+
+  // 对话回复结束时（无论是手机还是桌面发起）给一个完成提醒。
+  useEffect(() => {
+    if (!snapshot) return;
+    const count = snapshot.chatRuns?.length ?? 0;
+    if (runningPrev.current !== null && runningPrev.current > 0 && count === 0) {
+      show('Agent 回复完成', 'ok');
+    }
+    runningPrev.current = count;
+  }, [snapshot?.chatRuns?.length, show]);
 
   useEffect(() => {
     if (!snapshot) return;
@@ -87,3 +125,27 @@ function NoticeWatcher() {
 
   return null;
 }
+
+const styles = StyleSheet.create({
+  bannerWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 20,
+    alignItems: 'center',
+  },
+  chatBanner: {
+    height: 20,
+    maxWidth: '62%',
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  bannerText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+  },
+});

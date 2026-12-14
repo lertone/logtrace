@@ -488,7 +488,6 @@ export function Projects({
   const [scanningId, setScanningId] = useState("");
   const [installingId, setInstallingId] = useState("");
   const [pushingId, setPushingId] = useState("");
-  const [syncingGithub, setSyncingGithub] = useState(false);
   const [removingKey, setRemovingKey] = useState("");
   const [upgrading, setUpgrading] = useState(false);
   const [trash, setTrash] = useState<{
@@ -665,20 +664,7 @@ export function Projects({
     }
   };
 
-  // Ledger sync to the private GitHub sync repo configured in Settings.
-  const syncGithub = async () => {
-    setSyncingGithub(true);
-    try {
-      const url = await api.githubSync();
-      notify("ok", `账本已同步：${url}`);
-      await refresh();
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setSyncingGithub(false);
-    }
-  };
-
+  // 账本快照同步是整台设备一份，放在设置页；项目卡片只推本项目自己的 remote。
   const removeContract = async (p: ProjectView, agentId: string, agentName: string, file: string) => {
     const ok = await dialog.confirm({
       title: "移除记账契约",
@@ -831,7 +817,13 @@ export function Projects({
                   (item) => !item.projectId && item.project === project.name,
                 )
               : undefined);
-          return timing?.sessionMinutes || timing?.ledgerMinutes || timing?.avgMinutes || 0;
+          return (
+            timing?.todayMinutes ||
+            timing?.sessionMinutes ||
+            timing?.ledgerMinutes ||
+            timing?.avgMinutes ||
+            0
+          );
         };
         return minutes(b) - minutes(a);
       });
@@ -943,19 +935,29 @@ export function Projects({
               )
             : undefined);
           const workMinutes =
-            timing?.sessionMinutes || timing?.ledgerMinutes || timing?.avgMinutes || 0;
+            timing?.todayMinutes ||
+            timing?.sessionMinutes ||
+            timing?.ledgerMinutes ||
+            timing?.avgMinutes ||
+            0;
           const workHint =
-            (timing?.sessionMinutes ?? 0) > 0
-              ? `本地 Agent 会话累计 ${fmtDuration(timing?.sessionMinutes ?? 0)}`
-              : (timing?.ledgerMinutes ?? 0) > 0
-                ? `会话日志不可读，按账本记录节奏估算约 ${fmtDuration(
-                    timing?.ledgerMinutes ?? 0,
-                  )}`
-                : timing && timing.doneTodos > 0
-                  ? `已完成 ${timing.doneTodos} 条待办 · 平均周期 ${fmtDuration(
-                      timing.avgMinutes,
+            (timing?.todayMinutes ?? 0) > 0
+              ? `今天活跃 ${fmtDuration(timing?.todayMinutes ?? 0)}${
+                  (timing?.sessionMinutes ?? 0) > 0
+                    ? ` · 本地会话累计 ${fmtDuration(timing?.sessionMinutes ?? 0)}`
+                    : ""
+                }`
+              : (timing?.sessionMinutes ?? 0) > 0
+                ? `本地 Agent 会话累计 ${fmtDuration(timing?.sessionMinutes ?? 0)}`
+                : (timing?.ledgerMinutes ?? 0) > 0
+                  ? `会话日志不可读，按账本记录节奏估算约 ${fmtDuration(
+                      timing?.ledgerMinutes ?? 0,
                     )}`
-                  : "暂无会话或待办周期；导入的 Git 历史不计入用时";
+                  : timing && timing.doneTodos > 0
+                    ? `已完成 ${timing.doneTodos} 条待办 · 平均周期 ${fmtDuration(
+                        timing.avgMinutes,
+                      )}`
+                    : "暂无会话或待办周期；导入的 Git 历史不计入用时";
           return (
             <div className="project-detail" key={p.id} data-project-id={p.id}>
               <div
@@ -1031,7 +1033,8 @@ export function Projects({
                       </span>
                     )}
                     <span className="chip mono" title={workHint}>
-                      <Timer size={10} /> 用时{" "}
+                      <Timer size={10} />{" "}
+                      {(timing?.todayMinutes ?? 0) > 0 ? "今日" : "用时"}{" "}
                       {workMinutes > 0 ? fmtDuration(workMinutes) : "—"}
                     </span>
                   </div>
@@ -1212,21 +1215,22 @@ export function Projects({
                           className="btn sm ok"
                           onClick={() => push(p)}
                           disabled={pushingId === p.id || p.containerBlocked}
-                          title="受控推送"
+                          title={`受控推送：只把「${p.alias || p.name}」推到它自己的远程仓库\n${p.remote}`}
                         >
-                          <CloudUpload size={12} /> {pushingId === p.id ? "推送中" : "推送"}
+                          {p.remote.includes("github.com") ? (
+                            <Github size={12} />
+                          ) : (
+                            <CloudUpload size={12} />
+                          )}{" "}
+                          {pushingId === p.id
+                            ? "推送中"
+                            : p.remote.includes("github.com")
+                              ? "GitHub 推送"
+                              : "推送"}
                         </button>
                       )}
                     </>
                   )}
-                  <button
-                    className="btn sm sync"
-                    onClick={syncGithub}
-                    disabled={syncingGithub}
-                    title="把本地账本推送到设置里的 GitHub 同步仓库"
-                  >
-                    <Github size={12} /> {syncingGithub ? "同步中" : "GitHub 同步"}
-                  </button>
                   <button
                     className="btn ghost sm"
                     onClick={() => remove(p)}
