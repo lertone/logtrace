@@ -379,7 +379,7 @@ fn build_timings(
 }
 
 /// Estimated active time from ledger rhythm: consecutive records within
-/// 30 minutes count as work; longer gaps are away time. This is the fallback
+/// 10 minutes count as work; longer gaps are away time. This is the fallback
 /// for Agents whose local session logs cannot be parsed (Trae, Cursor chats).
 /// Kinds that describe work the Agent actually did. Imported Git history,
 /// contract injection and push bookkeeping are backfill, not active time;
@@ -4529,14 +4529,22 @@ mod tests {
             ]),
             12
         );
+        // 导入的 Git 历史与契约注入是回填，不算活跃时间。
         assert_eq!(
             ledger_active_minutes(&[
                 entry("git_commit", "2026-12-01T10:00:00+08:00"),
                 entry("git_commit", "2026-12-02T10:00:00+08:00"),
-                entry("workspace_change", "2026-12-03T10:00:00+08:00"),
                 entry("injection", "2026-12-03T11:00:00+08:00"),
             ]),
             0
+        );
+        // workspace_change 是 App 实时写入的工作痕迹（如 Trae CN），计入活跃时间。
+        assert_eq!(
+            ledger_active_minutes(&[entry(
+                "workspace_change",
+                "2026-12-03T10:00:00+08:00"
+            )]),
+            1
         );
     }
 
