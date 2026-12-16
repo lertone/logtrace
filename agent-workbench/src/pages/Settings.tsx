@@ -2041,7 +2041,8 @@ export function Settings({
                 <div className="panel-body">
                   <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
                     新用户<strong>不需要填写任何数据</strong>：桌面首次启动会自动生成你的专属房间地址并连接内置公共中继，
-                    生成二维码时会自动带上。不在同一 Wi-Fi 时走它，请求内容端到端加密，中继只转发密文。
+                    生成二维码时会自动带上。每台电脑一个独立房间，靠随机房间号 + 口令隔离，不同用户互不相通；
+                    不在同一 Wi-Fi 时走它，请求内容端到端加密，中继只转发密文。
                   </p>
                   <div className="kv-row">
                     <span className="k">公共中继 · 零配置远程</span>
@@ -2117,6 +2118,7 @@ export function Settings({
                     <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
                       默认已经走上面的公共中继，下面全部留空即可。只有想用自己的服务器中转，
                       或把公共中继换成自定义地址时，才需要填写和保存。
+                      <strong>这些设置只保存在这台电脑，不会写入安装包，也不会出现在其他用户的界面上。</strong>
                     </p>
                     <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
                       自建原理：桌面主动发起出站 SSH，不开放入站端口；服务器只转发密文，不保存请求体。
