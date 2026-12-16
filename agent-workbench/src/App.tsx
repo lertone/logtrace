@@ -683,10 +683,36 @@ export default function App() {
           }}
           onOpenTodo={(hit) => {
             setSearchOpen(false);
+            const todo = snapshot.todos.find((item) => item.id === hit.todoId);
+            if (todo) {
+              window.dispatchEvent(
+                new CustomEvent("logtrace:open-detail", {
+                  detail: {
+                    title: "待办详情",
+                    text: todo.content,
+                    kind: "todo",
+                    id: todo.id,
+                  },
+                }),
+              );
+              return;
+            }
             setPage("todos");
           }}
-          onOpenEntry={() => {
+          onOpenEntry={(hit) => {
             setSearchOpen(false);
+            const entry = snapshot.entries.find((item) => item.id === hit.entryId);
+            if (entry) {
+              window.dispatchEvent(
+                new CustomEvent("logtrace:open-detail", {
+                  detail: {
+                    title: "账本详情",
+                    text: entry.summary || entry.message || entry.content || "无摘要",
+                  },
+                }),
+              );
+              return;
+            }
             setPage("overview");
           }}
           onOpenSession={(hit) => {

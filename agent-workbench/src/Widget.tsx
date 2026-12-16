@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ArrowUpRight, Check, Plus, X } from "lucide-react";
 import { api } from "./lib/api";
 import type { LedgerEntry, Snapshot } from "./lib/types";
-import { timeAgo } from "./lib/format";
+import { copyText, timeAgo } from "./lib/format";
 import { Modal } from "./components/Modal";
 
 function noteTitle(note: LedgerEntry) {
@@ -27,6 +27,7 @@ export function Widget() {
   } | null>(null);
   const [detailEditing, setDetailEditing] = useState(false);
   const [detailDraft, setDetailDraft] = useState("");
+  const [detailCopied, setDetailCopied] = useState(false);
 
   const dragStart = useRef<number | null>(null);
   const dragged = useRef(false);
@@ -295,10 +296,15 @@ export function Widget() {
               <button
                 className="btn sm ghost"
                 onClick={() => {
-                  navigator.clipboard?.writeText(detail.text).catch(() => {});
+                  void copyText(detail.text).then((ok) => {
+                    if (ok) {
+                      setDetailCopied(true);
+                      setTimeout(() => setDetailCopied(false), 1600);
+                    }
+                  });
                 }}
               >
-                复制
+                {detailCopied ? "已复制" : "复制"}
               </button>
               {detail.noteId ? (
                 <>

@@ -1,17 +1,36 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, Copy, FolderOpen, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
+import {
+  ArrowUp,
+  ChevronDown,
+  Copy,
+  FolderOpen,
+  Loader2,
+  Lock,
+  Paperclip,
+  Sparkles,
+  Square,
+  X,
+} from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { AgentSession, ChatMessage, ChatRunView, SessionChatEvent } from "../lib/types";
+import type {
+  AgentSession,
+  ChatMessage,
+  ChatRunView,
+  ModelOption,
+  SessionChatEvent,
+  SessionModelInfo,
+} from "../lib/types";
 import { api, errText } from "../lib/api";
+import { copyText } from "../lib/format";
 import { extractArtifacts, fileBaseName, fileParent } from "../lib/artifacts";
 import { AgentIcon } from "./AgentIcon";
 import { useAttachmentIntake } from "./Attachments";
 import { Markdown } from "./Markdown";
 
 /** 只有支持“续聊”的 CLI 才能直接在窗口里发消息。 */
-const CHATTABLE = new Set(["claude-code", "codex"]);
+const CHATTABLE = new Set(["claude-code", "codex", "opencode", "copilot-cli"]);
 
 /** token 数只做展示，不做任何价格换算。 */
 function formatTokens(count: number): string {
@@ -24,6 +43,36 @@ function prettyTitle(title: string): string {
   const match = /^New session - (\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(title);
   if (!match) return title;
   return `新会话 · ${match[1].slice(5)} ${match[2]}:${match[3]}`;
+}
+
+const MODEL_LABEL_KEY = "chat-model-labels.v1";
+
+/** 记住每个会话上次选中的模型显示名，下次打开时先显示它，点开再刷新。 */
+function readModelLabels(): Record<string, string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MODEL_LABEL_KEY) || "{}");
+    return raw && typeof raw === "object" ? (raw as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberModelLabel(key: string, label: string) {
+  if (!label) return;
+  try {
+    const map = readModelLabels();
+    map[key] = label;
+    const entries = Object.entries(map).slice(-80);
+    localStorage.setItem(MODEL_LABEL_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // localStorage 不可用时忽略，只影响下次打开时的初始显示。
+  }
+}
+
+/** 模型 id 与显示名实质不同才额外展示 id（例如 Claude 的别名）。 */
+function showModelValue(option: ModelOption): boolean {
+  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return normalize(option.value) !== normalize(option.label);
 }
 
 /**
@@ -51,10 +100,9 @@ const ChatHistoryRow = memo(function ChatHistoryRow({
           className="chat-copy"
           title="复制这条消息"
           onClick={() => {
-            void navigator.clipboard
-              .writeText(message.text)
-              .then(() => notify("ok", "已复制"))
-              .catch(() => notify("error", "复制失败"));
+            void copyText(message.text).then((ok) =>
+              notify(ok ? "ok" : "error", ok ? "已复制" : "复制失败，请重试"),
+            );
           }}
         >
           <Copy size={11} />
@@ -114,6 +162,14 @@ export function SessionChat({
   const [tools, setTools] = useState<{ label: string; result?: string }[]>([]);
   const [error, setError] = useState("");
   const [readOnly, setReadOnly] = useState(false);
+  const [modelInfo, setModelInfo] = useState<SessionModelInfo | null>(null);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [modelLoading, setModelLoading] = useState(false);
+  const [modelError, setModelError] = useState("");
+  const [modelQuery, setModelQuery] = useState("");
+  const [modelSaving, setModelSaving] = useState("");
+  const [modelLabel, setModelLabel] = useState("");
+  const modelKeyRef = useRef("");
   const [usage, setUsage] = useState({ input: 0, output: 0, cost: 0 });
   // 会话已有的累计 token（来自扫描），加上本窗口里新跑的增量。
   const [baseTokens, setBaseTokens] = useState(session.tokens ?? 0);

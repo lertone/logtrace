@@ -29,8 +29,8 @@ export function GlobalSearch({
   snapshot: Snapshot;
   onClose: () => void;
   onOpenProject: (projectId: string) => void;
-  onOpenTodo: () => void;
-  onOpenEntry: () => void;
+  onOpenTodo: (hit: SearchHit) => void;
+  onOpenEntry: (hit: SearchHit) => void;
   onOpenSession: (hit: SearchHit) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -93,14 +93,14 @@ export function GlobalSearch({
       return;
     }
     if (hit.kind === "todo") {
-      onOpenTodo();
+      onOpenTodo(hit);
       return;
     }
     if (hit.kind === "session") {
       onOpenSession(hit);
       return;
     }
-    onOpenEntry();
+    onOpenEntry(hit);
   };
 
   return (
