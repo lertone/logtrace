@@ -1700,6 +1700,126 @@ fn live_warm(agent_id: &str, session_id: &str) -> Option<Arc<WarmSession>> {
 }
 
 fn session_is_busy(agent_id: &str, session_id: &str) -> bool {
+    let sid = normalize_session_id(session_id);
+    if active_sessions()
+        .lock()
+        .unwrap()
+        .contains(&format!("{agent_id}:{sid}"))
+    {
+        return true;
+    }
+    live_warm(agent_id, &sid)
+        .and_then(|warm| warm.state.lock().ok().map(|state| state.active.is_some()))
+        .unwrap_or(false)
+}
+
+/// 读取/切换模型前确保有一个可用的常驻会话；回复进行中时不另起进程。
+fn warm_for_models(
+    app: Option<tauri::AppHandle>,
+    agent_id: &str,
+    session_id: &str,
+    cwd: &str,
+) -> Result<Arc<WarmSession>, String> {
+    let sid = normalize_session_id(session_id);
+    if let Some(warm) = live_warm(agent_id, &sid) {
+        return Ok(warm);
+    }
+    if session_is_busy(agent_id, &sid) {
+        return Err("这个会话正在回复中，等这一轮结束后再切换模型".into());
+    }
+    warm_get_or_spawn(app, agent_id, &sid, cwd, false, false)
+}
+
+/// 桌面端与手机端共用：读取某会话当前的模型与可选列表。
+pub fn session_model_info(
+    app: Option<tauri::AppHandle>,
+    agent_id: &str,
+    session_id: &str,
+    cwd: &str,
+) -> Result<SessionModelInfo, String> {
+    if !is_chattable(agent_id) {
+        return Err(format!("{agent_id} 暂不支持切换模型"));
+    }
+    let sid = normalize_session_id(session_id);
+    match agent_id {
+        "claude-code" => {
+            let warm = live_warm(agent_id, &sid);
+            Ok(claude_models_info(warm.as_deref(), &sid))
+        }
+        "codex" => {
+            let warm = warm_for_models(app, agent_id, &sid, cwd)?;
+            let models = codex_model_list(&warm);
+            Ok(codex_models_info(&warm, &sid, &models))
+        }
+        _ => {
+            let warm = warm_for_models(app, agent_id, &sid, cwd)?;
+            Ok(acp_models_info(&warm, agent_id, &sid))
+        }
+    }
+}
+
+/// 桌面端与手机端共用：切换某会话使用的模型，成功后记住偏好。
+pub fn switch_session_model(
+    app: Option<tauri::AppHandle>,
+    agent_id: &str,
+    session_id: &str,
+    cwd: &str,
+    model: &str,
+) -> Result<SessionModelInfo, String> {
+    if !is_chattable(agent_id) {
+        return Err(format!("{agent_id} 暂不支持切换模型"));
+    }
+    let model = model.trim();
+    if !valid_model_value(model) {
+        return Err("模型名称不合法".into());
+    }
+    let sid = normalize_session_id(session_id);
+    if session_is_busy(agent_id, &sid) {
+        return Err("这个会话正在回复中，等这一轮结束后再切换模型".into());
+    }
+    match agent_id {
+        "claude-code" => {
+            let (models, _) = claude_model_options();
+            if !models.iter().any(|item| item.value == model) {
+                return Err(format!("Claude 不支持这个模型：{model}"));
+            }
+            if let Some(warm) = live_warm(agent_id, &sid) {
+                claude_set_model(&warm, model)?;
+            }
+            save_model_pref(agent_id, &sid, Some(model));
+            let warm = live_warm(agent_id, &sid);
+            Ok(claude_models_info(warm.as_deref(), &sid))
+        }
+        "codex" => {
+            let warm = warm_for_models(app, agent_id, &sid, cwd)?;
+            let models = codex_model_list(&warm);
+            if !models.is_empty() && !models.iter().any(|item| item.value == model) {
+                return Err(format!("Codex 不支持这个模型：{model}"));
+            }
+            if let Ok(mut state) = warm.state.lock() {
+                state.current_model = model.to_string();
+            }
+            save_model_pref(agent_id, &sid, Some(model));
+            Ok(codex_models_info(&warm, &sid, &models))
+        }
+        _ => {
+            let warm = warm_for_models(app, agent_id, &sid, cwd)?;
+            let session_cur = warm
+                .state
+                .lock()
+                .map(|state| state.thread_id.clone())
+                .unwrap_or_default();
+            if session_cur.trim().is_empty() {
+                return Err("常驻会话还没有准备好".into());
+            }
+            let current_cfg = warm
+                .acp_model
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(cfg) = current_cfg {
+                if !cfg.options.is_empty() && !cfg.options.iter().any(|item| item.value == model) {
+                    return Err(format!("该 Agent 不支持这个模型：{model}"));
 fn warm_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
