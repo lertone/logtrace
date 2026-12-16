@@ -33,7 +33,7 @@ interface Draft {
 const EMPTY: Draft = { original: null, name: '', description: '', triggers: '', content: '' };
 
 export default function SkillsScreen() {
-  const { palette, api, queueAction, online } = useApp();
+  const { palette, api, queueAction, online, snapshot } = useApp();
   const { show } = useToast();
   const [skills, setSkills] = useState<SkillView[]>([]);
   const [agents, setAgents] = useState<AgentRef[]>([]);
@@ -58,12 +58,20 @@ export default function SkillsScreen() {
       }
       if (alive && cachedPersonas) setAgents(cachedPersonas.agents);
       try {
-        const [skillData, personaData] = await Promise.all([api.skills(), api.personas()]);
+        // 技能单独先拉：人设/Agent 列表偶尔失败不能连带把技能也卡成空列表。
+        const skillData = await api.skills();
         if (!alive) return;
         setSkills(skillData.skills);
-        setAgents(personaData.agents);
         void writeSkillCache(skillData.skills);
-        void writePersonaCache(personaData);
+        setLoading(false);
+        try {
+          const personaData = await api.personas();
+          if (!alive) return;
+          setAgents(personaData.agents);
+          void writePersonaCache(personaData);
+        } catch {
+          // Agent 列表读不到不影响查看技能，分配时沿用缓存里的 Agent。
+        }
       } catch (e) {
         if (cachedSkills && alive) {
           show('当前离线，显示的是本地缓存', 'info');
@@ -78,6 +86,14 @@ export default function SkillsScreen() {
       alive = false;
     };
   }, [api, refreshKey, show]);
+
+  // 快照里带着技能库：桌面端新增/修改技能后，手机不用重进页面就会跟着刷新。
+  useEffect(() => {
+    if (!snapshot?.skills) return;
+    setSkills(snapshot.skills);
+    void writeSkillCache(snapshot.skills);
+    setLoading(false);
+  }, [snapshot?.skills]);
 
   const reload = () => setRefreshKey((value) => value + 1);
 
@@ -238,6 +254,21 @@ export default function SkillsScreen() {
                         触发：{skill.triggers}
                       </Text>
                     ) : null}
+                    {skill.files && skill.files.length > 0 ? (
+                      <View style={styles.fileRow}>
+                        <Ionicons name="folder-open-outline" size={11} color={palette.faint} />
+                        <Text
+                          style={[styles.trigger, { color: palette.faint, flex: 1 }]}
+                          numberOfLines={1}
+                        >
+                          {skill.files
+                            .slice(0, 4)
+                            .map((file) => file.name)
+                            .join(' · ')}
+                          {skill.files.length > 4 ? ` 等 ${skill.files.length} 项附件` : ''}
+                        </Text>
+                      </View>
+                    ) : null}
                   </Pressable>
                   <View style={styles.agentRow}>
                     {skill.agents.length === 0 ? (
@@ -385,6 +416,7 @@ const styles = StyleSheet.create({
   skillName: { flex: 1, fontSize: 14.5, fontWeight: '700' },
   desc: { fontSize: 11.5, lineHeight: 17 },
   trigger: { fontSize: 10.5, lineHeight: 15 },
+  fileRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   agentRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   agentTag: {
     flexDirection: 'row',

@@ -37,7 +37,7 @@ export function ConversationsButton({
   return (
     <Pressable
       onPress={() => openChatDrawer()}
-      hitSlop={8}
+      hitSlop={12}
       accessibilityLabel="打开项目和对话列表"
       style={({ pressed }) => [
         styles.sideBtn,

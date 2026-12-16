@@ -609,6 +609,14 @@ export default function SettingsScreen() {
 
 const styles = StyleSheet.create({
   cardTitle: { fontSize: 14.5, fontWeight: '700' },
+  helpDot: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   kv: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   k: { fontSize: 11.5 },
   v: { fontSize: 12, fontWeight: '500', flexShrink: 1, textAlign: 'right', maxWidth: '72%' },

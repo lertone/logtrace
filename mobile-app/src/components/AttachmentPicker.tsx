@@ -1,10 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
-import { File } from 'expo-file-system';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from './Text';
 import { useApp } from '../lib/store';
+import { uploadFileFromUri } from '../lib/file-transfer';
 
 export type PickedAttachment = { name: string; path: string };
 
@@ -40,14 +40,16 @@ export function AttachmentPicker({
       setError('');
       const uploaded: PickedAttachment[] = [];
       for (const asset of result.assets) {
-        const file = new File(asset.uri);
-        const base64 = await file.base64();
-        if (base64.length > 27_000_000) {
-          setError(`${asset.name} 超过 20MB，请在电脑端添加`);
-          continue;
+        try {
+          const info = await uploadFileFromUri(api, {
+            name: asset.name || 'file',
+            uri: asset.uri,
+            size: asset.size,
+          });
+          uploaded.push({ name: info.name || asset.name || 'file', path: info.path });
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e));
         }
-        const info = await api.uploadFile(asset.name || 'file', base64);
-        uploaded.push({ name: info.name || asset.name || 'file', path: info.path });
       }
       if (uploaded.length) onChange([...value, ...uploaded].slice(0, 5));
     } catch (e) {
