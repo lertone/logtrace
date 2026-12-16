@@ -118,3 +118,5 @@ class OngoingNotificationModule(context: ReactApplicationContext) :
   fun addListener(eventName: String) {}
 
   @ReactMethod
+  fun removeListeners(count: Int) {}
+}
