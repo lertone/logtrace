@@ -2873,6 +2873,45 @@ fn run_chat_warm(
                 break;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if agent_id == "opencode" {
+                    let sid_now = warm
+                        .state
+                        .lock()
+                        .map(|state| state.thread_id.clone())
+                        .unwrap_or_default();
+                    if let Some(detail) = opencode_new_stream_error(opencode_mark, &sid_now) {
+                        // 模型直接报错：不干等 5 分钟超时，立刻把原因告诉用户；
+                        // 若是选中的是额度受限的 opencode 免费模型，顺手清掉该偏好，
+                        // 下次发送会自动选回可用模型。
+                        let mut cleared_free_model = false;
+                        if detail.contains("Free usage limit reached") {
+                            let pref = model_pref(agent_id, session_id)
+                                .or_else(|| model_pref(agent_id, &sid_now));
+                            if pref.as_deref().is_some_and(|value| value.starts_with("opencode/")) {
+                                save_model_pref(agent_id, session_id, None);
+                                if sid_now != session_id {
+                                    save_model_pref(agent_id, &sid_now, None);
+                                }
+                                cleared_free_model = true;
+                                if let Ok(mut state) = warm.state.lock() {
+                                    if let Some(active) = state.active.as_ref() {
+                                        if active.fresh_draft {
+                                            save_model_pref(agent_id, "", None);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let message = if cleared_free_model {
+                            "所选 OpenCode 免费模型额度已用完（Free usage limit reached），已自动切回可用模型，请重新发送这条消息。".to_string()
+                        } else {
+                            format!("Agent 调用模型失败：{detail}")
+                        };
+                        warm_finish(&warm, Some(message));
+                        kill_warm_process(&warm);
+                        break;
+                    }
+                }
                 let idle = {
                     let state = warm.state.lock().unwrap();
                     state
@@ -3465,6 +3504,8 @@ fn spawn_cli(
     usage_file: Option<&Path>,
 ) -> Result<Child, String> {
     let (mut cmd, name) = cli_command(agent_id)?;
+    // 一次性回退进程也沿用用户选过的模型。
+    let pref_model = model_pref_for_spawn(agent_id, session_id, fresh);
 
     match agent_id {
         "claude-code" => {
@@ -3478,12 +3519,18 @@ fn spawn_cli(
                 .arg("--include-partial-messages")
                 .arg("--permission-mode")
                 .arg(if read_only { "plan" } else { "acceptEdits" });
+            if let Some(model) = pref_model.as_deref() {
+                cmd.arg("--model").arg(model);
+            }
         }
         "opencode" => {
             // opencode run 的事件流是逐行 JSON：text / step_finish 带 token。
             cmd.arg("run").arg("--format").arg("json");
             if !fresh && !session_id.trim().is_empty() {
                 cmd.arg("--session").arg(session_id);
+            }
+            if let Some(model) = pref_model.as_deref() {
+                cmd.arg("--model").arg(model);
             }
             if read_only {
                 cmd.arg("--agent").arg("plan");
@@ -3501,6 +3548,9 @@ fn spawn_cli(
             } else {
                 cmd.arg(format!("--resume={session_id}"));
             }
+            if let Some(model) = pref_model.as_deref() {
+                cmd.arg("--model").arg(model);
+            }
             if !read_only {
                 cmd.arg("--allow-all-tools");
             }
@@ -3516,6 +3566,9 @@ fn spawn_cli(
                 .arg(if read_only { "read-only" } else { "workspace-write" })
                 .arg("-C")
                 .arg(cwd);
+            if let Some(model) = pref_model.as_deref() {
+                cmd.arg("--model").arg(model);
+            }
             if !fresh {
                 cmd.arg("resume").arg(session_id);
             }
