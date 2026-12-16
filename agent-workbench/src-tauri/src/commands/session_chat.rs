@@ -1460,6 +1460,126 @@ fn parse_codex_models(result: &serde_json::Value) -> Vec<ModelOption> {
         let id = item
             .get("id")
             .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let label = item
+            .get("displayName")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| id.clone());
+        let description = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        out.push(ModelOption {
+            value: id,
+            label,
+            description,
+        });
+    }
+    out
+}
+
+/// 读取 Codex 配置里的默认模型（顶层 `model = "..."`），拆不出来就返回 None。
+fn codex_config_model_from(text: &str) -> Option<String> {
+    let mut in_section = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            in_section = true;
+            continue;
+        }
+        if in_section {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("model") {
+            if let Some(rest) = rest.trim_start().strip_prefix('=') {
+                let value = rest.trim().trim_matches('"').trim_matches('\'').trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn codex_config_model() -> Option<String> {
+    let text = fs::read_to_string(paths::home().join(".codex").join("config.toml")).ok()?;
+    codex_config_model_from(&text)
+}
+
+fn codex_model_list(warm: &WarmSession) -> Vec<ModelOption> {
+    if let Ok(result) = warm_request(
+        warm,
+        "model/list",
+        serde_json::json!({"includeHidden": false, "limit": 200}),
+        20_000,
+    ) {
+        let parsed = parse_codex_models(&result);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    // 拿不到目录（离线或服务端不可用）时至少把配置里的默认模型列出来。
+    codex_config_model()
+        .map(|model| ModelOption {
+            label: model.clone(),
+            value: model,
+            description: String::new(),
+        })
+        .into_iter()
+        .collect()
+}
+
+fn codex_models_info(warm: &WarmSession, sid: &str, models: &[ModelOption]) -> SessionModelInfo {
+    let pref = model_pref("codex", sid)
+        .filter(|value| models.is_empty() || models.iter().any(|m| m.value == *value));
+    let warm_model = warm
+        .state
+        .lock()
+        .map(|state| state.current_model.clone())
+        .unwrap_or_default();
+    let selected = if let Some(value) = pref {
+        value
+    } else if models.iter().any(|m| m.value == warm_model) {
+        warm_model.clone()
+    } else {
+        String::new()
+    };
+    let current = if let Some(model) = models.iter().find(|m| m.value == selected) {
+        model.label.clone()
+    } else if !warm_model.trim().is_empty() {
+        warm_model
+    } else if let Some(default) = codex_config_model() {
+        models
+            .iter()
+            .find(|m| m.value == default)
+            .map(|m| m.label.clone())
+            .unwrap_or(default)
+    } else {
+        "默认".to_string()
+    };
+    SessionModelInfo {
+        agent_id: "codex".to_string(),
+        current,
+        selected,
+        models: models.to_vec(),
+        note: String::new(),
+        editable: !models.is_empty(),
+    }
+}
+
 fn warm_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
