@@ -22,6 +22,7 @@ import { Settings } from "./pages/Settings";
 import { Workspace } from "./pages/Workspace";
 import { Assistant } from "./pages/Assistant";
 import { GlobalSearch } from "./components/GlobalSearch";
+import { PhoneConnectModal } from "./components/PhoneConnectModal";
 import { useDialog } from "./components/Dialog";
 import { api, errText } from "./lib/api";
 import { readTheme } from "./lib/theme";
@@ -63,6 +64,7 @@ export default function App() {
     () => localStorage.getItem("sidebar-hidden.v1") === "1",
   );
   const [searchOpen, setSearchOpen] = useState(false);
+  const [phoneConnectOpen, setPhoneConnectOpen] = useState(false);
   const [selectedProject, setSelectedProject] = useState("");
   const [focusProjectId, setFocusProjectId] = useState("");
   const [personaStats, setPersonaStats] = useState<{
@@ -489,6 +491,7 @@ export default function App() {
           sidebarHidden={sidebarHidden}
           onToggleSidebar={toggleSidebar}
           onOpenSearch={() => setSearchOpen(true)}
+          onOpenPhoneConnect={() => setPhoneConnectOpen(true)}
         />
         <div
           className={`content${page === "assistant" ? " content-fixed" : ""}${
@@ -662,6 +665,14 @@ export default function App() {
           notify={notify}
         />
       )}
+      {phoneConnectOpen && snapshot ? (
+        <PhoneConnectModal
+          snapshot={snapshot}
+          onClose={() => setPhoneConnectOpen(false)}
+          onChanged={refresh}
+          notify={notify}
+        />
+      ) : null}
       {discoveryOpen && (
         <DiscoveryModal
           snapshot={snapshot}

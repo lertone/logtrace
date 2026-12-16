@@ -64,6 +64,8 @@ function fmtSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+type PairMode = "lan" | "public";
+
 const pairCardStyle = {
   padding: "12px 13px",
   borderRadius: 12,
@@ -273,6 +275,7 @@ export function Settings({
   const [companionBusy, setCompanionBusy] = useState(false);
   const [devices, setDevices] = useState<CompanionDevice[]>([]);
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
+  const [pairingMode, setPairingMode] = useState<PairMode>("lan");
   const [pairingBusy, setPairingBusy] = useState(false);
   const [relay, setRelay] = useState<RelayStatus | null>(null);
   const [remoteRelay, setRemoteRelay] = useState<RemoteRelayStatus | null>(null);
@@ -541,12 +544,14 @@ export function Settings({
     }
   };
 
-  const generatePairing = async (rotateId?: string) => {
+  const generatePairing = async (rotateId?: string, modeOverride?: PairMode) => {
+    const mode = modeOverride ?? pairingMode;
+    if (modeOverride) setPairingMode(modeOverride);
     setPairingBusy(true);
     try {
       const info = rotateId
-        ? await api.companionRotateDevice(rotateId)
-        : await api.companionPairDevice();
+        ? await api.companionRotateDevice(rotateId, mode)
+        : await api.companionPairDevice(undefined, undefined, mode);
       // Load devices before showing the QR so the new pending record exists
       // immediately; otherwise the panel briefly renders as "已失效".
       const nextDevices = await api.companionDevices();
@@ -556,13 +561,21 @@ export function Settings({
         "ok",
         rotateId
           ? "已轮换设备密钥，旧密钥立即失效；请用新二维码重新配对"
-          : "配对二维码已生成，30 分钟内有效",
+          : mode === "lan"
+            ? "局域网配对二维码已生成，30 分钟内有效（只含局域网地址）"
+            : "公网配对二维码已生成，30 分钟内有效（不含局域网地址，强制走公共中继）",
       );
     } catch (e) {
       notify("error", errText(e));
     } finally {
       setPairingBusy(false);
     }
+  };
+
+  const switchPairingMode = (mode: PairMode) => {
+    if (mode === pairingMode) return;
+    setPairingMode(mode);
+    if (pairing) void generatePairing(undefined, mode);
   };
 
   const pairingDevice = pairing
@@ -1700,12 +1713,44 @@ export function Settings({
                       disabled={pairingBusy || !companion?.running}
                     >
                       <QrCode size={15} />{" "}
-                      {pairingBusy ? "生成中…" : "生成配对二维码（含公共中继）"}
+                      {pairingBusy
+                        ? "生成中…"
+                        : pairingMode === "lan"
+                          ? "生成局域网配对二维码"
+                          : "生成公网配对二维码"}
                     </button>
                     <span className="muted small" style={{ lineHeight: 1.7, flex: "1 1 260px" }}>
                       {!companion?.running
                         ? "伴侣还没运行：在页面最下方「高级设置」里保存并重启伴侣即可。"
-                        : "手机打开 Log Trace → 扫上面的二维码，一次自动连上。在家走局域网，出门自动切公共中继，不需要填任何数据。"}
+                        : "手机打开 Log Trace → 扫二维码即可自动连上，不需要填任何数据。"}
+                    </span>
+                  </div>
+
+                  <div
+                    className="row"
+                    style={{ gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}
+                  >
+                    <span className="muted small" style={{ fontWeight: 600 }}>
+                      二维码线路：
+                    </span>
+                    <button
+                      className={`btn sm ${pairingMode === "lan" ? "primary" : "ghost"}`}
+                      onClick={() => switchPairingMode("lan")}
+                      disabled={pairingBusy}
+                    >
+                      局域网（同一 Wi-Fi）
+                    </button>
+                    <button
+                      className={`btn sm ${pairingMode === "public" ? "primary" : "ghost"}`}
+                      onClick={() => switchPairingMode("public")}
+                      disabled={pairingBusy}
+                    >
+                      公网（异地 / 强制公共中继）
+                    </button>
+                    <span className="muted small" style={{ lineHeight: 1.6 }}>
+                      {pairingMode === "lan"
+                        ? "局域网二维码只含电脑局域网地址，手机必须在同一 Wi-Fi。"
+                        : "公网二维码不包含局域网地址，即使手机在同一 Wi-Fi 也会强制走公共中继。"}
                     </span>
                   </div>
 
@@ -1775,10 +1820,10 @@ export function Settings({
                       <div className="row" style={{ gap: 8, marginTop: 9, flexWrap: "wrap" }}>
                         <button
                           className="btn primary sm"
-                          onClick={() => generatePairing()}
+                          onClick={() => generatePairing(undefined, "public")}
                           disabled={pairingBusy || !companion?.running}
                         >
-                          <QrCode size={12} /> 生成扫码
+                          <QrCode size={12} /> 生成公网扫码
                         </button>
                         {remoteRelay?.url ? (
                           <button
@@ -1899,8 +1944,10 @@ export function Settings({
                             <strong style={{ fontSize: 15 }}>用手机 Log Trace 扫码</strong>
                             <p className="muted small" style={{ lineHeight: 1.8, margin: "6px 0" }}>
                               {new Date(pairing.expiresAt).toLocaleTimeString()}{" "}
-                              前有效，用一次即作废。这张二维码已包含公共中继地址，异地可直接用，
-                              扫完自动连上，地址和密钥都不用填。
+                              前有效，用一次即作废。
+                              {pairingMode === "lan"
+                                ? "当前是局域网二维码：只包含局域网地址，手机必须连接同一 Wi-Fi。"
+                                : "当前是公网二维码：只包含公共中继地址，不含局域网地址；即使手机在同一 Wi-Fi 也会强制走公共中继。"}
                             </p>
                             <div className="muted small" style={{ lineHeight: 1.8 }}>
                               这次二维码包含：
@@ -1909,9 +1956,6 @@ export function Settings({
                                   [{urlKind(url)}] {maskUrl(url)}
                                 </div>
                               ))}
-                              <div style={{ marginTop: 6 }}>
-                                在家走局域网，异地自动切公共中继；顺序是 局域网 → 组网 → 中继。
-                              </div>
                             </div>
                             <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: "wrap" }}>
                               <button className="btn primary sm" onClick={copyPairing}>
@@ -1919,7 +1963,7 @@ export function Settings({
                               </button>
                               <button
                                 className="btn ghost sm"
-                                onClick={() => generatePairing()}
+                                onClick={() => generatePairing(undefined, pairingMode)}
                                 disabled={pairingBusy}
                               >
                                 重新生成
@@ -1930,6 +1974,32 @@ export function Settings({
                               >
                                 收起
                               </button>
+                            </div>
+                            <div style={{ marginTop: 10 }}>
+                              <div
+                                className="muted small"
+                                style={{ marginBottom: 4, fontWeight: 600 }}
+                              >
+                                配对码原文（扫码不方便时，整段复制到手机手动配对）
+                              </div>
+                              <textarea
+                                readOnly
+                                value={pairing.qrPayload}
+                                onFocus={(event) => event.currentTarget.select()}
+                                style={{
+                                  width: "100%",
+                                  minHeight: 76,
+                                  padding: 8,
+                                  borderRadius: 8,
+                                  border: "1px solid var(--border)",
+                                  background: "var(--surface-2, rgba(255,255,255,0.04))",
+                                  color: "var(--muted)",
+                                  fontSize: 11,
+                                  lineHeight: 1.6,
+                                  fontFamily: "var(--mono, monospace)",
+                                  resize: "vertical",
+                                }}
+                              />
                             </div>
                           </div>
                         </>

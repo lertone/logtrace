@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errText } from "../lib/api";
-import type { SkillView, Snapshot } from "../lib/types";
+import type { SkillFile, SkillView, Snapshot } from "../lib/types";
 import { AgentIcon } from "../components/AgentIcon";
 import { useDialog } from "../components/Dialog";
 import { appendAttachmentRefs, useAttachmentIntake } from "../components/Attachments";
@@ -43,6 +43,7 @@ export function SkillsLibrary({
   const [skills, setSkills] = useState<SkillView[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<SkillView | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<SkillFile[]>([]);
   const [busy, setBusy] = useState(false);
   const dialog = useDialog();
   const intake = useAttachmentIntake(
@@ -62,6 +63,7 @@ export function SkillsLibrary({
         list.find((s) => s.id === (prefer ?? selectedId)) ?? list[0] ?? null;
       setSelectedId(next?.id ?? "");
       setDraft(next ? { ...next } : null);
+      setPendingFiles([]);
     } catch (e) {
       notify("error", errText(e));
     }
@@ -81,6 +83,7 @@ export function SkillsLibrary({
 
   const create = () => {
     setSelectedId("");
+    setPendingFiles([]);
     setDraft({
       id: "",
       name: "新技能",
@@ -102,10 +105,7 @@ export function SkillsLibrary({
   };
 
   const attachFiles = async () => {
-    if (!draft?.id) {
-      notify("info", "先保存技能，再添加附件");
-      return;
-    }
+    if (!draft) return;
     try {
       const picked = await open({
         multiple: true,
@@ -113,6 +113,22 @@ export function SkillsLibrary({
       });
       const list = Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : [];
       if (list.length === 0) return;
+      // 新建技能还没目录：先挂到待保存列表，点「保存」时自动复制进技能目录。
+      if (!draft.id) {
+        setPendingFiles((prev) => {
+          const next = [...prev];
+          for (const path of list) {
+            const name = path.split(/[\\/]/).pop() || path;
+            if (name.toLowerCase() === "skill.md") continue;
+            if (!next.some((item) => item.path === path || item.name === name)) {
+              next.push({ name, size: 0, path, isDir: false });
+            }
+          }
+          return next;
+        });
+        notify("ok", `已选择 ${list.length} 个附件，保存技能后会自动复制到技能目录`);
+        return;
+      }
       let next = draft;
       for (const path of list) {
         next = await api.attachSkillFile(draft.id, path);
@@ -123,6 +139,39 @@ export function SkillsLibrary({
       await onRefresh();
     } catch (e) {
       notify("error", errText(e));
+    }
+  };
+
+  const attachFolder = async () => {
+    if (!draft) return;
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "选择技能附件文件夹",
+      });
+      const path = Array.isArray(picked) ? picked[0] : typeof picked === "string" ? picked : null;
+      if (!path) return;
+      const name = path.split(/[\\/]/).filter(Boolean).pop() || path;
+      if (!draft.id) {
+        setPendingFiles((prev) =>
+          prev.some((item) => item.path === path || item.name === name)
+            ? prev
+            : [...prev, { name, size: 0, path, isDir: true }],
+        );
+        notify("ok", `已选择文件夹「${name}」，保存技能后会自动复制到技能目录`);
+        return;
+      }
+      setBusy(true);
+      const next = await api.attachSkillFile(draft.id, path);
+      setDraft({ ...next });
+      setSkills((items) => items.map((s) => (s.id === next.id ? next : s)));
+      notify("ok", `已添加文件夹「${name}」`);
+      await onRefresh();
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -153,8 +202,25 @@ export function SkillsLibrary({
     }
     setBusy(true);
     try {
-      const saved = await api.saveSkill(draft);
-      notify("ok", `已保存技能「${saved.name}」`);
+      let saved = await api.saveSkill(draft);
+      const queued = pendingFiles;
+      let attached = 0;
+      for (const file of queued) {
+        try {
+          saved = await api.attachSkillFile(saved.id, file.path);
+          attached += 1;
+          setPendingFiles((prev) => prev.filter((item) => item.path !== file.path));
+        } catch (error) {
+          notify("error", `技能已保存，但附件「${file.name}」添加失败：${errText(error)}`);
+          break;
+        }
+      }
+      notify(
+        "ok",
+        attached > 0
+          ? `已保存技能「${saved.name}」，并添加 ${attached} 个附件`
+          : `已保存技能「${saved.name}」`,
+      );
       await load(saved.id);
       await onRefresh();
     } catch (e) {
@@ -245,6 +311,7 @@ export function SkillsLibrary({
                 onClick={() => {
                   setSelectedId(skill.id);
                   setDraft({ ...skill });
+                  setPendingFiles([]);
                 }}
                 title={
                   skill.agents.length > 0
@@ -379,23 +446,30 @@ export function SkillsLibrary({
                 <div className="field">
                   <label>附件（模板 / 示例 / 脚本）</label>
                   <div className="skill-files">
-                    {(draft.files ?? []).length === 0 && (
+                    {(draft.files ?? []).length === 0 && pendingFiles.length === 0 && (
                       <span className="muted small">
-                        还没有附件。添加后会复制到技能目录，Agent 按索引里的路径读取。
+                        还没有附件。新建技能时也可以先选附件，保存后自动复制到技能目录；Agent 按索引里的路径读取。
                       </span>
                     )}
                     {(draft.files ?? []).map((file) => (
-                      <div className="skill-file" key={file.name}>
+                      <div className="skill-file" key={file.path || file.name}>
                         <button
                           className="skill-file-open"
                           onClick={() =>
-                            api.openFile(file.path).catch((e) => notify("error", errText(e)))
+                            (file.isDir ? api.openPath(file.path) : api.openFile(file.path)).catch(
+                              (e) => notify("error", errText(e)),
+                            )
                           }
                           title={file.path}
                         >
-                          <Paperclip size={12} />
+                          {file.isDir ? <FolderOpen size={12} /> : <Paperclip size={12} />}
                           <strong>{file.name}</strong>
-                          <span>{Math.max(1, Math.round(file.size / 1024))} KB</span>
+                          <span>
+                            {file.isDir ? "文件夹 · " : ""}
+                            {file.size >= 1024 * 1024
+                              ? `${(file.size / 1048576).toFixed(1)} MB`
+                              : `${Math.max(1, Math.round(file.size / 1024))} KB`}
+                          </span>
                         </button>
                         <button
                           className="icon-btn"
@@ -406,9 +480,41 @@ export function SkillsLibrary({
                         </button>
                       </div>
                     ))}
-                    <button className="btn ghost sm" onClick={attachFiles} disabled={!draft.id}>
-                      <Paperclip size={12} /> 添加附件
-                    </button>
+                    {pendingFiles.map((file) => (
+                      <div className="skill-file" key={file.path}>
+                        <button
+                          className="skill-file-open"
+                          onClick={() =>
+                            (file.isDir ? api.openPath(file.path) : api.openFile(file.path)).catch(
+                              (e) => notify("error", errText(e)),
+                            )
+                          }
+                          title={file.path}
+                        >
+                          {file.isDir ? <FolderOpen size={12} /> : <Paperclip size={12} />}
+                          <strong>{file.name}</strong>
+                          <span>{file.isDir ? "文件夹 · 待保存" : "待保存"}</span>
+                        </button>
+                        <button
+                          className="icon-btn"
+                          onClick={() => {
+                            setPendingFiles((prev) => prev.filter((item) => item.path !== file.path));
+                            notify("info", `已移除待保存附件：${file.name}`);
+                          }}
+                          title="移除附件"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <button className="btn ghost sm" onClick={attachFiles} disabled={!draft || busy}>
+                        <Paperclip size={12} /> 添加文件
+                      </button>
+                      <button className="btn ghost sm" onClick={attachFolder} disabled={!draft || busy}>
+                        <FolderOpen size={12} /> 添加文件夹
+                      </button>
+                    </div>
                   </div>
                 </div>
                 <div className="field skill-content-field">

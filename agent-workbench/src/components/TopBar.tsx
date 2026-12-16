@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { NotebookPen, PanelLeftClose, PanelLeftOpen, RefreshCw, Search } from "lucide-react";
+import { NotebookPen, PanelLeftClose, PanelLeftOpen, QrCode, RefreshCw, Search } from "lucide-react";
 
 export function TopBar({
   title,
@@ -13,6 +13,7 @@ export function TopBar({
   sidebarHidden,
   onToggleSidebar,
   onOpenSearch,
+  onOpenPhoneConnect,
 }: {
   title: string;
   subtitle: ReactNode;
@@ -26,6 +27,8 @@ export function TopBar({
   sidebarHidden?: boolean;
   onToggleSidebar?: () => void;
   onOpenSearch?: () => void;
+  /** 顶部快捷入口：直接打开连接手机二维码（局域网 / 公共中继切换）。 */
+  onOpenPhoneConnect?: () => void;
 }) {
   return (
     <header className="topbar">
@@ -44,6 +47,16 @@ export function TopBar({
         <div className="topbar-subtitle">{subtitle}</div>
       </div>
       <div className="topbar-actions">
+        {onOpenPhoneConnect ? (
+          <button
+            className="btn ghost icon"
+            onClick={onOpenPhoneConnect}
+            title="连接手机：直接生成局域网 / 公共中继配对二维码"
+            aria-label="连接手机"
+          >
+            <QrCode size={15} />
+          </button>
+        ) : null}
         {onOpenSearch ? (
           <button
             className="btn ghost icon"

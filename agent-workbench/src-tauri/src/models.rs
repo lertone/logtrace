@@ -512,6 +512,9 @@ pub struct SkillFile {
     pub name: String,
     pub size: u64,
     pub path: String,
+    /// 附件是文件夹时以整个目录作为一项挂载（递归统计大小）。
+    #[serde(default)]
+    pub is_dir: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

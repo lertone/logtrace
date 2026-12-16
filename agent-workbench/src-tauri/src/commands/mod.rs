@@ -739,9 +739,10 @@ pub fn companion_pair_device(
     window: tauri::WebviewWindow,
     name: Option<String>,
     scopes: Option<Vec<String>>,
+    mode: Option<String>,
 ) -> Result<crate::companion::PairingInfo, String> {
     require_main_window(&window)?;
-    crate::companion::create_pairing(name, scopes)
+    crate::companion::create_pairing(name, scopes, mode)
 }
 
 #[tauri::command]
@@ -754,9 +755,10 @@ pub fn companion_revoke_device(window: tauri::WebviewWindow, id: String) -> Resu
 pub fn companion_rotate_device(
     window: tauri::WebviewWindow,
     id: String,
+    mode: Option<String>,
 ) -> Result<crate::companion::PairingInfo, String> {
     require_main_window(&window)?;
-    crate::companion::rotate_device(&id)
+    crate::companion::rotate_device(&id, mode)
 }
 
 #[tauri::command]

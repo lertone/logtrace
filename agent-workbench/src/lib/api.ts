@@ -142,12 +142,16 @@ export const api = {
   companionStatus: () => invoke<CompanionStatus>("companion_status"),
   companionRestart: () => invoke<CompanionStatus>("companion_restart"),
   companionDevices: () => invoke<CompanionDevice[]>("companion_devices"),
-  companionPairDevice: (name?: string, scopes?: string[]) =>
-    invoke<PairingInfo>("companion_pair_device", { name: name ?? null, scopes: scopes ?? null }),
+  companionPairDevice: (name?: string, scopes?: string[], mode?: string) =>
+    invoke<PairingInfo>("companion_pair_device", {
+      name: name ?? null,
+      scopes: scopes ?? null,
+      mode: mode ?? null,
+    }),
   companionRevokeDevice: (id: string) =>
     invoke<void>("companion_revoke_device", { id }),
-  companionRotateDevice: (id: string) =>
-    invoke<PairingInfo>("companion_rotate_device", { id }),
+  companionRotateDevice: (id: string, mode?: string) =>
+    invoke<PairingInfo>("companion_rotate_device", { id, mode: mode ?? null }),
   relayStatus: () => invoke<RelayStatus>("relay_status"),
   remoteRelayStatus: () => invoke<RemoteRelayStatus>("remote_relay_status"),
   remoteRelayRestart: () => invoke<RemoteRelayStatus>("remote_relay_restart"),

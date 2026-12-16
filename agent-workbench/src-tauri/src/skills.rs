@@ -72,7 +72,23 @@ fn parse(text: &str) -> (HashMap<String, String>, String) {
     (meta, body)
 }
 
-/// 技能目录里除 SKILL.md 以外的文件都算附件：模板、示例、脚本。
+fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let item = entry.path();
+        if item.is_dir() {
+            total = total.saturating_add(dir_size(&item));
+        } else if let Ok(meta) = fs::metadata(&item) {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+/// 技能目录里除 SKILL.md 以外的文件/文件夹都算附件：模板、示例、脚本、资料目录。
 fn list_files(dir: &Path) -> Vec<SkillFile> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -80,21 +96,27 @@ fn list_files(dir: &Path) -> Vec<SkillFile> {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        let is_dir = path.is_dir();
+        if !path.is_file() && !is_dir {
             continue;
         }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if name.eq_ignore_ascii_case("SKILL.md") {
+        if !is_dir && name.eq_ignore_ascii_case("SKILL.md") {
             continue;
         }
-        let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let size = if is_dir {
+            dir_size(&path)
+        } else {
+            fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+        };
         out.push(SkillFile {
             name,
             size,
             path: path.to_string_lossy().into_owned(),
+            is_dir,
         });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -205,26 +227,55 @@ pub fn assign(id: &str, agent_id: &str, attached: bool) -> Result<SkillView, Str
     save(skill)
 }
 
-/// 把外部文件复制到技能目录，作为技能附件。同名文件直接覆盖（视为更新）。
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("创建附件文件夹失败：{e}"))?;
+    let entries = fs::read_dir(src).map_err(|e| format!("读取文件夹失败：{e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("读取文件夹失败：{e}"))?;
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("读取附件类型失败：{e}"))?;
+        if kind.is_dir() {
+            copy_dir_all(&path, &target)?;
+        } else if kind.is_file() {
+            fs::copy(&path, &target).map_err(|e| {
+                format!("复制附件 {} 失败：{e}", path.display())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// 把外部文件或整个文件夹复制到技能目录，作为技能附件。同名直接覆盖（视为更新）。
 pub fn attach_file(id: &str, source: &str) -> Result<SkillView, String> {
     let id = safe_id(id)?;
     let src = PathBuf::from(source);
-    if !src.is_file() {
-        return Err("只能添加文件，不能添加文件夹".into());
+    let is_dir = src.is_dir();
+    if !src.is_file() && !is_dir {
+        return Err("只能添加文件或文件夹".into());
     }
     let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-        return Err("无法读取文件名".into());
+        return Err("无法读取文件或文件夹名".into());
     };
-    if name.eq_ignore_ascii_case("SKILL.md") {
+    if !is_dir && name.eq_ignore_ascii_case("SKILL.md") {
         return Err("SKILL.md 是技能正文，请直接在编辑器里修改".into());
     }
     let dir = paths::skills_dir().join(&id);
     if !skill_file(&id).is_file() {
         return Err("技能不存在，请先保存技能".into());
     }
-    fs::create_dir_all(&dir).map_err(|e| format!("创建技能目录失败：{e}"))?;
     let target = dir.join(&name);
-    fs::copy(&src, &target).map_err(|e| format!("复制附件失败：{e}"))?;
+    if fs::canonicalize(&src).ok() == fs::canonicalize(&dir).ok() {
+        return Err("不能把技能目录自身作为附件".into());
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("创建技能目录失败：{e}"))?;
+    if is_dir {
+        copy_dir_all(&src, &target)?;
+    } else {
+        fs::copy(&src, &target).map_err(|e| format!("复制附件失败：{e}"))?;
+    }
     get(&id).ok_or("附件已复制但读取技能失败".into())
 }
 
@@ -235,7 +286,7 @@ pub fn remove_file(id: &str, name: &str) -> Result<SkillView, String> {
         return Err("附件名无效".into());
     }
     let path = paths::skills_dir().join(&id).join(name);
-    if !path.is_file() {
+    if !path.exists() {
         return Err("附件不存在".into());
     }
     let backup = paths::backups_dir().join(format!(

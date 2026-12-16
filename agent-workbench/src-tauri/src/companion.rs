@@ -418,32 +418,69 @@ pub fn devices() -> Vec<DeviceView> {
     device_views(store)
 }
 
-fn pairing_urls() -> Vec<String> {
+/// 根据二维码线路过滤地址：
+/// - `lan`：只包含局域网地址（强制走同一 Wi-Fi，不混入中继）；
+/// - `public`：只包含公网可达地址（公共中继优先，其次自建中继与组网），
+///   不包含局域网，避免手机在同一个 Wi-Fi 下又偷偷走回局域网；
+/// - 其他 / `auto`：保持 局域网 → 组网 → 自建中继 → 公共中继 的顺序。
+fn pairing_urls(mode: Option<&str>) -> Vec<String> {
     let config = ledger::load_config();
+    let mode = mode.unwrap_or("auto").trim().to_ascii_lowercase();
+    let lan_only = mode == "lan";
+    let public_only = mode == "public" || mode == "remote";
+    let mesh = config.mesh_url.trim().trim_end_matches('/').to_string();
+    let relay = config.relay_public_url.trim().trim_end_matches('/').to_string();
+    let remote = config.relay_remote_url.trim().trim_end_matches('/').to_string();
     let mut urls = Vec::new();
-    // LAN first: on the same Wi-Fi it is the fastest and never touches a relay.
-    for url in status().urls {
-        let local = url.contains("127.0.0.1") || url.contains("localhost");
-        if !local && !urls.contains(&url) {
-            urls.push(url);
+    if !public_only {
+        // LAN first: on the same Wi-Fi it is the fastest and never touches a relay.
+        for url in status().urls {
+            let local = url.contains("127.0.0.1") || url.contains("localhost");
+            if !local && !urls.contains(&url) {
+                urls.push(url);
+            }
         }
     }
+    if public_only {
+        // 公共中继：手机不在同一局域网时，用这个地址经中继转发。
+        // 请求体已经端到端加密，中继只看到密文。
+        if !remote.is_empty() {
+            urls.push(remote);
+        }
+        if config.relay_enabled && !relay.is_empty() && !urls.contains(&relay) {
+            urls.push(relay);
+        }
+        if !mesh.is_empty() && !urls.contains(&mesh) {
+            urls.push(mesh);
+        }
+        return urls;
+    }
+    if lan_only {
+        return urls;
+    }
     // Private mesh (Tailscale/WireGuard) works remotely without a relay.
-    let mesh = config.mesh_url.trim().trim_end_matches('/');
-    if !mesh.is_empty() && !urls.contains(&mesh.to_string()) {
-        urls.push(mesh.to_string());
+    if !mesh.is_empty() && !urls.contains(&mesh) {
+        urls.push(mesh);
     }
-    let relay = config.relay_public_url.trim().trim_end_matches('/');
-    if config.relay_enabled && !relay.is_empty() && !urls.contains(&relay.to_string()) {
-        urls.push(relay.to_string());
+    if config.relay_enabled && !relay.is_empty() && !urls.contains(&relay) {
+        urls.push(relay);
     }
-    // 公共中继：手机不在同一局域网时，用这个地址经中继转发。
-    // 请求体已经端到端加密，中继只看到密文。
-    let remote = config.relay_remote_url.trim().trim_end_matches('/');
-    if !remote.is_empty() && !urls.contains(&remote.to_string()) {
-        urls.push(remote.to_string());
+    if !remote.is_empty() && !urls.contains(&remote) {
+        urls.push(remote);
     }
     urls
+}
+
+fn empty_pairing_message(mode: Option<&str>) -> String {
+    match mode.unwrap_or("auto").trim().to_ascii_lowercase().as_str() {
+        "lan" => {
+            "没有可用的局域网地址：请先开启「允许局域网访问」并放行防火墙，再生成局域网二维码".into()
+        }
+        "public" | "remote" => {
+            "公共中继还没有可用地址：请确认伴侣已启动并已连接公共中继，再生成公网二维码".into()
+        }
+        _ => "伴侣没有可供手机访问的地址：请开启局域网访问，或先配置公网中转".into(),
+    }
 }
 
 fn qr_svg(text: &str) -> Result<String, String> {
@@ -490,13 +527,17 @@ fn build_pairing_info(
 /// Create (or re-create) a phone pairing and return the QR payload. The secret
 /// is only valid for ten minutes until the phone proves possession, after
 /// which the device credential lives for 30 sliding days.
-pub fn create_pairing(name: Option<String>, scopes: Option<Vec<String>>) -> Result<PairingInfo, String> {
+pub fn create_pairing(
+    name: Option<String>,
+    scopes: Option<Vec<String>>,
+    mode: Option<String>,
+) -> Result<PairingInfo, String> {
     if !RUNNING.load(Ordering::Relaxed) {
         return Err("手机伴侣没有运行：请先启用伴侣并保存（或点击保存并重启伴侣）".into());
     }
-    let urls = pairing_urls();
+    let urls = pairing_urls(mode.as_deref());
     if urls.is_empty() {
-        return Err("伴侣没有可供手机访问的地址：请开启局域网访问，或先配置公网中转".into());
+        return Err(empty_pairing_message(mode.as_deref()));
     }
     let secret = random_secret()?;
     let id = hex(&random_bytes::<8>()?);
@@ -551,13 +592,13 @@ pub fn revoke_device(id: &str) -> Result<(), String> {
 
 /// Issue a new secret for an existing phone. The phone must scan the returned
 /// QR code again before it can talk to this desktop.
-pub fn rotate_device(id: &str) -> Result<PairingInfo, String> {
+pub fn rotate_device(id: &str, mode: Option<String>) -> Result<PairingInfo, String> {
     if !RUNNING.load(Ordering::Relaxed) {
         return Err("手机伴侣没有运行：请先启用伴侣并保存（或点击保存并重启伴侣）".into());
     }
-    let urls = pairing_urls();
+    let urls = pairing_urls(mode.as_deref());
     if urls.is_empty() {
-        return Err("伴侣没有可供手机访问的地址：请开启局域网访问，或先配置公网中转".into());
+        return Err(empty_pairing_message(mode.as_deref()));
     }
     let secret = random_secret()?;
     let now = now_ms();

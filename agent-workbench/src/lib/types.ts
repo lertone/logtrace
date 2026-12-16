@@ -341,9 +341,12 @@ export interface AssistantConversation {
   updatedAt: number;
 }
 
-export interface SkillFile {  name: string;
+export interface SkillFile {
+  name: string;
   size: number;
   path: string;
+  /// 整个文件夹作为附件。
+  isDir?: boolean;
 }
 
 export interface SkillView {
