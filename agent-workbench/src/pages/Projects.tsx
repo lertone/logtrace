@@ -551,7 +551,15 @@ export function Projects({
           notify("ok", message);
           await refresh();
         })
-        .catch((e) => notify("error", errText(e)));
+        .catch((e) => {
+          patchSnapshot?.((current) => ({
+            ...current,
+            projects: current.projects.some((item) => item.id === target.id)
+              ? current.projects
+              : [target, ...current.projects],
+          }));
+          notify("error", errText(e));
+        });
     };
     tick();
     const timer = window.setInterval(tick, 200);
@@ -719,11 +727,22 @@ export function Projects({
       confirmText: "移除面板",
     });
     if (!ok) return;
+    // 先从列表移除卡片，后台清理；失败时放回。
+    patchSnapshot?.((current) => ({
+      ...current,
+      projects: current.projects.filter((item) => item.id !== p.id),
+    }));
+    notify("ok", "已移除项目面板，磁盘文件未改动");
     try {
       await api.removeProject(p.id);
-      notify("ok", "已移除项目面板，磁盘文件未改动");
-      await refresh();
+      void refresh();
     } catch (e) {
+      patchSnapshot?.((current) => ({
+        ...current,
+        projects: current.projects.some((item) => item.id === p.id)
+          ? current.projects
+          : [p, ...current.projects],
+      }));
       notify("error", errText(e));
     }
   };
@@ -738,6 +757,11 @@ export function Projects({
       danger: true,
     });
     if (!ok) return;
+    // 卡片立刻从列表消失；4 秒内点「撤回」再放回，之后才真正移入回收站。
+    patchSnapshot?.((current) => ({
+      ...current,
+      projects: current.projects.filter((item) => item.id !== p.id),
+    }));
     setTrashLeft(4);
     setTrash({ project: p, until: Date.now() + 4000, deleteFiles: true });
   };
@@ -870,7 +894,18 @@ export function Projects({
                 : "只移除登记和面板，磁盘文件不会改动；账本历史先备份再删除。"}
             </span>
           </div>
-          <button className="btn primary sm" onClick={() => setTrash(null)}>
+          <button
+            className="btn primary sm"
+            onClick={() => {
+              const target = trash.project;
+              setTrash(null);
+              patchSnapshot?.((current) =>
+                current.projects.some((item) => item.id === target.id)
+                  ? current
+                  : { ...current, projects: [target, ...current.projects] },
+              );
+            }}
+          >
             撤回
           </button>
         </div>

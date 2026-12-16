@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { AgentSession, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
+import { copyText } from "../lib/format";
 import { AgentIcon } from "../components/AgentIcon";
 import { SessionChat } from "../components/SessionChat";
 import {
@@ -133,7 +134,11 @@ export function Workspace({
   // 搜索命中会话时，等列表加载完再定位；只处理一次，避免刷新时抢回焦点。
   const focusHandled = useRef("");
   useEffect(() => {
-    if (!open || !focusSession) return;
+    if (!open || !focusSession) {
+      // 关闭或清空目标后重置，下一次搜索同一会话仍能自动打开。
+      focusHandled.current = "";
+      return;
+    }
     const key = `${focusSession.agentId}:${focusSession.id}`;
     if (focusHandled.current === key) return;
     const match = sessions.find(
@@ -235,6 +240,17 @@ export function Workspace({
     if (!sessionId) return;
     const real = list.find((session) => session.id === sessionId);
     if (real) {
+      // 草稿阶段选过的模型标签迁到真实会话 id 下，替换草稿后按钮不闪回“模型”。
+      try {
+        const raw = JSON.parse(localStorage.getItem("chat-model-labels.v1") || "{}");
+        const cached = raw?.[`${real.agentId}:`];
+        if (cached) {
+          raw[`${real.agentId}:${real.id}`] = cached;
+          localStorage.setItem("chat-model-labels.v1", JSON.stringify(raw));
+        }
+      } catch {
+        // 忽略本地缓存失败，仅影响标签初始显示。
+      }
       setActive(real);
       const next = { ...seen, [real.id]: real.updatedAt || "" };
       setSeen(next);
@@ -255,11 +271,16 @@ export function Workspace({
         .map((message) => `${message.role === "user" ? "用户" : "助手"}：${message.text.slice(0, 400)}`)
         .join("\n\n");
       const text = `继续这个任务（上下文来自 ${session.agent}）：\n\n${digest}\n\n请先概括当前进度，再继续。`;
-      await navigator.clipboard.writeText(text).catch(() => {});
+      const copied = await copyText(text);
       setNewProject(project?.path ?? session.cwd);
       setNewAgent(target.id);
       setNewOpen(true);
-      notify("info", `已准备 ${target.label} 的交接上下文，创建后粘贴发送即可`);
+      notify(
+        copied ? "info" : "error",
+        copied
+          ? `已复制 ${target.label} 的交接上下文，创建后粘贴发送即可`
+          : "已准备交接内容，但复制失败，请手动复制",
+      );
     } catch (e) {
       notify("error", errText(e));
     }
