@@ -533,7 +533,12 @@ export default function ChatScreen() {
           const real = finishedId
             ? list.find((session) => session.id === finishedId)
             : undefined;
-          if (real) setActive((prev) => (prev?.id.startsWith('draft-') ? real : prev));
+          if (real) {
+            // 草稿阶段选过的模型标签迁到真实会话 id 下。
+            const cached = modelLabelCache.get(`${real.agentId}:`);
+            if (cached) modelLabelCache.set(`${real.agentId}:${real.id}`, cached);
+            setActive((prev) => (prev?.id.startsWith('draft-') ? real : prev));
+          }
         });
         return;
       }
@@ -597,14 +602,16 @@ export default function ChatScreen() {
       setUploading(true);
       const uploaded: { name: string; path: string }[] = [];
       for (const asset of result.assets) {
-        const file = new File(asset.uri);
-        const base64 = await file.base64();
-        if (base64.length > 27_000_000) {
-          show(`${asset.name} 超过 20MB，请在电脑端添加`, 'error');
-          continue;
+        try {
+          const info = await uploadFileFromUri(api, {
+            name: asset.name || 'file',
+            uri: asset.uri,
+            size: asset.size,
+          });
+          uploaded.push({ name: info.name || asset.name || 'file', path: info.path });
+        } catch (e) {
+          show(e instanceof Error ? e.message : String(e), 'error');
         }
-        const info = await api.uploadFile(asset.name || 'file', base64);
-        uploaded.push({ name: info.name || asset.name || 'file', path: info.path });
       }
       if (uploaded.length) {
         setAttachments((prev) => [...prev, ...uploaded].slice(0, 10));
@@ -618,8 +625,12 @@ export default function ChatScreen() {
 
   const copyMessage = useCallback(
     async (text: string) => {
-      await Clipboard.setStringAsync(text).catch(() => {});
-      show('已复制', 'ok');
+      try {
+        await Clipboard.setStringAsync(text);
+        show('已复制', 'ok');
+      } catch {
+        show('复制失败，请长按文本手动复制', 'error');
+      }
     },
     [show],
   );
@@ -663,17 +674,83 @@ export default function ChatScreen() {
     return () => setChatFilesOpener(null);
   }, [active]);
 
+  /// 模型列表按需读取：点开选择面板时才向桌面端请求（可能拉起常驻会话）。
+  const loadModels = async () => {
+    if (!api || !active) return;
+    setModelLoading(true);
+    setModelError('');
+    try {
+      const info = await api.chatModels({
+        agentId: active.agentId,
+        sessionId: sessionIdRef.current,
+        cwd: active.cwd,
+      });
+      setModelInfo(info);
+      if (info.current) {
+        const sid = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
+        modelLabelCache.set(`${active.agentId}:${sid}`, info.current);
+        setModelLabel(info.current);
+      }
+    } catch (e) {
+      setModelError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setModelLoading(false);
+    }
+  };
+
+  const openModels = () => {
+    if (!api || !active || busy) return;
+    setModelQuery('');
+    setModelError('');
+    setModelOpen(true);
+    void loadModels();
+  };
+
+  const pickModel = async (value: string) => {
+    if (!api || !active || !modelInfo || modelSaving) return;
+    if (value === modelInfo.selected) {
+      setModelOpen(false);
+      return;
+    }
+    setModelSaving(value);
+    try {
+      const info = await api.chatSetModel({
+        agentId: active.agentId,
+        sessionId: sessionIdRef.current,
+        cwd: active.cwd,
+        model: value,
+      });
+      setModelInfo(info);
+      if (info.current) {
+        const sid = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
+        modelLabelCache.set(`${active.agentId}:${sid}`, info.current);
+        setModelLabel(info.current);
+      }
+      const label =
+        info.models.find((item) => item.value === info.selected)?.label ||
+        info.current ||
+        value;
+      show(`已切换模型：${label}`, 'ok');
+      setModelOpen(false);
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setModelSaving('');
+    }
+  };
+
   /// 下载 Agent 产物到手机缓存，再交给系统分享/保存。
   const downloadFile = async (target: { name: string; path: string }) => {
     if (!api || downloading === target.path) return;
     setDownloading(target.path);
     setArtifactBusy(true);
     try {
-      const info = await api.fileGet(target.path);
-      const file = new File(Paths.cache, info.name || target.name);
-      await file.write(base64ToBytes(info.data));
+      const file = new File(Paths.cache, target.name || fileBaseName(target.path) || 'artifact');
+      const info = await downloadArtifactToFile(api, target.path, file, () => {});
       if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(file.uri, { dialogTitle: `保存 ${info.name}` });
+        await Sharing.shareAsync(file.uri, {
+          dialogTitle: `保存 ${info.name || target.name}`,
+        });
       } else {
         show(`已保存到 ${file.uri}`, 'ok');
       }
@@ -716,6 +793,14 @@ export default function ChatScreen() {
     }
   };
 
+  const modelSearch = modelQuery.trim().toLowerCase();
+  const filteredModels = (modelInfo?.models ?? []).filter((option) => {
+    if (!modelSearch) return true;
+    return `${option.label} ${option.value} ${option.description ?? ''}`
+      .toLowerCase()
+      .includes(modelSearch);
+  });
+
   if (!active) {
     return (
       <View style={[styles.flex, { backgroundColor: palette.bg }]}>
@@ -754,7 +839,7 @@ export default function ChatScreen() {
             }}
           >
             还没有可续聊的会话：点右上角列表按项目切换历史对话，或在电脑上跑一次
-            Claude Code、Codex 等再回来。
+            Claude Code、Codex、OpenCode、Copilot 等再回来。
           </Text>
         )}
 
