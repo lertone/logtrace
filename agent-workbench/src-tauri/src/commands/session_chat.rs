@@ -16,7 +16,12 @@ const CHAT_EVENT: &str = "session-chat";
 /// OpenCode 与 Copilot 用 ACP（Agent Client Protocol）；同一个会话复用同一个进程
 /// 连续处理多轮，不再每条消息重启一次 CLI。
 pub fn is_chattable(agent_id: &str) -> bool {
-    matches!(agent_id, "claude-code" | "codex")
+    matches!(agent_id, "claude-code" | "codex" | "opencode" | "copilot-cli")
+}
+
+/// 走 ACP 协议的常驻会话（OpenCode / Copilot）。
+fn is_acp_agent(agent_id: &str) -> bool {
+    matches!(agent_id, "opencode" | "copilot-cli")
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -437,8 +442,9 @@ fn run_chat(
     fresh: bool,
     remote: bool,
 ) {
-    // Claude / Codex 走常驻进程：同一会话复用进程，省掉每次启动与握手。
-    if matches!(agent_id.as_str(), "claude-code" | "codex")
+    // 四个 CLI 都优先走常驻进程：同一会话复用进程，省掉每次启动与握手。
+    // 常驻握手失败时再回退下面的一次性进程，保证还能用。
+    if is_chattable(&agent_id)
         && run_chat_warm(
             app.clone(),
             &run_id,
@@ -751,6 +757,8 @@ struct WarmTurn {
     usage: Usage,
     last_activity: u64,
     done: std::sync::mpsc::Sender<Result<(), String>>,
+    /// 这一轮是不是全新会话：结束时把草稿会话的模型偏好迁到真实会话 id。
+    fresh_draft: bool,
 }
 
 #[derive(Default)]
@@ -759,6 +767,9 @@ struct WarmState {
     thread_id: String,
     active: Option<WarmTurn>,
     next_id: u64,
+    /// 当前会话实际使用的模型（Claude 从 init/assistant 事件学，Codex 从
+    /// thread/start、thread/resume 学，ACP 从 configOptions 同步）。
+    current_model: String,
 }
 
 struct WarmSession {
@@ -770,6 +781,10 @@ struct WarmSession {
     stdin: Mutex<std::process::ChildStdin>,
     state: Mutex<WarmState>,
     responses: Mutex<HashMap<u64, std::sync::mpsc::Sender<serde_json::Value>>>,
+    /// ACP（OpenCode / Copilot）的模型配置：可选列表与当前值。
+    acp_model: Mutex<Option<AcpModelConfig>>,
+    /// Claude Code 的控制请求响应等待表（request_id → 等待者）。
+    control_waiters: Mutex<HashMap<String, std::sync::mpsc::Sender<serde_json::Value>>>,
     last_used: AtomicU64,
 }
 
