@@ -172,6 +172,79 @@ fn handle_raw_download(request: tiny_http::Request, url: &str) {
 /// 直连上传：凭一次性票据把请求体原样流式写入 inbox，不再经过 base64 与 JS 加密。
 fn handle_raw_upload(mut request: tiny_http::Request, url: &str) {
     let Some(ticket) = query_param(url, "ticket") else {
+        respond_json(request, 400, None, json!({ "error": "ticket is required" }));
+        return;
+    };
+    let Some(entry) = take_file_ticket(&ticket, true) else {
+        respond_json(request, 403, None, json!({ "error": "ticket expired" }));
+        return;
+    };
+    let FileTicketKind::Upload { target, name } = entry.kind else {
+        return;
+    };
+    if header(&request, "content-length")
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > MAX_UPLOAD_BYTES as u64)
+    {
+        respond_json(
+            request,
+            413,
+            None,
+            json!({ "error": format!("单个附件最大 {}MB，更大的文件请在电脑端添加", MAX_UPLOAD_BYTES / 1024 / 1024) }),
+        );
+        return;
+    }
+    let mut file = match fs::File::create(&target) {
+        Ok(file) => file,
+        Err(e) => {
+            respond_json(request, 500, None, json!({ "error": format!("保存附件失败：{e}") }));
+            return;
+        }
+    };
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0usize;
+    let mut failed = false;
+    {
+        let mut reader = request.as_reader().take(MAX_UPLOAD_BYTES as u64 + 1);
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total += n;
+                    if total > MAX_UPLOAD_BYTES || file.write_all(&buf[..n]).is_err() {
+                        failed = true;
+                        break;
+                    }
+                }
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+    }
+    drop(file);
+    if failed {
+        let _ = fs::remove_file(&target);
+        let message = if total > MAX_UPLOAD_BYTES {
+            format!("单个附件最大 {}MB，更大的文件请在电脑端添加", MAX_UPLOAD_BYTES / 1024 / 1024)
+        } else {
+            "上传中断".to_string()
+        };
+        respond_json(request, if total > MAX_UPLOAD_BYTES { 413 } else { 400 }, None, json!({ "error": message }));
+        return;
+    }
+    respond_json(
+        request,
+        200,
+        None,
+        json!({
+            "ok": true,
+            "path": target.to_string_lossy(),
+            "name": name,
+            "size": total,
+        }),
+    );
 }
 
 /// 手机上传的附件只允许落在 inbox，或已登记项目目录内；
@@ -1197,6 +1270,14 @@ fn handle(mut request: tiny_http::Request) {
             None,
             json!({ "error": "too many failed attempts, retry in a minute" }),
         );
+        return;
+    }
+    if method == "GET" && path == "/companion/v1/file/raw" {
+        handle_raw_download(request, &url);
+        return;
+    }
+    if method == "POST" && path == "/companion/v1/upload/raw" {
+        handle_raw_upload(request, &url);
         return;
     }
     let body_limit = if path == "/companion/v1/upload" {
