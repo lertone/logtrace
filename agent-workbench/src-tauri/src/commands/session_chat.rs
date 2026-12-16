@@ -1220,6 +1220,126 @@ fn acp_set_model(warm: &WarmSession, session_id: &str, model: &str) -> Result<Ac
             "sessionId": session_id,
             "configId": "model",
             "value": model,
+        }),
+        20_000,
+    )?;
+    if let Some(mut cfg) = parse_acp_model_config(&value) {
+        if cfg.current.trim().is_empty() {
+            cfg.current = model.to_string();
+        } else if cfg.current != model {
+            return Err(format!("Agent 没有接受这个模型，当前仍是 {}", cfg.current));
+        }
+        *warm.acp_model.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
+        if let Ok(mut state) = warm.state.lock() {
+            state.current_model = cfg.current.clone();
+        }
+        return Ok(cfg);
+    }
+    let mut guard = warm.acp_model.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = match guard.as_mut() {
+        Some(cfg) => {
+            cfg.current = model.to_string();
+            cfg.clone()
+        }
+        None => AcpModelConfig {
+            current: model.to_string(),
+            options: Vec::new(),
+        },
+    };
+    *guard = Some(cfg.clone());
+    drop(guard);
+    if let Ok(mut state) = warm.state.lock() {
+        state.current_model = model.to_string();
+    }
+    Ok(cfg)
+}
+
+/// ACP 的 session/load 或 session/new 之后：先记下可选模型，再应用用户偏好；
+/// 没有偏好时 OpenCode 仍走原来的自动选模型逻辑。
+fn apply_acp_model(warm: &WarmSession, session_id: &str, pref_sid: &str, result: &serde_json::Value) {
+    if let Some(cfg) = parse_acp_model_config(result) {
+        if let Ok(mut state) = warm.state.lock() {
+            if state.current_model.trim().is_empty() || !cfg.current.trim().is_empty() {
+                state.current_model = cfg.current.clone();
+            }
+        }
+        *warm.acp_model.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
+    }
+    if let Some(model) = model_pref(&warm.agent_id, pref_sid) {
+        match acp_set_model(warm, session_id, &model) {
+            Ok(_) => return,
+            Err(error) => {
+                // 记住的模型可能已下线：明确被拒绝时清掉偏好；仅超时不急着丢。
+                if !error.contains("超时") {
+                    save_model_pref(&warm.agent_id, pref_sid, None);
+                }
+            }
+        }
+    }
+    if warm.agent_id == "opencode" {
+        apply_opencode_model(warm, session_id, result);
+    }
+}
+
+/// 在 ACP 的 session/new 或 session/load 之后应用 opencode 的自动模型选择。
+fn apply_opencode_model(warm: &WarmSession, session_id: &str, result: &serde_json::Value) {
+    if warm.agent_id != "opencode" {
+        return;
+    }
+    let Some(model) = opencode_model_choice(result) else {
+        return;
+    };
+    let _ = acp_set_model(warm, session_id, &model);
+}
+
+fn claude_model_options_from(settings: &serde_json::Value) -> (Vec<ModelOption>, String) {
+    let env = settings.get("env");
+    let env_str = |key: &str| {
+        env.and_then(|e| e.get(key))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let mut models = Vec::new();
+    for (alias, label) in [
+        ("sonnet", "Sonnet"),
+        ("opus", "Opus"),
+        ("haiku", "Haiku"),
+        ("fable", "Fable"),
+    ] {
+        let mapped = env_str(&format!("ANTHROPIC_DEFAULT_{}_MODEL", alias.to_uppercase()))
+            .unwrap_or_default();
+        models.push(ModelOption {
+            value: alias.to_string(),
+            label: label.to_string(),
+            description: mapped,
+        });
+    }
+    let default_model = env_str("ANTHROPIC_MODEL")
+        .or_else(|| {
+            settings
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+    (models, default_model)
+}
+
+fn claude_model_options() -> (Vec<ModelOption>, String) {
+    let settings = fs::read_to_string(paths::home().join(".claude").join("settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or(serde_json::Value::Null);
+    claude_model_options_from(&settings)
+}
+
+fn claude_models_info(warm: Option<&WarmSession>, sid: &str) -> SessionModelInfo {
+    let (models, default_model) = claude_model_options();
+    let pref = model_pref("claude-code", sid).filter(|p| models.iter().any(|m| m.value == *p));
+    let warm_model = warm
+        .and_then(|w| w.state.lock().ok().map(|state| state.current_model.clone()))
 fn warm_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
