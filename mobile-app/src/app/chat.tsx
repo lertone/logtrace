@@ -1084,6 +1084,32 @@ export default function ChatScreen() {
           },
         ]}
       >
+        <Pressable
+          onPress={openModels}
+          disabled={!api || busy}
+          hitSlop={4}
+          style={[
+            styles.modelBar,
+            {
+              borderColor: palette.border,
+              backgroundColor: palette.surface,
+              opacity: busy ? 0.55 : 1,
+            },
+          ]}
+        >
+          <Ionicons name="sparkles-outline" size={12} color={palette.accent} />
+          <Text
+            numberOfLines={1}
+            style={{ color: palette.muted, fontSize: 10.5, flex: 1 }}
+          >
+            模型 · {modelInfo?.current || modelLabel || '点击选择'}
+          </Text>
+          {modelLoading ? (
+            <ActivityIndicator size="small" color={palette.muted} />
+          ) : (
+            <Ionicons name="chevron-up" size={12} color={palette.faint} />
+          )}
+        </Pressable>
         {attachments.length > 0 ? (
           <View style={styles.attachmentsRow}>
             {attachments.map((item) => (
