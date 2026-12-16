@@ -860,6 +860,126 @@ fn warm_request(
     }
 }
 
+/// 扫描 opencode.json 文本，按出现顺序取出 `"provider"` 对象里的顶层键。
+/// 不依赖 serde_json 的键顺序（默认排序会丢掉用户添加 provider 的先后）。
+fn provider_order(text: &str) -> Vec<String> {
+    let Some(key) = text.find("\"provider\"") else {
+        return Vec::new();
+    };
+    let Some(rel_open) = text[key..].find('{') else {
+        return Vec::new();
+    };
+    let bytes = text.as_bytes();
+    let mut i = key + rel_open + 1;
+    let mut depth = 1usize;
+    let mut out = Vec::new();
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                i += 1;
+            }
+            b'"' => {
+                let start = i + 1;
+                let mut j = start;
+                while j < bytes.len() {
+                    if bytes[j] == b'\\' {
+                        j += 2;
+                        continue;
+                    }
+                    if bytes[j] == b'"' {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    break;
+                }
+                let token = &text[start..j];
+                let mut k = j + 1;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if depth == 1 && k < bytes.len() && bytes[k] == b':' {
+                    out.push(token.to_string());
+                }
+                i = j + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// opencode 配置里的模型线索：（顶层显式 model，按配置顺序的自定义 provider id）。
+fn opencode_config_hints() -> (Option<String>, Vec<String>) {
+    let dir = paths::home().join(".config").join("opencode");
+    for name in ["opencode.json", "opencode.jsonc", "config.json"] {
+        let Ok(text) = fs::read_to_string(dir.join(name)) else {
+            continue;
+        };
+        let model = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| value.get("model").and_then(|v| v.as_str()).map(|s| s.to_string()));
+        let providers = provider_order(&text);
+        if model.is_some() || !providers.is_empty() {
+            return (model, providers);
+        }
+    }
+    (None, Vec::new())
+}
+
+/// 从 opencode 自己的数据库里找最近一次成功用过的非内置模型。
+fn opencode_last_used_model() -> Option<String> {
+    let db = paths::home()
+        .join(".local")
+        .join("share")
+        .join("opencode")
+        .join("opencode.db");
+    if !db.is_file() {
+        return None;
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        &db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT json_extract(data,'$.providerID'), json_extract(data,'$.modelID') \
+             FROM message WHERE json_extract(data,'$.role')='assistant' \
+             AND json_extract(data,'$.providerID') IS NOT NULL \
+             AND json_extract(data,'$.providerID') NOT IN ('', 'opencode') \
+             AND json_extract(data,'$.modelID') IS NOT NULL \
+             AND json_extract(data,'$.modelID') != '' \
+             ORDER BY time_created DESC LIMIT 1",
+        )
+        .ok()?;
+    let mut rows = stmt.query([]).ok()?;
+    let row = rows.next().ok()??;
+    let provider: String = row.get(0).ok()?;
+    let model: String = row.get(1).ok()?;
+    if provider.trim().is_empty() || model.trim().is_empty() {
+        return None;
+    }
+    Some(format!("{provider}/{model}"))
+}
+
+/// opencode 默认模型可能是已限流的 `opencode/*` 免费模型；若用户在 opencode.json 里
+/// 配过自定义提供方，或历史里用过其它模型，就自动切到那个可用模型。
+fn opencode_model_choice(result: &serde_json::Value) -> Option<String> {
+    let model_opt = result
+        .get("configOptions")
+        .and_then(|v| v.as_array())?
+        .iter()
+        .find(|opt| opt.get("id").and_then(|v| v.as_str()) == Some("model"))?;
+    let current = model_opt
+        .get("currentValue")
+        .and_then(|v| v.as_str())
 fn warm_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
