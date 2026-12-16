@@ -466,6 +466,7 @@ export function Projects({
   onOpenProgress,
   onRenameProject,
   focusProjectId,
+  patchSnapshot,
 }: {
   snapshot: Snapshot;
   refresh: () => Promise<void>;
@@ -477,6 +478,7 @@ export function Projects({
   onOpenProgress: (projectId: string) => void;
   onRenameProject: (project: ProjectView) => void;
   focusProjectId?: string;
+  patchSnapshot?: (update: (current: Snapshot) => Snapshot) => void;
 }) {
   const [injectTarget, setInjectTarget] = useState<ProjectView | null>(null);
   const [briefTarget, setBriefTarget] = useState<ProjectView | null>(null);
@@ -503,15 +505,36 @@ export function Projects({
   // errors, which keeps the page fast and removes the constant green block.
   useEffect(() => {
     if (!focusProjectId) return;
-    const timer = window.setTimeout(() => {
+    let stopped = false;
+    let attempts = 0;
+    let removeTimer: number | undefined;
+    let retryTimer: number | undefined;
+    const tryFocus = () => {
+      if (stopped) return;
       const node = document.querySelector<HTMLElement>(
         `[data-project-id="${CSS.escape(focusProjectId)}"]`,
       );
-      node?.scrollIntoView({ behavior: "smooth", block: "center" });
-      node?.classList.add("project-flash");
-      window.setTimeout(() => node?.classList.remove("project-flash"), 1600);
-    }, 80);
-    return () => window.clearTimeout(timer);
+      if (node) {
+        node.scrollIntoView({ behavior: "smooth", block: "center" });
+        node.classList.remove("project-flash");
+        void node.offsetWidth;
+        node.classList.add("project-flash");
+        removeTimer = window.setTimeout(
+          () => node.classList.remove("project-flash"),
+          1800,
+        );
+        return;
+      }
+      if (attempts++ < 30) {
+        retryTimer = window.setTimeout(tryFocus, 70);
+      }
+    };
+    retryTimer = window.setTimeout(tryFocus, 60);
+    return () => {
+      stopped = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      if (removeTimer) window.clearTimeout(removeTimer);
+    };
   }, [focusProjectId]);
 
   useEffect(() => {

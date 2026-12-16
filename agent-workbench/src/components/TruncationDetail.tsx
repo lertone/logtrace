@@ -74,13 +74,30 @@ export function TruncationDetailHost() {
     return () => document.removeEventListener("click", onClick);
   }, []);
 
+  // 全局搜索命中待办 / 账本时，直接弹出对应详情，而不是只跳到列表页。
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      const detail = (event as CustomEvent<Detail>).detail;
+      if (!detail?.text) return;
+      setDetail(detail);
+      setDraft(detail.text);
+      setEditing(false);
+      setError("");
+      setAttachments([]);
+    };
+    window.addEventListener("logtrace:open-detail", onOpen as EventListener);
+    return () => window.removeEventListener("logtrace:open-detail", onOpen as EventListener);
+  }, []);
+
   if (!detail) return null;
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(detail.text);
-    } catch {
-      // Older WebView2 builds may deny clipboard writes; fall back silently.
+    const ok = await copyText(detail.text);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } else {
+      setError("复制失败，请手动选中文本复制");
     }
   };
 
@@ -113,7 +130,7 @@ export function TruncationDetailHost() {
       footer={
         <div className="dialog-actions">
           <button className="btn sm ghost" onClick={() => void copy()}>
-            <Copy size={13} /> 复制
+            {copied ? <Check size={13} /> : <Copy size={13} />} {copied ? "已复制" : "复制"}
           </button>
           {detail.kind && detail.id ? (
             <button

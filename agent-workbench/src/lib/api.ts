@@ -13,6 +13,7 @@ import type {
   AssistantTask,
   Attachment,
   SearchHit,
+  SessionModelInfo,
   SkillView,
   TaskPersona,
   CleanupResult,
@@ -189,6 +190,14 @@ export const api = {
   }) => invoke<string>("send_session_message", params),
   stopSessionChat: (runId: string) =>
     invoke<void>("stop_session_chat", { runId }),
+  getSessionModels: (params: { agentId: string; sessionId: string; cwd: string }) =>
+    invoke<SessionModelInfo>("get_session_models", params),
+  setSessionModel: (params: {
+    agentId: string;
+    sessionId: string;
+    cwd: string;
+    model: string;
+  }) => invoke<SessionModelInfo>("set_session_model", params),
   cleanupDevArtifacts: () => invoke<DevCleanupResult>("cleanup_dev_artifacts"),
   rescanAgents: () => invoke<DetectedAgent[]>("rescan_agents"),
   setContainerPolicy: (projectId: string, allow: boolean) =>

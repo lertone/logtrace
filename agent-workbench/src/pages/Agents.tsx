@@ -39,10 +39,12 @@ const REGION_LABEL: Record<string, string> = {
 };
 
 /// 能在 Log Trace 里直接续聊的 CLI：与后端 `is_chattable` 保持一致。
-/// OpenCode / Copilot 暂时下线：没有可常驻的流式协议，等补齐再接回来。
+/// 四个 CLI 都走常驻会话进程（Claude / Codex 各自协议，OpenCode / Copilot 走 ACP）。
 const CHAT_AGENTS: { id: string; label: string }[] = [
   { id: "claude-code", label: "Claude Code" },
   { id: "codex", label: "Codex" },
+  { id: "opencode", label: "OpenCode" },
+  { id: "copilot-cli", label: "GitHub Copilot" },
 ];
 
 type RailAgent = DetectedAgent & { sessionCount: number; lastActive: string };
@@ -540,7 +542,7 @@ export function Agents({
                     </div>
                   </div>
                   <div className="session-actions">
-                    {["claude-code", "codex"].includes(s.agentId) && (
+                    {CHAT_AGENTS.some((a) => a.id === s.agentId) && (
                       <button
                         className="btn ghost sm"
                         onClick={() => setChat(s)}

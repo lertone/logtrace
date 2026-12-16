@@ -522,6 +522,8 @@ export interface SearchHit {
   agentId: string;
   source: string;
   projectId: string;
+  todoId?: string;
+  entryId?: string;
 }
 
 export interface AgentSession {
@@ -550,6 +552,21 @@ export interface SessionChatEvent {
   costUsd: number;
   inputTokens: number;
   outputTokens: number;
+}
+
+export interface ModelOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface SessionModelInfo {
+  agentId: string;
+  current: string;
+  selected: string;
+  models: ModelOption[];
+  note?: string;
+  editable?: boolean;
 }
 
 export interface AppUpdate {
