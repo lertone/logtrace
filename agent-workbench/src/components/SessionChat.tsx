@@ -265,6 +265,24 @@ export function SessionChat({
     };
   }, [session.agentId, session.id, session.source]);
 
+  // 切换会话时重置模型选择器，并用上次记住的标签做初始显示。
+  useEffect(() => {
+    const normalizedId = session.id.startsWith("draft-") ? "" : session.id;
+    const cached = readModelLabels()[`${session.agentId}:${normalizedId}`] || "";
+    setModelInfo(null);
+    setModelOpen(false);
+    setModelLoading(false);
+    setModelError("");
+    setModelQuery("");
+    setModelSaving("");
+    setModelLabel(cached);
+  }, [session.agentId, session.id]);
+
+  useEffect(() => {
+    const normalizedId = sessionId.startsWith("draft-") ? "" : sessionId;
+    modelKeyRef.current = `${session.agentId}:${normalizedId}`;
+  }, [session.agentId, sessionId]);
+
   // 打开会话时默认停在最底部，和手机端一致，不用手动往下滚。
   // 一次性 rAF 会早于字体/代码块的最终排版，所以补几个时间点，并由
   // ResizeObserver 在内容继续变高时继续贴底。
@@ -369,7 +387,17 @@ export function SessionChat({
           runRef.current = null;
           setRunId(null);
           awaitingRef.current = false;
-          if (payload.sessionId) setSessionId(payload.sessionId);
+          if (payload.sessionId) {
+            // 新建会话拿到真实 id：把草稿键下的模型标签迁过去，再打开时仍能直接显示。
+            const oldKey = modelKeyRef.current;
+            if (oldKey.endsWith(":")) {
+              const newKey = `${oldKey}${payload.sessionId}`;
+              const label = readModelLabels()[oldKey];
+              if (label) rememberModelLabel(newKey, label);
+              modelKeyRef.current = newKey;
+            }
+            setSessionId(payload.sessionId);
+          }
           onDoneRef.current?.(payload.sessionId);
           if (payload.inputTokens > 0 || payload.outputTokens > 0) {
             setUsage((prev) => ({
@@ -413,6 +441,87 @@ export function SessionChat({
       run.sessionId === sessionId,
   );
   const thinking = pending || busy || Boolean(remoteRun);
+
+  // 模型列表按需读取：只有点开选择器时才启动/握手常驻进程，避免翻看历史会话时白起进程。
+  const loadModels = async () => {
+    if (!supported) return;
+    const key = modelKeyRef.current;
+    setModelLoading(true);
+    setModelError("");
+    try {
+      const info = await api.getSessionModels({
+        agentId: session.agentId,
+        sessionId,
+        cwd: session.cwd,
+      });
+      if (modelKeyRef.current !== key) return;
+      setModelInfo(info);
+      if (info.current) {
+        setModelLabel(info.current);
+        rememberModelLabel(key, info.current);
+      }
+    } catch (e) {
+      if (modelKeyRef.current !== key) return;
+      setModelError(errText(e));
+    } finally {
+      if (modelKeyRef.current === key) setModelLoading(false);
+    }
+  };
+
+  const toggleModels = () => {
+    if (!supported) return;
+    const next = !modelOpen;
+    setModelOpen(next);
+    setModelQuery("");
+    setModelError("");
+    if (next) void loadModels();
+  };
+
+  const pickModel = async (value: string) => {
+    if (!modelInfo || modelSaving) return;
+    if (value === modelInfo.selected) {
+      setModelOpen(false);
+      return;
+    }
+    const key = modelKeyRef.current;
+    setModelSaving(value);
+    try {
+      const info = await api.setSessionModel({
+        agentId: session.agentId,
+        sessionId,
+        cwd: session.cwd,
+        model: value,
+      });
+      if (modelKeyRef.current === key) {
+        setModelInfo(info);
+        if (info.current) {
+          setModelLabel(info.current);
+          rememberModelLabel(key, info.current);
+        }
+        const label =
+          info.models.find((item) => item.value === info.selected)?.label ||
+          info.current ||
+          value;
+        notify("ok", `已切换模型：${label}`);
+        setModelOpen(false);
+      }
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setModelSaving("");
+    }
+  };
+
+  // Claude Code 的只读模式走 Plan，会固定使用 Opus 模型，此时切换没有意义。
+  const claudePlanLocked = session.agentId === "claude-code" && readOnly;
+  const modelLocked = busy || Boolean(remoteRun) || claudePlanLocked;
+  const modelSearch = modelQuery.trim().toLowerCase();
+  const filteredModels = (modelInfo?.models ?? []).filter((option) => {
+    if (!modelSearch) return true;
+    return `${option.label} ${option.value} ${option.description ?? ""}`
+      .toLowerCase()
+      .includes(modelSearch);
+  });
 
   useEffect(() => {
     if (!thinking) {
