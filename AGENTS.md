@@ -69,7 +69,10 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
   对话入口只剩 claude-code / codex。
 - **公共中继（0.13.0）**：`relay-worker/` 是 Cloudflare Worker + Durable Object；桌面端
   WebSocket 连出，手机把中继地址当普通 companion 地址用。请求/响应本来就是端到端加密，
-  中继只转发密文。
+  中继只转发密文。**0.13.1 起默认公共中继改走自有服务器的多租户 Node 中继**
+  （协议等价，路径 `/relay/v1/room/<room>/<token>`），桌面端构建时用
+  `LOGTRACE_RELAY_BASE` + `LOGTRACE_RELAY_CA_B64` 注入地址与私有 CA；手机端沿用已内置的
+  CA/pin。`relay-worker/` 保留为自建备选方案。
 - **离线备忘录（0.13.0）**：未同步的离线速记会合并进快照与桌面组件，联网后按队列回放。
 - **技能附件（0.13.0）**：技能目录里的文件会列在编辑器和技能索引里。
 

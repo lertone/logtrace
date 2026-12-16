@@ -1643,7 +1643,7 @@ export function Settings({
                 <div className="panel-body">
                   <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
                     手机只是遥控器：能看项目与待办、速记、启动/停止待办；Agent、账本和密钥都留在电脑。
-                    <HelpTip text="每台手机有独立密钥，请求经过 HMAC 签名和 AES-256-GCM 加密；中转服务器只转发密文。连接顺序：局域网 → Tailscale/WireGuard 组网地址 → SSH 中转。默认只监听 127.0.0.1；手机要访问必须打开「允许局域网」，并放行 Windows 防火墙。USB 调试可用 adb reverse tcp:8789 tcp:8789，手机地址填 http://127.0.0.1:8789。" />
+                    <HelpTip text="每台手机有独立密钥，请求经过 HMAC 签名和 AES-256-GCM 加密；中转服务器只转发密文。连接顺序：局域网 → Tailscale/WireGuard 组网地址 → 公共中继 / 自建中继。新用户零配置即可用内置公共中继；默认只监听 127.0.0.1，要在同一 Wi-Fi 走局域网需打开「允许局域网」并放行 Windows 防火墙。USB 调试可用 adb reverse tcp:8789 tcp:8789，手机地址填 http://127.0.0.1:8789。" />
                   </p>
                   {/* 三步向导：新用户只需要「生成二维码 → 手机扫 → 自动连」。 */}
                   <div
@@ -2025,24 +2025,102 @@ export function Settings({
               <section className="panel">
                 <div className="panel-head">
                   <div className="panel-title">
-                    <Cloud size={14} /> 公网中转（SSH 反向隧道）
+                    <Cloud size={14} /> 中继与远程访问
                   </div>
-                  <span className={`chip ${relay?.running ? "ok" : "muted"}`}>
-                    {relay ? (relay.running ? "已连接" : "未连接") : "读取中…"}
-                  </span>
+                  <div className="row" style={{ gap: 6 }}>
+                    {relay?.running ? <span className="chip ok">自建中继已连接</span> : null}
+                    <span className={`chip ${remoteRelay?.connected ? "ok" : "muted"}`}>
+                      {remoteRelay?.url
+                        ? remoteRelay.connected
+                          ? "公共中继已连接"
+                          : "公共中继连接中…"
+                        : "未配置公共中继"}
+                    </span>
+                  </div>
                 </div>
                 <div className="panel-body">
                   <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
-                    这是<strong>你自己</strong>的服务器：只给这台电脑和你的手机用，别人装了 Log Trace
-                    也不会连到它。没有私钥的人连不上，没有配对密钥的手机一律 401。
+                    新用户<strong>不需要填写任何数据</strong>：桌面首次启动会自动生成你的专属房间地址并连接内置公共中继，
+                    生成二维码时会自动带上。不在同一 Wi-Fi 时走它，请求内容端到端加密，中继只转发密文。
                   </p>
+                  <div className="kv-row">
+                    <span className="k">公共中继 · 零配置远程</span>
+                    <span className="v">
+                      {remoteRelay?.url
+                        ? remoteRelay.connected
+                          ? "已连接"
+                          : "未连接"
+                        : "当前构建未配置中继地址"}
+                    </span>
+                  </div>
+                  {remoteRelay?.detail ? (
+                    <p className="muted small" style={{ marginTop: 4 }}>
+                      {remoteRelay.detail}
+                    </p>
+                  ) : null}
+                  {remoteRelay?.url ? (
+                    <div className="row" style={{ marginTop: 8, gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        className="btn ghost sm"
+                        onClick={() =>
+                          copyText(remoteRelay.url).then((ok) =>
+                            notify(
+                              ok ? "ok" : "error",
+                              ok ? "已复制中继地址（手机可作为备用地址粘贴）" : "复制失败",
+                            ),
+                          )
+                        }
+                      >
+                        复制中继地址
+                      </button>
+                      <span className="hint">
+                        扫码会自动带上这个地址，不用手动填；不在同一 Wi-Fi 时经中继转发，内容端到端加密。
+                      </span>
+                    </div>
+                  ) : null}
+                  <div
+                    className="row"
+                    style={{ marginTop: 8, gap: 8, flexWrap: "wrap", alignItems: "center" }}
+                  >
+                    <button
+                      className="btn ghost sm"
+                      onClick={async () => {
+                        setRelayBusy(true);
+                        try {
+                          const next = await api.remoteRelayRestart();
+                          setRemoteRelay(next);
+                          notify(
+                            "ok",
+                            next.url ? "已重新发起连接，稍候片刻" : "当前构建没有内置中继地址",
+                          );
+                          await refresh();
+                        } catch (e) {
+                          notify("error", errText(e));
+                        } finally {
+                          setRelayBusy(false);
+                        }
+                      }}
+                      disabled={relayBusy || !remoteRelay?.url}
+                    >
+                      {relayBusy ? "重连中…" : remoteRelay?.connected ? "重连中继" : "重新连接"}
+                    </button>
+                    {remoteRelay?.url && !remoteRelay.connected ? (
+                      <span className="hint">长时间连不上时，可检查网络后点「重新连接」。</span>
+                    ) : null}
+                  </div>
+
+                  <div className="divider" />
                   <details className="pair-advanced">
                     <summary className="muted small" style={{ cursor: "pointer", padding: "6px 0" }}>
-                      展开配置（已经配好，一般不用动）
+                      高级：自建中继服务器 / 自定义中继地址（可选，新用户不用填）
                     </summary>
-                  <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
-                    原理：桌面主动发起出站 SSH，不开放入站端口；服务器只转发密文，不保存请求体。
-                  </p>
+                    <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
+                      默认已经走上面的公共中继，下面全部留空即可。只有想用自己的服务器中转，
+                      或把公共中继换成自定义地址时，才需要填写和保存。
+                    </p>
+                    <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
+                      自建原理：桌面主动发起出站 SSH，不开放入站端口；服务器只转发密文，不保存请求体。
+                    </p>
                   {officialRelay && !relay?.official && (
                     <div className="switch-row" style={{ marginBottom: 10 }}>
                       <div>
@@ -2194,56 +2272,21 @@ export function Settings({
                   ) : null}
 
                   <div
-                    className="kv-row"
+                    className="field"
                     style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 10 }}
                   >
-                    <span className="k">公共中继 · 零配置远程</span>
-                    <span className="v">
-                      {remoteRelay?.url
-                        ? remoteRelay.connected
-                          ? "已连接"
-                          : "未连接"
-                        : "当前构建未配置中继地址"}
-                    </span>
-                  </div>
-                  {remoteRelay?.detail ? (
-                    <p className="muted small" style={{ marginTop: 4 }}>
-                      {remoteRelay.detail}
-                    </p>
-                  ) : null}
-                  {remoteRelay?.url ? (
-                    <div className="row" style={{ marginTop: 8 }}>
-                      <button
-                        className="btn ghost sm"
-                        onClick={() =>
-                          copyText(remoteRelay.url).then((ok) =>
-                            notify(
-                              ok ? "ok" : "error",
-                              ok ? "已复制中继地址（手机可作为备用地址粘贴）" : "复制失败",
-                            ),
-                          )
-                        }
-                      >
-                        复制中继地址
-                      </button>
-                      <span className="hint">
-                        扫码会自动带上这个地址；不在同一 Wi-Fi 时经中继转发，内容端到端加密。
-                      </span>
-                    </div>
-                  ) : null}
-                  <div className="field" style={{ marginTop: 10 }}>
-                    <label>中继域名（留空用官方 workers.dev）</label>
+                    <label>自定义公共中继地址（留空用内置公共中继）</label>
                     <input
                       className="input"
                       value={draft.relayRemoteBase}
                       onChange={(e) =>
                         setDraft({ ...draft, relayRemoteBase: e.target.value })
                       }
-                      placeholder="https://relay.example.com"
+                      placeholder="https://relay.example.com/relay"
                     />
                     <span className="hint">
-                      workers.dev 在中国大陆经常被 DNS 污染（手机会解析到无效地址，表现成「中继连不上」）。
-                      在 Cloudflare 给 Worker 绑定自定义域名后，把域名填在这里并点「保存中继」，手机重新扫码即可。
+                      留空就用内置公共中继，新用户无需任何操作。只有想换成自己的地址（例如自建的 Cloudflare Worker
+                      或其它中继）时才填完整地址并保存；保存后手机会按新地址重连，需要重新扫码。
                     </span>
                   </div>
                   <div className="row" style={{ marginTop: 8 }}>
@@ -2258,7 +2301,7 @@ export function Settings({
                           notify(
                             "ok",
                             next.url
-                              ? "中继已按新域名重连，请用手机重新扫码"
+                              ? "中继已按新地址重连，请用手机重新扫码"
                               : "已保存；当前构建没有内置中继地址",
                           );
                           await refresh();

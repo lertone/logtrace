@@ -9,9 +9,13 @@ use crate::ledger;
 use crate::paths;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tungstenite::client::IntoClientRequest;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::WebSocket;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -109,6 +113,110 @@ pub fn ensure_room(base: &str) -> Result<String, String> {
     Ok(url)
 }
 
+/// 构建时注入的额外根证书（base64 的 PEM 文本）。
+/// 官方安装包通过 `LOGTRACE_RELAY_CA_B64` 写入自建公共中继的私有 CA，
+/// 公开仓库与源码里不保存服务器证书。
+fn embedded_ca_pem() -> Option<String> {
+    let raw = option_env!("LOGTRACE_RELAY_CA_B64")?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let bytes = B64.decode(raw).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn add_pem_certs(roots: &mut rustls::RootCertStore, pem: &str) -> Result<(), String> {
+    let mut added = 0usize;
+    let mut current = String::new();
+    let mut inside = false;
+    for line in pem.lines() {
+        let line = line.trim();
+        if line == "-----BEGIN CERTIFICATE-----" {
+            inside = true;
+            current.clear();
+            continue;
+        }
+        if line == "-----END CERTIFICATE-----" {
+            if inside {
+                let der = B64
+                    .decode(current.as_bytes())
+                    .map_err(|e| format!("解析中继 CA 失败：{e}"))?;
+                roots
+                    .add(rustls::pki_types::CertificateDer::from(der))
+                    .map_err(|e| format!("加载中继 CA 失败：{e}"))?;
+                added += 1;
+            }
+            inside = false;
+            continue;
+        }
+        if inside {
+            current.push_str(line);
+        }
+    }
+    if added == 0 {
+        return Err("中继 CA 内容为空".into());
+    }
+    Ok(())
+}
+
+fn tls_config() -> Result<rustls::ClientConfig, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    let native = rustls_native_certs::load_native_certs();
+    roots.add_parsable_certificates(native.certs);
+    if let Some(pem) = embedded_ca_pem() {
+        add_pem_certs(&mut roots, &pem)?;
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("初始化中继 TLS 失败：{e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(config)
+}
+
+/// 连接公共中继 WebSocket。`wss://` 使用系统根证书 + 构建时注入的私有 CA，
+/// 这样连接自建 IP 证书服务器时不需要用户手动信任证书。
+fn connect_relay(ws_url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    if !ws_url.starts_with("wss://") {
+        let (socket, _) = tungstenite::connect(ws_url).map_err(|e| format!("{e}"))?;
+        return Ok(socket);
+    }
+    let request = ws_url
+        .into_client_request()
+        .map_err(|e| format!("中继地址无效：{e}"))?;
+    let uri = request.uri();
+    let host = uri
+        .host()
+        .ok_or_else(|| "中继地址缺少主机名".to_string())?;
+    let port = uri.port_u16().unwrap_or(443);
+    let addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("解析中继地址失败：{e}"))?;
+    let mut last_error = String::new();
+    let mut stream = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
+            Ok(socket) => {
+                stream = Some(socket);
+                break;
+            }
+            Err(error) => last_error = error.to_string(),
+        }
+    }
+    let stream = stream.ok_or_else(|| format!("连接中继失败：{last_error}"))?;
+    let _ = stream.set_nodelay(true);
+    let config = tls_config()?;
+    let (socket, _) = tungstenite::client_tls_with_config(
+        request,
+        stream,
+        None,
+        Some(tungstenite::Connector::Rustls(Arc::new(config))),
+    )
+    .map_err(|e| format!("中继 TLS 握手失败：{e}"))?;
+    Ok(socket)
+}
+
 pub fn start(base_url: &str) -> Result<(), String> {
     let url = base_url.trim();
     if url.is_empty() {
@@ -124,8 +232,8 @@ pub fn start(base_url: &str) -> Result<(), String> {
     std::thread::spawn(move || {
         let mut backoff = 2u64;
         while ENABLED.load(Ordering::SeqCst) && GENERATION.load(Ordering::SeqCst) == generation {
-            match tungstenite::connect(&ws_url) {
-                Ok((mut socket, _response)) => {
+            match connect_relay(&ws_url) {
+                Ok(mut socket) => {
                     backoff = 2;
                     connected_slot().store(true, Ordering::SeqCst);
                     set_detail("公共中继已连接".to_string());

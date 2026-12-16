@@ -40,7 +40,8 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 官方中继配置只在构建时注入，仓库与安装包源码中不出现服务器信息。
+          # 官方中继与公共中继地址只在构建时注入，仓库与安装包源码中不出现服务器信息。
+          LOGTRACE_RELAY_BASE: ${{ secrets.LOGTRACE_RELAY_BASE }}
           LOGTRACE_RELAY_API: ${{ secrets.LOGTRACE_RELAY_API }}
           LOGTRACE_RELAY_SSH_HOST: ${{ secrets.LOGTRACE_RELAY_SSH_HOST }}
           LOGTRACE_RELAY_SSH_USER: ${{ secrets.LOGTRACE_RELAY_SSH_USER }}

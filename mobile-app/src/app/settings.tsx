@@ -199,7 +199,7 @@ export default function SettingsScreen() {
           <Field
             value={altDraft}
             onChangeText={setAltDraft}
-            placeholder={'例如：\nhttps://logtrace-relay.xxx.workers.dev/v1/room/…'}
+            placeholder={'例如：\nhttps://…/v1/room/…'}
             autoCapitalize="none"
             autoCorrect={false}
             multiline

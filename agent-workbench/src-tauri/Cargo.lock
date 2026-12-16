@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "agent-workbench"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -61,6 +61,8 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "rusqlite",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.10.9",

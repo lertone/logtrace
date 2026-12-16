@@ -27,7 +27,7 @@ function linkKind(url: string): string {
   if (host === '127.0.0.1' || host === 'localhost') return 'USB / 本机';
   if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return '局域网';
   if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return '组网';
-  // 公共中继是内置的 Cloudflare Worker（workers.dev 或 /v1/room/ 形态），其余 https 视为自建中继。
+  // 公共中继地址带 /v1/room/ 房间路径（旧版为 workers.dev），其余 https 视为自建中继。
   return url.includes('workers.dev') || url.includes('/v1/room/') ? '公共中继' : '自建中继';
 }
 
@@ -191,7 +191,7 @@ export default function PairScreen() {
                 : method === 'lan'
                   ? '同一个路由器下最快。地址填电脑的局域网 IP 加端口，端口以桌面「手机配对 → 局域网」里显示的为准（默认 8789）。'
                   : method === 'relay'
-                    ? '异地、不想配置任何东西：桌面「设置 → 手机配对 → 复制中继地址」，粘贴到这里。中继只转发密文，但电脑必须开着。'
+                    ? '异地、不想配置任何东西：桌面「设置 → 手机配对」生成二维码，扫码会自动带上公共中继地址；也可以点「复制中继地址」粘贴到这里。中继只转发密文，但电脑必须开着。'
                     : '自己有中继服务器，或两台设备都装了 Tailscale / WireGuard：粘贴自建中继地址，或 100.x 组网地址。'}
             </Text>
           </View>
@@ -232,7 +232,7 @@ export default function PairScreen() {
                   method === 'lan'
                     ? 'http://192.168.1.5:8789'
                     : method === 'relay'
-                      ? 'https://logtrace-relay.logtrace-app.workers.dev/v1/room/…'
+                      ? 'https://…/v1/room/…'
                       : method === 'network'
                         ? 'https://自己的中继/v1/room/… 或 http://100.x.x.x:8789'
                         : 'http://192.168.1.5:8789 或 https://…/v1/room/…'
@@ -352,8 +352,8 @@ export default function PairScreen() {
           </Text>
           <Text style={styles.helpTitle}>3. 公共中继（异地免配置）</Text>
           <Text style={styles.helpBody}>
-            内置的官方中转，不用公网 IP、不用装组网工具。桌面「手机配对 → 复制中继地址」，
-            形如 https://logtrace-relay.logtrace-app.workers.dev/v1/room/…，粘贴到手机即可。
+            内置的官方中转，不用公网 IP、不用装组网工具。桌面扫码配对会自动带上，
+            也可以「复制中继地址」后粘贴到手机，形如 https://…/v1/room/…。
             流量经过中继但内容是密文；电脑必须开着。
           </Text>
           <Text style={styles.helpTitle}>4. 自建中继 / 组网直连</Text>
