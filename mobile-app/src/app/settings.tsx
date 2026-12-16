@@ -7,6 +7,7 @@ import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
 import { Btn, Card, Chip, Divider, Field, Screen, Sheet } from '../components/ui';
+import { VersionHistory } from '../components/VersionHistory';
 import { timeAgo } from '../lib/format';
 import { normalizeBaseUrl } from '../lib/api';
 import { useApp } from '../lib/store';

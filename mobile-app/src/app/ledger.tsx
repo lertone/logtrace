@@ -1,3 +1,5 @@
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '../components/Text';
@@ -17,9 +19,14 @@ import { radius } from '../lib/theme';
 const KINDS = ['全部', '任务', '提交', '安全', '速记'] as const;
 
 export default function LedgerScreen() {
+  const router = useRouter();
   const { snapshot, palette, syncing, refresh } = useApp();
   const { open: openDetail } = useDetail();
   const [kind, setKind] = useState<(typeof KINDS)[number]>('全部');
+  const pendingCount = useMemo(
+    () => (snapshot?.proposals ?? []).filter((item) => item.status === 'pending').length,
+    [snapshot?.proposals],
+  );
 
   const entries = useMemo(() => {
     const list = (snapshot?.entries ?? []).filter((entry) => entry.kind !== 'note_update');
@@ -37,9 +44,24 @@ export default function LedgerScreen() {
   return (
     <Screen refreshing={syncing} onRefresh={() => refresh()}>
       <View style={{ paddingTop: 10 }}>
-        <Text style={[styles.hint, { color: palette.muted }]}>
-          最近 {snapshot.entries.length} 条记录 · 完整账本仍在电脑上
-        </Text>
+        <View style={styles.headRow}>
+          <Text style={[styles.hint, { color: palette.muted, marginTop: 0, flex: 1 }]}>
+            最近 {snapshot.entries.length} 条记录 · 完整账本仍在电脑上
+          </Text>
+          <Pressable
+            onPress={() => router.push('/inbox')}
+            hitSlop={8}
+            style={[
+              styles.noticeBtn,
+              { borderColor: palette.border, backgroundColor: palette.surface2 },
+            ]}
+          >
+            <Ionicons name="notifications-outline" size={12} color={palette.muted} />
+            <Text style={{ color: palette.muted, fontSize: 11, fontWeight: '600' }}>
+              通知{pendingCount > 0 ? ` · 待审批 ${pendingCount}` : ''}
+            </Text>
+          </Pressable>
+        </View>
 
         <View style={styles.filters}>
           {KINDS.map((item) => {
@@ -120,6 +142,16 @@ export default function LedgerScreen() {
 
 const styles = StyleSheet.create({
   title: { fontSize: 24, fontWeight: '800', letterSpacing: -0.6 },
+  headRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  noticeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
   hint: { fontSize: 11.5, lineHeight: 17, marginTop: 5 },
   filters: { flexDirection: 'row', gap: 7, marginTop: 14, marginBottom: 11, flexWrap: 'wrap' },
   filter: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, borderWidth: 1 },

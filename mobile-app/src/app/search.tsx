@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { Text } from '../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Card, EmptyState, useToast } from '../components/ui';
+import { Card, EmptyState, useDetail, useToast } from '../components/ui';
 import { useApp } from '../lib/store';
 import { radius, space } from '../lib/theme';
 import type { SearchHit } from '../lib/types';
@@ -27,8 +27,9 @@ const GROUPS: { kind: string; label: string }[] = [
 export default function SearchScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { api, palette, online } = useApp();
+  const { api, palette, online, snapshot } = useApp();
   const { show } = useToast();
+  const { open: openDetail } = useDetail();
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [busy, setBusy] = useState(false);
@@ -76,12 +77,41 @@ export default function SearchScreen() {
       return;
     }
     if (hit.kind === 'project') {
-      if (hit.projectId) router.push(`/project/${hit.projectId}`);
+      const id =
+        hit.projectId ||
+        snapshot?.projects.find((project) => project.name === hit.project)?.id ||
+        '';
+      if (id) router.push({ pathname: '/project/[id]', params: { id } });
       else router.push('/(tabs)/projects');
       return;
     }
     if (hit.kind === 'todo') {
+      const todo = snapshot?.todos.find((item) => item.id === hit.todoId);
+      if (todo) {
+        openDetail({
+          title: '待办详情',
+          subtitle: `${todo.project} · ${todo.status}`,
+          text: todo.content,
+          kind: 'todo',
+          id: todo.id,
+          attachments: todo.attachments ?? [],
+          onSave: async (text) => {
+            if (!api) throw new Error('还没有连接桌面端');
+            await api.editTodoContent(todo.id, text);
+          },
+        });
+        return;
+      }
       router.push('/(tabs)/todos');
+      return;
+    }
+    const entry = snapshot?.entries.find((item) => item.id === hit.entryId);
+    if (entry) {
+      openDetail({
+        title: '账本详情',
+        subtitle: `${entry.project || '未归属'} · ${entry.kind}`,
+        text: entry.summary || entry.message || entry.content || '无摘要',
+      });
       return;
     }
     router.push('/(tabs)');
