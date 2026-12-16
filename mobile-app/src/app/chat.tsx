@@ -21,7 +21,8 @@ import { Text } from '../components/Text';
 import { Markdown } from '../components/Markdown';
 import { AgentBadge, Btn, Card, Chip, EmptyState, Sheet, useToast } from '../components/ui';
 import { ConversationsButton } from '../components/ConversationsDrawer';
-import { extractArtifacts, fileBaseName, base64ToBytes } from '../lib/artifacts';
+import { extractArtifacts, fileBaseName } from '../lib/artifacts';
+import { downloadArtifactToFile, uploadFileFromUri } from '../lib/file-transfer';
 import { markChatSeen } from '../lib/chat-seen';
 import { readSessionCache, writeSessionCache } from '../lib/session-cache';
 import * as Clipboard from 'expo-clipboard';
@@ -29,14 +30,16 @@ import { prettySessionTitle } from '../lib/format';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
 import { File, Paths } from 'expo-file-system';
-import type { AgentSession, ChatMessage, ChatRunView } from '../lib/types';
+import type { AgentSession, ChatMessage, ChatRunView, ModelOption, SessionModelInfo } from '../lib/types';
 import { useApp } from '../lib/store';
 import { radius, space, type Palette } from '../lib/theme';
 
-/** 能在 Log Trace 里续聊/新建会话的 CLI。 */
+/** 能在 Log Trace 里续聊/新建会话的 CLI，与桌面端 is_chattable 保持一致。 */
 const CHAT_AGENTS = [
   { id: 'claude-code', label: 'Claude Code' },
   { id: 'codex', label: 'Codex' },
+  { id: 'opencode', label: 'OpenCode' },
+  { id: 'copilot-cli', label: 'GitHub Copilot' },
 ];
 
 /** 手机端的会话续聊：历史只读，回复通过桌面端轮询拿增量。 */
@@ -44,6 +47,15 @@ function formatTokens(count: number): string {
   if (count < 1000) return String(count);
   if (count < 1_000_000) return `${(count / 1000).toFixed(1)}k`;
   return `${(count / 1_000_000).toFixed(2)}M`;
+}
+
+/** 记住每个会话上次看到的模型显示名，重新进页面时先显示它，点开再刷新。 */
+const modelLabelCache = new Map<string, string>();
+
+/** 模型 id 与显示名实质不同才额外展示 id（例如 Claude 的别名）。 */
+function showModelValue(option: ModelOption): boolean {
+  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return normalize(option.value) !== normalize(option.label);
 }
 
 
@@ -198,6 +210,13 @@ export default function ChatScreen() {
   const [artifactBusy, setArtifactBusy] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [downloading, setDownloading] = useState('');
+  const [modelInfo, setModelInfo] = useState<SessionModelInfo | null>(null);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [modelLoading, setModelLoading] = useState(false);
+  const [modelError, setModelError] = useState('');
+  const [modelQuery, setModelQuery] = useState('');
+  const [modelSaving, setModelSaving] = useState('');
+  const [modelLabel, setModelLabel] = useState('');
   const params = useLocalSearchParams<{
     sessionId?: string;
     agentId?: string;
@@ -218,6 +237,22 @@ export default function ChatScreen() {
   }, []);
 
   useEffect(() => () => stopPolling(), [stopPolling]);
+
+  // 切换会话时重置模型选择器，并用缓存里的标签做初始显示。
+  useEffect(() => {
+    setModelInfo(null);
+    setModelOpen(false);
+    setModelLoading(false);
+    setModelError('');
+    setModelQuery('');
+    setModelSaving('');
+    if (!active) {
+      setModelLabel('');
+      return;
+    }
+    const sid = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
+    setModelLabel(modelLabelCache.get(`${active.agentId}:${sid}`) ?? '');
+  }, [active?.id, active?.agentId]);
 
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', (event) => {
