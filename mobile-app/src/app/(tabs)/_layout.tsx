@@ -12,7 +12,6 @@ export default function TabsLayout() {
   const { palette, snapshot } = useApp();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const pending = snapshot?.stats.pendingProposals ?? 0;
   const running = snapshot?.chatRuns ?? [];
   const icon =
     (name: ComponentProps<typeof Ionicons>['name']) =>
@@ -66,15 +65,6 @@ export default function TabsLayout() {
       <Tabs.Screen name="index" options={{ title: '概览', tabBarIcon: icon('grid-outline') }} />
       <Tabs.Screen name="projects" options={{ title: '项目', tabBarIcon: icon('folder-outline') }} />
       <Tabs.Screen name="todos" options={{ title: '待办', tabBarIcon: icon('checkbox-outline') }} />
-      <Tabs.Screen
-        name="inbox"
-        options={{
-          title: '通知',
-          tabBarIcon: icon('notifications-outline'),
-          tabBarBadge: pending > 0 ? pending : undefined,
-          tabBarBadgeStyle: { fontSize: 9, minWidth: 15, height: 15 },
-        }}
-      />
       <Tabs.Screen name="me" options={{ title: '我的', tabBarIcon: icon('person-circle-outline') }} />
     </Tabs>
     </>
