@@ -240,6 +240,40 @@ export default function OverviewScreen() {
       show('这条速记还在同步，稍后再标记', 'info');
       return;
     }
+    // 勾选立即生效，后台再告诉电脑。
+    const optimisticId = `local-status-${note.id}-${Date.now()}`;
+    patchSnapshot((current) => ({
+      ...current,
+      entries: [
+        ...current.entries,
+        {
+          id: optimisticId,
+          kind: 'note_update',
+          timestamp: new Date().toISOString(),
+          project: '',
+          agent: '',
+          summary: '',
+          versionTag: '',
+          filesTouched: [],
+          nextStep: '',
+          message: '',
+          content: '',
+          source: 'phone-optimistic',
+          todoId: note.id,
+          status: nextDone ? 'done' : 'open',
+        },
+      ],
+    }));
+    api
+      .setNoteStatus(note.id, nextDone)
+      .then(() => refresh(true))
+      .catch((e) => {
+        patchSnapshot((current) => ({
+          ...current,
+          entries: current.entries.filter((entry) => entry.id !== optimisticId),
+        }));
+        show(e instanceof Error ? e.message : String(e), 'error');
+      });
   };
 
   const removeNote = async (note: LedgerEntry) => {
@@ -253,32 +287,49 @@ export default function OverviewScreen() {
       show('已离线删除，联网后同步', 'ok');
       return;
     }
-    setNoteBusy(note.id);
-    try {
-      await api.deleteEntry(note.id);
-      setDeletedNote(note);
-      await refresh(true);
-      show('速记已删除，可撤销', 'ok');
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
-    } finally {
-      setNoteBusy('');
-    }
+    // 删除立即生效，后台再同步电脑；失败时放回原位。
+    const index = snapshot.entries.findIndex((entry) => entry.id === note.id);
+    patchSnapshot((current) => ({
+      ...current,
+      entries: current.entries.filter((entry) => entry.id !== note.id),
+    }));
+    setDeletedNote(note);
+    show('速记已删除，可撤销', 'ok');
+    api
+      .deleteEntry(note.id)
+      .then(() => refresh(true))
+      .catch((e) => {
+        patchSnapshot((current) => {
+          if (current.entries.some((entry) => entry.id === note.id)) return current;
+          const next = [...current.entries];
+          next.splice(Math.max(0, Math.min(index, next.length)), 0, note);
+          return { ...current, entries: next };
+        });
+        setDeletedNote((current) => (current?.id === note.id ? null : current));
+        show(e instanceof Error ? e.message : String(e), 'error');
+      });
   };
 
   const undoRemoveNote = async () => {
     if (!api || !deletedNote) return;
-    setNoteBusy(deletedNote.id);
-    try {
-      await api.restoreEntry(deletedNote);
-      setDeletedNote(null);
-      await refresh(true);
-      show('速记已恢复', 'ok');
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
-    } finally {
-      setNoteBusy('');
-    }
+    const target = deletedNote;
+    patchSnapshot((current) => {
+      if (current.entries.some((entry) => entry.id === target.id)) return current;
+      return { ...current, entries: [...current.entries, target] };
+    });
+    setDeletedNote(null);
+    show('速记已恢复', 'ok');
+    api
+      .restoreEntry(target)
+      .then(() => refresh(true))
+      .catch((e) => {
+        patchSnapshot((current) => ({
+          ...current,
+          entries: current.entries.filter((entry) => entry.id !== target.id),
+        }));
+        setDeletedNote(target);
+        show(e instanceof Error ? e.message : String(e), 'error');
+      });
   };
 
   return (
@@ -487,8 +538,21 @@ export default function OverviewScreen() {
                           attachments: note.attachments ?? [],
                           onSave: async (text) => {
                             if (!api) throw new Error('还没有连接桌面端');
-                            await api.editNote(note.id, text);
-                            await refresh(true);
+                            patchSnapshot((current) => ({
+                              ...current,
+                              entries: current.entries.map((entry) =>
+                                entry.id === note.id
+                                  ? { ...entry, summary: text, content: text, message: text }
+                                  : entry,
+                              ),
+                            }));
+                            try {
+                              await api.editNote(note.id, text);
+                            } catch (e) {
+                              void refresh(true);
+                              throw e;
+                            }
+                            void refresh(true);
                           },
                         })
                       }
