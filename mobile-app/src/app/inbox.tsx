@@ -238,3 +238,51 @@ export default function InboxScreen() {
                     openDetail({
                       title: item.kind,
                       subtitle: `${item.meta || '未归属'} · ${timeAgo(item.time)}`,
+                      text: `${item.title}\n\n${item.text}`,
+                    })
+                  }
+                >
+                  <View style={styles.row}>
+                    <View style={[styles.noticeIcon, { backgroundColor: `${tone}22` }]}>
+                      <Ionicons name={item.icon} size={14} color={tone} />
+                    </View>
+                    {item.agentName || item.agentId ? (
+                      <AgentBadge id={item.agentId} name={item.agentName} size={16} />
+                    ) : null}
+                    <Chip label={item.kind} />
+                    <Text style={[styles.time, { color: palette.faint }]}>{timeAgo(item.time)}</Text>
+                  </View>
+                  <Text style={[styles.entryText, { color: palette.text }]} numberOfLines={2}>
+                    {item.title}
+                  </Text>
+                  <Text style={[styles.entryMeta, { color: palette.faint }]} numberOfLines={1}>
+                    {item.text}
+                  </Text>
+                </Card>
+              );
+            })}
+          </View>
+        )}
+      </View>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  subtitle: { fontSize: 12, marginBottom: 10, lineHeight: 18 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  project: { fontSize: 14.5, fontWeight: '700', flex: 1 },
+  message: { fontSize: 12, lineHeight: 18 },
+  meta: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  time: { fontSize: 10, marginLeft: 'auto' },
+  actions: { flexDirection: 'row', gap: 8, marginTop: 3 },
+  entryText: { fontSize: 12.5, lineHeight: 18 },
+  entryMeta: { fontSize: 10.5 },
+  noticeIcon: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});
