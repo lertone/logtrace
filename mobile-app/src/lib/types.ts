@@ -193,6 +193,8 @@ export interface Snapshot {
   timing?: ProjectTiming[];
   gatewayHijack?: GatewayHijackStatus;
   chatRuns?: ChatRunView[];
+  /** 技能库（含附件清单），随快照同步更新。 */
+  skills?: SkillView[];
 }
 
 /// 桌面端正在流式回复的会话；退出对话页后仍能看到状态。
@@ -221,6 +223,13 @@ export interface PersonaPoolView {
   files: PersonaFile[];
 }
 
+export interface SkillFile {
+  name: string;
+  size: number;
+  path: string;
+  isDir?: boolean;
+}
+
 export interface SkillView {
   id: string;
   name: string;
@@ -230,6 +239,7 @@ export interface SkillView {
   content: string;
   path: string;
   updatedAt: string;
+  files?: SkillFile[];
 }
 
 export interface AgentRef {
@@ -249,6 +259,8 @@ export interface SearchHit {
   agentId: string;
   source: string;
   projectId: string;
+  todoId?: string;
+  entryId?: string;
 }
 
 export interface AgentSession {
@@ -267,6 +279,21 @@ export interface AgentSession {
 export interface ChatMessage {
   role: 'user' | 'assistant' | string;
   text: string;
+}
+
+export interface ModelOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface SessionModelInfo {
+  agentId: string;
+  current: string;
+  selected: string;
+  models: ModelOption[];
+  note?: string;
+  editable?: boolean;
 }
 
 export interface ChatEvent {

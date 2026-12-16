@@ -325,7 +325,33 @@ export class CompanionApi {
     );
   }
 
-  /** 读取 Agent 产物（base64），用于手机端保存/分享。 */
+  /** 高速上传准备：换取一次性票据与电脑的局域网直连地址。 */
+  uploadPrepare(name: string, size?: number) {
+    return this.request<{
+      ticket: string;
+      path: string;
+      name: string;
+      directUrls?: string[];
+    }>('/companion/v1/upload/prepare', {
+      method: 'POST',
+      body: JSON.stringify({ name, size: size ?? 0 }),
+    });
+  }
+
+  /** 高速下载准备：换取一次性下载票据与电脑的局域网直连地址。 */
+  filePrepare(path: string) {
+    return this.request<{
+      ticket: string;
+      name: string;
+      size: number;
+      directUrls?: string[];
+    }>('/companion/v1/file/prepare', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    });
+  }
+
+  /** 读取 Agent 产物（base64），用于手机端保存/分享（旧版回退通道）。 */
   fileGet(path: string) {
     return this.request<{ name: string; size: number; data: string }>(
       '/companion/v1/file/get',
@@ -351,6 +377,27 @@ export class CompanionApi {
     return this.request<{ ok?: boolean }>('/companion/v1/chat/stop', {
       method: 'POST',
       body: JSON.stringify({ runId }),
+    });
+  }
+
+  /** 读取某会话当前模型与可选模型列表（按需调用，可能在桌面端拉起常驻会话）。 */
+  chatModels(params: { agentId: string; sessionId: string; cwd: string }) {
+    return this.request<SessionModelInfo>('/companion/v1/chat/models', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  /** 切换某会话使用的模型，只影响当前会话。 */
+  chatSetModel(params: {
+    agentId: string;
+    sessionId: string;
+    cwd: string;
+    model: string;
+  }) {
+    return this.request<SessionModelInfo>('/companion/v1/chat/model', {
+      method: 'POST',
+      body: JSON.stringify(params),
     });
   }
 

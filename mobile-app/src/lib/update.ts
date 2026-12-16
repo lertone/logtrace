@@ -163,18 +163,24 @@ async function fetchGithubFallback(): Promise<RawManifest | null> {
 
 export async function checkForUpdate(extraManifestUrls: string[] = []): Promise<UpdateInfo | null> {
   const candidates = Array.from(new Set([...extraManifestUrls, ...OFFICIAL_MANIFEST_URLS]));
+  const currentVersion = currentAppVersion();
   let manifestUrl = '';
   let manifest: RawManifest | null = null;
+  // 先找比当前新的清单；服务器清单暂时没更新时继续往后试，而不是直接当成「已是最新」。
   for (const url of candidates) {
-    manifest = await fetchManifestFrom(url);
-    if (manifest) {
+    const data = await fetchManifestFrom(url);
+    if (data && data.version && compareVersions(data.version, currentVersion) > 0) {
+      manifest = data;
       manifestUrl = url;
       break;
     }
   }
   if (!manifest) {
-    manifest = await fetchGithubFallback();
-    if (manifest) manifestUrl = 'https://github.com/lertone/logtrace/releases/latest';
+    const fallback = await fetchGithubFallback();
+    if (fallback && fallback.version && compareVersions(fallback.version, currentVersion) > 0) {
+      manifest = fallback;
+      manifestUrl = 'https://github.com/lertone/logtrace/releases/latest';
+    }
   }
   if (!manifest || !manifest.version) return null;
   const version = manifest.version.replace(/^v/i, '').trim();

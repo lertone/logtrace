@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { AppState, Platform } from 'react-native';
+import { AppState, NativeModules, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { CompanionApi, normalizeBaseUrl, type PairPayload } from './api';
@@ -200,6 +200,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void ensureNotifications();
   }, []);
+
+  // Agent 会话进行中：把状态推到系统状态栏 / 刘海区的常驻通知（Android 16 Live Updates 风格，
+  // 和音乐播放器、热点共享同一类胶囊），而不是只在 App 内部顶部放一条横幅。
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    try {
+      const ongoing = (
+        NativeModules as unknown as {
+          LogTraceOngoing?: { update?: (count: number, text: string | null) => void };
+        }
+      ).LogTraceOngoing;
+      if (!ongoing?.update) return;
+      const runs = snapshot?.chatRuns ?? [];
+      if (runs.length === 0) {
+        ongoing.update(0, null);
+        return;
+      }
+      const latest = runs[0]?.text?.trim().replace(/\s+/g, ' ').slice(0, 60) ?? '';
+      const fallback =
+        runs.length > 1
+          ? `${runs.length} 个会话正在回复`
+          : `${runs[0]?.agentId || 'Agent'} 正在回复`;
+      ongoing.update(runs.length, latest || fallback);
+    } catch {
+      // 原生模块不可用时忽略（旧安装包或非 Android 环境）。
+    }
+  }, [snapshot?.chatRuns]);
 
   /// Single write path for snapshots: React state, offline cache and the
   /// Android widget all follow the same data.
