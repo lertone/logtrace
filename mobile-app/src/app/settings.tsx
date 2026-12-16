@@ -37,6 +37,48 @@ function linkKind(url: string): string {
     : '自建中继';
 }
 
+/** 卡片标题 + 可选问号：冗长说明收进问号里，点一下展开，默认收起。 */
+function CardTitle({ title, help }: { title: string; help?: string }) {
+  const { palette } = useApp();
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={{ gap: 6 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <Text style={[styles.cardTitle, { color: palette.text }]}>{title}</Text>
+        {help ? (
+          <Pressable
+            onPress={() => setOpen((value) => !value)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={open ? '收起说明' : '展开说明'}
+            style={[
+              styles.helpDot,
+              {
+                borderColor: open ? palette.accent : palette.border,
+                backgroundColor: open ? palette.accentSoft : palette.surface2,
+              },
+            ]}
+          >
+            <Text
+              style={{
+                color: open ? palette.accent : palette.muted,
+                fontSize: 10.5,
+                fontWeight: '800',
+                lineHeight: 13,
+              }}
+            >
+              ?
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {open && help ? (
+        <Text style={[styles.hint, { color: palette.muted }]}>{help}</Text>
+      ) : null}
+    </View>
+  );
+}
+
 export default function SettingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -141,7 +183,10 @@ export default function SettingsScreen() {
     <Screen>
       <View style={{ paddingTop: 12 }}>
         <Card style={{ gap: 12 }}>
-          <Text style={[styles.cardTitle, { color: palette.text }]}>连接</Text>
+          <CardTitle
+            title="连接"
+            help="请求会签名并加密，中转服务器只能看到密文；公网中转地址不会显示在界面。主地址优先使用，连不上时会依次尝试备用地址。公共中继地址可在电脑「设置 → 手机配对」里复制，自建中继或组网地址也填在这里。"
+          />
           <View style={styles.kv}>
             <Text style={[styles.k, { color: palette.muted }]}>服务器</Text>
             <Text style={[styles.v, { color: palette.text }]} numberOfLines={1}>
@@ -182,12 +227,7 @@ export default function SettingsScreen() {
             </Text>
           </View>
           <Divider />
-          <Text style={[styles.hint, { color: palette.faint }]}>
-            请求会签名并加密；中转服务器只能看到密文。公网中转的地址与端口不在界面显示，避免截图泄露。
-          </Text>
-
-          <Divider />
-          <Text style={[styles.subLabel, { color: palette.faint }]}>主地址（优先使用）</Text>
+          <Text style={[styles.subLabel, { color: palette.faint }]}>主地址</Text>
           <Field
             value={primaryDraft}
             onChangeText={setPrimaryDraft}
@@ -196,14 +236,13 @@ export default function SettingsScreen() {
             autoCorrect={false}
             keyboardType="url"
           />
-          <Text style={[styles.hint, { color: palette.faint }]}>
-            {linkKind(primaryDraft)}
-            {primaryDraft.trim() !== (session?.baseUrl ?? '') ? ' · 未保存' : ''}
-          </Text>
+          {primaryDraft.trim() !== (session?.baseUrl ?? '') ? (
+            <Text style={[styles.hint, { color: palette.faint }]}>
+              {linkKind(primaryDraft)} · 未保存
+            </Text>
+          ) : null}
 
-          <Text style={[styles.subLabel, { color: palette.faint }]}>
-            备用地址（每行一个，按顺序尝试）
-          </Text>
+          <Text style={[styles.subLabel, { color: palette.faint }]}>备用地址（每行一个）</Text>
           <Field
             value={altDraft}
             onChangeText={setAltDraft}
@@ -213,11 +252,6 @@ export default function SettingsScreen() {
             multiline
             style={{ minHeight: 76 }}
           />
-          <Text style={[styles.hint, { color: palette.faint }]}>
-            主地址连不上时会依次尝试备用地址。公共中继地址可在电脑「设置 → 手机配对」里复制；
-            自建中继或 Tailscale 组网地址同样填在这里。经常在外面用的话，把中继设为主地址、
-            局域网放备用，就不用每次等局域网超时。
-          </Text>
 
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <View style={{ flex: 1 }}>
@@ -266,7 +300,10 @@ export default function SettingsScreen() {
         </Card>
 
         <Card style={{ marginTop: 12, gap: 12 }}>
-          <Text style={[styles.cardTitle, { color: palette.text }]}>外观</Text>
+          <CardTitle
+            title="外观"
+            help="15 套色系 + 自定义颜色；「跟随主题」会按色系自动配对 Avenir 或 Charter。配色与字体只作用于手机。"
+          />
 
           <View style={styles.modeRow}>
             <Text style={[styles.subLabel, { color: palette.faint }]}>明暗模式</Text>
@@ -416,10 +453,6 @@ export default function SettingsScreen() {
               );
             })}
           </View>
-
-          <Text style={[styles.hint, { color: palette.faint }]}>
-            15 套色系 + 自定义颜色；「跟随主题」会按色系自动配对 Avenir 或 Charter。配色与字体只作用于手机。
-          </Text>
         </Card>
 
         <Sheet
@@ -428,9 +461,6 @@ export default function SettingsScreen() {
           title="自定义颜色"
         >
           <View style={{ gap: 10, paddingBottom: 8 }}>
-            <Text style={[styles.hint, { color: palette.faint }]}>
-              输入 #RRGGBB，例如 #3b82f6。手机会据此生成整套深浅配色。
-            </Text>
             <Field
               label="颜色值"
               value={customHex}
@@ -466,19 +496,14 @@ export default function SettingsScreen() {
           </View>
         </Sheet>
 
-        <Card style={{ marginTop: 12, gap: 8 }}>
-          <View style={styles.kv}>
-            <Text style={[styles.cardTitle, { color: palette.text }]}>通知</Text>
-            <Chip label="只读" tone="muted" />
-          </View>
-          <Text style={[styles.hint, { color: palette.faint }]}>
-            通知页显示待审批、待办执行完成、提交结果与安全事件；审批需要你确认后才会在电脑上执行。
-          </Text>
-        </Card>
-
         <Card style={{ marginTop: 12, gap: 10 }}>
           <View style={styles.kv}>
-            <Text style={[styles.cardTitle, { color: palette.text }]}>应用更新</Text>
+            <View style={{ flex: 1 }}>
+              <CardTitle
+                title="应用更新"
+                help="启动 App 或回到前台时会自动检查新版本；发现后一键下载并拉起系统安装。"
+              />
+            </View>
             <Chip
               label={updateInfo ? `发现 v${updateInfo.version}` : updateChecking ? '检查中…' : '自动检测'}
               tone={updateInfo ? 'accent' : 'muted'}
@@ -540,9 +565,7 @@ export default function SettingsScreen() {
               ) : null}
             </>
           ) : (
-            <Text style={[styles.hint, { color: palette.faint }]}>
-              已开启自动检查：启动 App 或回到前台时会自动抓取新版本；发现后一键下载并拉起系统安装。
-            </Text>
+            <Text style={[styles.hint, { color: palette.faint }]}>已是最新版本</Text>
           )}
           {updateError ? (
             <Text style={[styles.hint, { color: palette.muted }]}>{updateError}</Text>
@@ -557,8 +580,11 @@ export default function SettingsScreen() {
           />
         </Card>
 
-        <Card style={{ marginTop: 12, gap: 8 }}>
-          <Text style={[styles.cardTitle, { color: palette.text }]}>关于</Text>
+        <Card style={{ marginTop: 12, gap: 10 }}>
+          <CardTitle
+            title="关于"
+            help="账本、密钥和人设都留在电脑；手机只读取同步快照。"
+          />
           <View style={styles.kv}>
             <Text style={[styles.k, { color: palette.muted }]}>版本</Text>
             <Text style={[styles.v, { color: palette.text }]}>
@@ -566,9 +592,7 @@ export default function SettingsScreen() {
               {Constants.nativeBuildVersion ? ` (${Constants.nativeBuildVersion})` : ''}
             </Text>
           </View>
-          <Text style={[styles.hint, { color: palette.faint }]}>
-            账本、密钥和人设都留在电脑；手机只读取同步快照。
-          </Text>
+          <VersionHistory />
         </Card>
 
         <Btn
@@ -578,9 +602,6 @@ export default function SettingsScreen() {
           onPress={confirmDisconnect}
           style={{ marginTop: 22 }}
         />
-        <Text style={{ color: palette.faint, fontSize: 10, textAlign: 'center', marginTop: 8 }}>
-          会清除本机配对并返回连接页。
-        </Text>
       </View>
     </Screen>
   );
