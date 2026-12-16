@@ -960,28 +960,42 @@ pub fn sync_project_persona_rules(agent_id: &str) -> usize {
     let mut written = 0;
     let records = load_records();
     for project in crate::projects::load_projects() {
+        if crate::projects::is_container_blocked(&project) {
+            continue;
+        }
         let prefix = project
             .path
             .replace('/', "\\")
             .trim_end_matches('\\')
             .to_lowercase();
-        let has_contract = project.agents.iter().any(|a| a == agent_id)
-            || records.iter().any(|record| {
+        // 是否仍有有效契约：优先看项目当前 Agent 列表；历史注入记录只在最新
+        // 一条不是 removed 时才算数，避免移除契约后又被旧记录把规则文件写回来。
+        let active_record = records
+            .iter()
+            .rev()
+            .filter(|record| {
                 record.agent_id == agent_id
                     && record
                         .file
                         .replace('/', "\\")
                         .to_lowercase()
                         .starts_with(&format!("{prefix}\\"))
+            })
+            .find_map(|record| match record.action.as_str() {
+                "skipped" => None,
+                "removed" => Some(false),
+                _ => Some(true),
             });
-        if crate::projects::is_container_blocked(&project) || !has_contract {
-            continue;
-        }
+        let has_contract = project.agents.iter().any(|a| a == agent_id)
+            || active_record.unwrap_or(false);
         for rules_rel in &dirs {
             let dir = Path::new(&project.path).join(rules_rel);
             let file = dir.join(&file_name);
             let existing = fs::read_to_string(&file).unwrap_or_default();
-            if content.is_empty() {
+            let remove_stale = content.is_empty() || !has_contract;
+            if remove_stale {
+                // 人设/技能已移除，或这个项目不再给该 Agent 注入契约时，把
+                // 之前生成的常驻规则文件删掉，不能在项目根目录留下过期内容。
                 if existing.contains(PERSONA_RULE_MARKER) && fs::remove_file(&file).is_ok() {
                     written += 1;
                 }
@@ -1641,6 +1655,31 @@ pub fn purge_persona_rules(project: &Project) -> usize {
                 if fs::remove_file(file).is_ok() {
                     removed += 1;
                 }
+            }
+        }
+    }
+    removed
+}
+
+/// 删除某个项目里为指定 Agent 生成的人设规则文件（不动契约段落）。
+/// 用于「移除契约 / 移除 Agent」时同步清掉项目根目录残留的人设 Markdown。
+pub fn purge_persona_rules_for_agent(project: &Project, agent_id: &str) -> usize {
+    let mut dirs: Vec<String> = Vec::new();
+    for profile in crate::agent_profiles::all() {
+        for rel in profile.project_rules {
+            if !dirs.contains(&rel) {
+                dirs.push(rel);
+            }
+        }
+    }
+    let mut removed = 0usize;
+    for rel in dirs {
+        for ext in ["md", "mdc"] {
+            let file = Path::new(&project.path)
+                .join(&rel)
+                .join(format!("logtrace-persona-{}.{ext}", paths::safe_name(agent_id)));
+            if fs::remove_file(file).is_ok() {
+                removed += 1;
             }
         }
     }

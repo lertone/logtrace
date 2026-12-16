@@ -478,8 +478,10 @@ pub fn install_claude_hooks() -> Result<HookInstallResult, String> {
     fs::create_dir_all(paths::hooks_dir()).map_err(|e| format!("创建 hooks 目录失败：{e}"))?;
     let bash_script = paths::hooks_dir().join("claude_bash_guard.ps1");
     let write_script = paths::hooks_dir().join("claude_write_guard.ps1");
-    fs::write(&bash_script, BASH_GUARD).map_err(|e| format!("写入守卫脚本失败：{e}"))?;
-    fs::write(&write_script, WRITE_GUARD).map_err(|e| format!("写入守卫脚本失败：{e}"))?;
+    crate::platform::write_script(&bash_script, BASH_GUARD)
+        .map_err(|e| format!("写入守卫脚本失败：{e}"))?;
+    crate::platform::write_script(&write_script, WRITE_GUARD)
+        .map_err(|e| format!("写入守卫脚本失败：{e}"))?;
 
     let settings_path = claude_dir.join("settings.json");
     let mut settings: serde_json::Value = if settings_path.exists() {

@@ -70,7 +70,7 @@ fn write_script() -> Result<PathBuf, String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("创建脚本目录失败：{e}"))?;
     }
-    std::fs::write(&path, include_str!("ide_dispatch.ps1"))
+    crate::platform::write_script(&path, include_str!("ide_dispatch.ps1"))
         .map_err(|e| format!("写入 IDE 派单脚本失败：{e}"))?;
     Ok(path)
 }

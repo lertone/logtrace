@@ -689,7 +689,7 @@ pub fn open_companion_firewall(window: tauri::WebviewWindow) -> Result<String, S
         let script = format!(
             "$name = 'Log Trace Companion ({port})'\nRemove-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue\nNew-NetFirewallRule -DisplayName $name -Direction Inbound -LocalPort {port} -Protocol TCP -Action Allow -Profile Private\nWrite-Host 'Log Trace 防火墙规则已添加' -ForegroundColor Green\nStart-Sleep -Seconds 2\n"
         );
-        fs::write(&script_path, script).map_err(|e| format!("写入防火墙脚本失败：{e}"))?;
+        crate::platform::write_script(&script_path, &script).map_err(|e| format!("写入防火墙脚本失败：{e}"))?;
         let escaped = script_path.to_string_lossy().replace('\'', "''");
         let mut cmd = std::process::Command::new("powershell");
         cmd.args([
@@ -1475,7 +1475,8 @@ fn run_todo_inner(
             "todo-{stem}.{}",
             crate::platform::script_extension()
         ));
-        fs::write(&script_path, script).map_err(|e| format!("写入执行脚本失败：{e}"))?;
+        crate::platform::write_script(&script_path, &script)
+            .map_err(|e| format!("写入执行脚本失败：{e}"))?;
         if let Err(error) =
             spawn_system_terminal(&script_path, &format!("Log Trace · {}", agent.name), &project.path)
         {
@@ -3780,6 +3781,8 @@ pub fn delete_persona_pool(pool_id: String) -> Result<(), String> {
     for agent in agents {
         crate::injector::refresh_agent_context_fast(&agent);
     }
+    // 删除人设池后做一次全量清扫，确保项目根目录不残留已失效的人设规则文件。
+    refresh_all_contracts_async();
     Ok(())
 }
 
@@ -3793,6 +3796,7 @@ pub fn assign_persona_pool(
     // contracts. It only rewrites global persona/skill surfaces and project
     // rules for projects that already have a Log Trace contract.
     crate::injector::refresh_agent_context_fast(&agent_id);
+    refresh_all_contracts_async();
     views
 }
 
@@ -3849,6 +3853,8 @@ pub fn delete_skill(id: String) -> Result<(), String> {
     for agent in agents {
         crate::injector::refresh_agent_context_fast(&agent);
     }
+    // 技能删除后全量清扫：移除原生 skills 副本、技能索引与残留的规则文件。
+    refresh_all_contracts_async();
     Ok(())
 }
 
@@ -3860,6 +3866,7 @@ pub fn assign_skill_agent(
 ) -> Result<SkillView, String> {
     let saved = crate::skills::assign(&id, &agent_id, attached)?;
     crate::injector::refresh_agent_context_fast(&agent_id);
+    refresh_all_contracts_async();
     Ok(saved)
 }
 
@@ -3916,6 +3923,7 @@ pub fn save_pool_persona(
 pub fn delete_pool_persona(pool_id: String, name: String) -> Result<(), String> {
     personas::delete_pool_file(&pool_id, &name)?;
     refresh_pool_agents(&pool_id);
+    refresh_all_contracts_async();
     Ok(())
 }
 

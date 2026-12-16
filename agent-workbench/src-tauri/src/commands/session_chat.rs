@@ -781,6 +781,16 @@ fn warm_key(agent_id: &str, session_id: &str) -> String {
     format!("{agent_id}|{session_id}")
 }
 
+/// 结束常驻进程连同它拉起的 CLI 子进程（Windows 上 `cmd /C xxx.cmd` 会多一层进程）。
+fn kill_warm_process(warm: &WarmSession) {
+    if let Ok(mut child) = warm.child.lock() {
+        let pid = child.id().to_string();
+        if !crate::platform::kill_process_tree(&pid) {
+            let _ = child.kill();
+        }
+    }
+}
+
 fn warm_write(warm: &WarmSession, value: &serde_json::Value) -> Result<(), String> {
     let mut stdin = warm.stdin.lock().map_err(|_| "常驻进程输入已关闭")?;
     let mut line = serde_json::to_string(value).map_err(|e| format!("序列化消息失败：{e}"))?;
@@ -919,7 +929,7 @@ fn warm_spawn(
             let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
                 continue;
             };
-            warm_handle(reader.as_ref(), value);
+            warm_handle(&reader, value);
         }
         warm_exit(&reader);
     });
@@ -938,7 +948,7 @@ fn warm_spawn(
             20_000,
         );
         if let Err(error) = init {
-            let _ = warm.child.lock().map(|mut c| c.kill());
+            kill_warm_process(&warm);
             return Err(error);
         }
         let _ = warm_notify(&warm, "initialized", serde_json::json!({}));
@@ -968,7 +978,7 @@ fn warm_spawn(
                 .lock()
                 .unwrap()
                 .retain(|_, item| !Arc::ptr_eq(item, &reaper));
-            let _ = reaper.child.lock().map(|mut c| c.kill());
+            kill_warm_process(&reaper);
             let _ = key;
             break;
         }
@@ -1143,7 +1153,7 @@ fn codex_item_label(item: &serde_json::Value) -> String {
     }
 }
 
-fn warm_handle(warm: &WarmSession, value: serde_json::Value) {
+fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {
     let method = value
         .get("method")
         .and_then(|m| m.as_str())
@@ -1237,7 +1247,9 @@ fn warm_handle(warm: &WarmSession, value: serde_json::Value) {
         .and_then(|t| t.as_str())
         .unwrap_or("")
         .to_string();
-    let mut finished = false;
+    let finished = typ == "result";
+    let mut learned: Option<String> = None;
+    let mut next_thread: Option<String> = None;
     {
         let Ok(mut state) = warm.state.lock() else {
             return;
@@ -1262,10 +1274,26 @@ fn warm_handle(warm: &WarmSession, value: serde_json::Value) {
             &mut active.usage,
         );
         active.last_activity = now_millis();
-        finished = typ == "result";
         if finished && !active.session_out.trim().is_empty() {
-            state.thread_id = active.session_out.clone();
+            next_thread = Some(active.session_out.clone());
+            // CLI 返回的 session id 与发起时指定的不同时，把新 id 也登记到
+            // 同一常驻进程，避免下一条消息误开新进程（白等启动 + 多占内存）。
+            if active.session_out != active.lock_session {
+                learned = Some(active.session_out.clone());
+            }
         }
+    }
+    if let Some(id) = next_thread {
+        if let Ok(mut state) = warm.state.lock() {
+            state.thread_id = id;
+        }
+    }
+    if let Some(id) = learned {
+        warms()
+            .lock()
+            .unwrap()
+            .entry(warm_key(&warm.agent_id, &id))
+            .or_insert_with(|| Arc::clone(warm));
     }
     if finished {
         warm_finish(warm, None);
@@ -1434,7 +1462,7 @@ fn run_chat_warm(
                         .unwrap_or(0)
                 };
                 if idle > SILENT_TIMEOUT_SECS * 1000 {
-                    let _ = warm.child.lock().map(|mut child| child.kill());
+                    kill_warm_process(&warm);
                     warm_finish(
                         &warm,
                         Some(format!(
@@ -1490,7 +1518,7 @@ pub fn stop_session_chat(run_id: String) -> Result<(), String> {
         // 会话 id 重新拉起并恢复上下文），所以这里统一回收进程。
         if let Some(key) = running.warm.clone() {
             if let Some(warm) = warms().lock().unwrap().remove(&key) {
-                let _ = warm.child.lock().unwrap().kill();
+                kill_warm_process(&warm);
             }
         }
         let _ = running.child.lock().unwrap().kill();

@@ -9,6 +9,8 @@ pub fn remove_contract(project_id: String, agent_id: String) -> Result<Injection
         p.agents.retain(|id| id != &agent_id);
     }
     projects::save_projects(&all)?;
+    // 契约移除了，Log Trace 之前写进项目根目录的人设规则文件也要一并删掉。
+    injector::purge_persona_rules_for_agent(&project, &agent_id);
     Ok(record)
 }
 
@@ -28,6 +30,8 @@ pub fn remove_all_contracts(project_id: String) -> Result<usize, String> {
         p.agents.clear();
     }
     projects::save_projects(&all)?;
+    // 清掉所有曾为该 Agent 生成的人设规则文件，避免项目根目录残留 logtrace-persona-*.md。
+    injector::purge_persona_rules(&project);
     Ok(removed)
 }
 

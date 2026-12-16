@@ -283,6 +283,24 @@ pub fn script_extension() -> &'static str {
     }
 }
 
+/// 写启动脚本。Windows PowerShell 5.1 读取无 BOM 的 .ps1 时按系统 ANSI
+/// （中文系统是 GBK）解码，脚本里的中文会乱码甚至报「字符串缺少终止符」，
+/// 所以 .ps1 一律带 UTF-8 BOM 写盘；其他脚本保持原样。
+pub fn write_script(path: &Path, content: &str) -> std::io::Result<()> {
+    let is_ps1 = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("ps1"))
+        .unwrap_or(false);
+    if !is_ps1 {
+        return std::fs::write(path, content);
+    }
+    let mut bytes = Vec::with_capacity(content.len() + 3);
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(content.as_bytes());
+    std::fs::write(path, bytes)
+}
+
 /// 生成任务启动脚本所需的跨平台参数。
 pub struct LauncherSpec<'a> {
     pub exe: &'a str,
