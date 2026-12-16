@@ -1976,10 +1976,101 @@ fn warm_spawn(
         let _ = warm_notify(&warm, "initialized", serde_json::json!({}));
     }
 
+    // OpenCode / Copilot 的 ACP 握手：先 initialize，再恢复已有会话（session/load
+    // 会把历史作为通知重放回来，此时还没有活跃回合，会被忽略），否则新建会话。
+    if is_acp_agent(agent_id) {
+        let init = warm_request(
+            &warm,
+            "initialize",
+            serde_json::json!({
+                "protocolVersion": 1,
+                "clientInfo": {
+                    "name": "logtrace",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                // 文件读写与终端都由 CLI 自己处理，不把权限交给客户端。
+                "clientCapabilities": {
+                    "fs": {"readTextFile": false, "writeTextFile": false},
+                    "terminal": false,
+                },
+            }),
+            20_000,
+        );
+        if let Err(error) = init {
+            kill_warm_process(&warm);
+            return Err(error);
+        }
+        let mut resumed = false;
+        // 草稿会话（空 id 或新建）的模型偏好记在 `agent|` 下；已有会话按会话 id 记。
+        let pref_sid = if fresh || session_id.trim().is_empty() {
+            String::new()
+        } else {
+            session_id.to_string()
+        };
+        if !fresh && !session_id.trim().is_empty() {
+            if let Ok(value) = warm_request(
+                &warm,
+                "session/load",
+                serde_json::json!({
+                    "sessionId": session_id,
+                    "cwd": cwd,
+                    "mcpServers": [],
+                }),
+                60_000,
+            ) {
+                resumed = true;
+                apply_acp_model(&warm, session_id, &pref_sid, &value);
+            }
+        }
+        if !resumed {
+            match warm_request(
+                &warm,
+                "session/new",
+                serde_json::json!({"cwd": cwd, "mcpServers": []}),
+                60_000,
+            ) {
+                Ok(value) => {
+                    let new_id = value
+                        .get("sessionId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if new_id.is_empty() {
+                        kill_warm_process(&warm);
+                        return Err("ACP 会话没有返回 session id".into());
+                    }
+                    if let Ok(mut state) = warm.state.lock() {
+                        state.thread_id = new_id.clone();
+                    }
+                    apply_acp_model(&warm, &new_id, &pref_sid, &value);
+                }
+                Err(error) => {
+                    kill_warm_process(&warm);
+                    return Err(error);
+                }
+            }
+        }
+    }
+
     warms()
         .lock()
         .unwrap()
         .insert(warm_key(agent_id, session_id), Arc::clone(&warm));
+    // 新建会话时 CLI 在握手阶段才给出真实 session id：登记别名，下一条消息能命中同一进程。
+    if is_acp_agent(agent_id) {
+        let real_id = warm
+            .state
+            .lock()
+            .map(|state| state.thread_id.clone())
+            .unwrap_or_default();
+        if !real_id.is_empty() && real_id != session_id {
+            warms()
+                .lock()
+                .unwrap()
+                .entry(warm_key(agent_id, &real_id))
+                .or_insert_with(|| Arc::clone(&warm));
+        }
+    }
 
     // 空闲回收线程：没有正在跑的回合就关掉，下次消息再按需拉起。
     let reaper = Arc::clone(&warm);
@@ -2009,6 +2100,18 @@ fn warm_spawn(
     Ok(warm)
 }
 
+/// 每个会话一把创建锁：打开模型列表和发送消息可能同时要求拉起同一个
+/// 常驻进程，串行化后第二个调用直接复用它，不会出现两个 CLI 抢同一个会话。
+fn spawn_lock(key: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(key.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
 fn warm_get_or_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
@@ -2018,6 +2121,8 @@ fn warm_get_or_spawn(
     fresh: bool,
 ) -> Result<Arc<WarmSession>, String> {
     let key = warm_key(agent_id, session_id);
+    let lock = spawn_lock(&key);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let existing = warms().lock().unwrap().get(&key).cloned();
     if let Some(warm) = existing {
         let alive = matches!(warm.child.lock().unwrap().try_wait(), Ok(None));
