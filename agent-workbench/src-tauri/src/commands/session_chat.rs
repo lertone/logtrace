@@ -1580,6 +1580,126 @@ fn codex_models_info(warm: &WarmSession, sid: &str, models: &[ModelOption]) -> S
     }
 }
 
+/// OpenCode 把模型调用错误只写进自己的日志（ACP 通道什么都不发）。这里记录
+/// 本轮开始前的日志长度，回合进行中只看新增部分，发现 stream error 就尽快
+/// 把真实原因反馈给界面，而不是干等静默超时。
+fn opencode_log_path() -> PathBuf {
+    paths::home()
+        .join(".local")
+        .join("share")
+        .join("opencode")
+        .join("log")
+        .join("opencode.log")
+}
+
+fn opencode_log_len() -> u64 {
+    fs::metadata(opencode_log_path()).map(|meta| meta.len()).unwrap_or(0)
+}
+
+/// 从 OpenCode 日志文本里找某个会话的主模型调用失败行；标题生成之类的
+/// 辅助小请求（small=true / agent=title）失败不算主回合失败。
+fn parse_opencode_stream_error(text: &str, session_id: &str) -> Option<String> {
+    let needle = format!("session.id={session_id}");
+    for line in text.lines() {
+        if !line.contains("message=\"stream error\"") || !line.contains(&needle) {
+            continue;
+        }
+        if line.contains("small=true") || line.contains("agent=title") {
+            continue;
+        }
+        let detail = line
+            .split("error.error=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("")
+            .trim();
+        if !detail.is_empty() {
+            return Some(detail.chars().take(240).collect());
+        }
+    }
+    None
+}
+
+fn opencode_new_stream_error(mark: u64, session_id: &str) -> Option<String> {
+    if session_id.trim().is_empty() {
+        return None;
+    }
+    let path = opencode_log_path();
+    let len = fs::metadata(&path).ok()?.len();
+    if len <= mark {
+        return None;
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(&path).ok()?;
+    let start = mark.max(len.saturating_sub(256 * 1024));
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(256 * 1024).read_to_end(&mut bytes).ok()?;
+    parse_opencode_stream_error(&String::from_utf8_lossy(&bytes), session_id)
+}
+
+fn acp_models_info(warm: &WarmSession, agent_id: &str, sid: &str) -> SessionModelInfo {
+    let cfg = warm
+        .acp_model
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default();
+    let mut models = cfg.options;
+    if agent_id == "opencode" {
+        // OpenCode 自带的 `opencode/*` 免费模型经常触发 Free usage limit reached；
+        // 标注说明并把用户自己配置的 provider（DashScope / OpenRouter 等）排前面。
+        for item in models.iter_mut() {
+            if item.value.starts_with("opencode/") && item.description.trim().is_empty() {
+                item.description =
+                    "OpenCode 免费模型：额度受限时会返回 Free usage limit reached，无法回复"
+                        .to_string();
+            }
+        }
+        models.sort_by_key(|item| item.value.starts_with("opencode/"));
+    }
+    let selected = cfg.current.clone();
+    let current = models
+        .iter()
+        .find(|item| item.value == selected)
+        .map(|item| item.label.clone())
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or_else(|| {
+            if !selected.trim().is_empty() {
+                selected.clone()
+            } else {
+                model_pref(agent_id, sid).unwrap_or_else(|| "默认".to_string())
+            }
+        });
+    let note = if models.len() == 1 {
+        "当前账号或配置只提供一个模型".to_string()
+    } else if models.is_empty() {
+        "这个 Agent 没有提供可切换的模型".to_string()
+    } else {
+        String::new()
+    };
+    SessionModelInfo {
+        agent_id: agent_id.to_string(),
+        current,
+        selected,
+        models,
+        note,
+        editable: true,
+    }
+}
+
+fn live_warm(agent_id: &str, session_id: &str) -> Option<Arc<WarmSession>> {
+    let key = warm_key(agent_id, session_id);
+    let warm = warms().lock().unwrap().get(&key).cloned()?;
+    let alive = matches!(warm.child.lock().unwrap().try_wait(), Ok(None));
+    if alive {
+        Some(warm)
+    } else {
+        None
+    }
+}
+
+fn session_is_busy(agent_id: &str, session_id: &str) -> bool {
 fn warm_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
