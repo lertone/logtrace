@@ -143,7 +143,7 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 ## 5. 协作约定
 
 - 注释、提交说明、界面文案用中文。
-- 用户要求：**暂时不要 commit / push**，先本地开发。
+- 提交 / 推送按用户指令执行；本仓库的 pre-commit 守卫限制 150 行 / 10 文件，大改动需拆成小提交，推送需 `LOGTRACE_ALLOW_PUSH=1`（或走工作台受控推送）。
 - 手机端改动一律真机验证（USB + adb），测试完把输入法切回用户原来的（百度输入法）。
 - 收尾必须跑：`cargo test --lib`、`npm run build`、`npm test`、`npx playwright test`、
   `cd mobile-app && npx tsc --noEmit`。
