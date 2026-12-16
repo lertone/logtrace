@@ -29,6 +29,8 @@ npm test                              # Vitest 单元测试
 npm run e2e                           # Playwright 浏览器冒烟（需 1420 空闲，会自己起 VITE_E2E 服务）
 cd src-tauri && cargo check           # Rust 编译检查
 cd src-tauri && cargo test --lib      # Rust 单测（61 项，含会话尾部读取、派单阶段与守卫开关）
+npm run tauri build                   # 构建桌面端（NSIS + MSI）
+npm run install:local                 # 把刚构建的 NSIS 静默覆盖安装到本机并重启（改完桌面端必跑）
 
 # 手机
 cd mobile-app
@@ -45,7 +47,7 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell am start -n com.agentledger.logtrace/.MainActivity
 ```
 
-## 3. 当前进度（截至 2026-12-15，0.13.0）
+## 3. 当前进度（截至 2026-12-16，0.13.5）
 
 已完成：
 - **P2 手机端**：扫码配对、概览、项目、待办启停、通知、速记、主屏小组件；会话扫描 +
@@ -64,9 +66,17 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 - **对话附件**：对话面板是 rawPaths 拖放区，拖进来的文件保留原路径、只作为待发送附件，
   不会落到 `drop_paths` 被记成账本附件或新项目。
 - **进度图口径**：没有 diff 行数的项目按天记录条数绘制，Y 轴自动放大，图下写明口径。
-- **常驻会话进程（0.13.0）**：Claude 用 `--input-format stream-json`、Codex 用
-  `app-server`，同一会话复用进程；空闲 15 分钟回收，停止按钮会杀进程、下次按会话 id 恢复。
-  对话入口只剩 claude-code / codex。
+- **常驻会话进程（0.13.0，0.13.5 扩展）**：Claude 用 `--input-format stream-json`、Codex 用
+  `app-server`，OpenCode 用 `opencode acp`、Copilot 用 `copilot --acp`（ACP 协议，握手后
+  `session/load` 恢复、`session/new` 新建、`session/prompt` 多轮复用同一进程）。同一会话复用
+  进程；空闲 15 分钟回收，停止按钮会杀进程、下次按会话 id 恢复。桌面与手机对话入口为
+  claude-code / codex / opencode / copilot-cli 四个。
+- **会话内切换模型（0.13.5）**：对话输入框上方可选模型，桌面与手机共用 companion 的
+  `/companion/v1/chat/models`（读）与 `/companion/v1/chat/model`（切）。Claude 走
+  `set_model` 控制请求 / `--model`，Codex 走 `model/list` + `turn/start.model`，OpenCode /
+  Copilot 走 ACP `session/set_config_option`；偏好存 `~/.agent-ledger/session-models.json`。
+  OpenCode 的 `opencode/*` 免费模型会返回 `Free usage limit reached` 且 ACP 不报错，
+  后端通过 OpenCode 日志在几秒内失败并自动清掉失效偏好（见 `opencode_new_stream_error`）。
 - **公共中继（0.13.0）**：`relay-worker/` 是 Cloudflare Worker + Durable Object；桌面端
   WebSocket 连出，手机把中继地址当普通 companion 地址用。请求/响应本来就是端到端加密，
   中继只转发密文。**0.13.1 起默认公共中继改走自有服务器的多租户 Node 中继**
@@ -121,6 +131,14 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
     否则服务端快照一回就把没同步的速记抹掉，看起来像丢失。
 15. **中继只转发密文**：`relay-worker` 不要加任何解密/落盘逻辑；房间口令放 URL 里是因为
     手机只能配一个 baseURL，真正的安全来自 companion 的签名 + 加密。
+16. **本机新版要真的装进 `%LOCALAPPDATA%\Log Trace`**：桌面与开始菜单快捷方式都指向
+    `C:\Users\HP\AppData\Local\Log Trace\Log Trace.exe`；只跑 `npm run tauri build` 只会更新
+    `src-tauri\target\release\Log Trace.exe` 和 `bundle\`，用户点快捷方式看到的还是旧版。
+    每次改完桌面端并构建后必须执行 `agent-workbench` 下的 `npm run install:local`
+    （会关闭运行中的 Log Trace、静默安装最新 NSIS 包、校验版本并重启安装版）。
+    若运行的 Log Trace 是以管理员身份启动的，安装器会报
+    「Insufficient permissions to close Log Trace」，需要提权结束进程或让用户先从托盘退出；
+    所以也不要用管理员终端长期运行它。
 
 ## 5. 协作约定
 

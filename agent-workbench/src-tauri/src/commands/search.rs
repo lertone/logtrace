@@ -13,6 +13,12 @@ pub struct SearchHit {
     pub agent_id: String,
     pub source: String,
     pub project_id: String,
+    /// 待办命中时的 id，便于搜索结果直接定位/打开对应待办。
+    #[serde(default)]
+    pub todo_id: String,
+    /// 账本命中时的 id，便于搜索结果直接定位/打开对应记录。
+    #[serde(default)]
+    pub entry_id: String,
 }
 
 fn contains(haystack: &str, needle: &str) -> bool {
@@ -56,6 +62,8 @@ pub(crate) fn global_search_blocking(query: &str, limit: usize) -> Vec<SearchHit
                 agent_id: String::new(),
                 source: String::new(),
                 project_id: project.id.clone(),
+                todo_id: String::new(),
+                entry_id: String::new(),
             });
         }
     }
@@ -72,6 +80,8 @@ pub(crate) fn global_search_blocking(query: &str, limit: usize) -> Vec<SearchHit
                 agent_id: String::new(),
                 source: String::new(),
                 project_id: String::new(),
+                todo_id: todo.id.clone(),
+                entry_id: String::new(),
             });
         }
         if hits.len() >= limit {
@@ -91,6 +101,8 @@ pub(crate) fn global_search_blocking(query: &str, limit: usize) -> Vec<SearchHit
                 agent_id: entry.agent.clone(),
                 source: String::new(),
                 project_id: String::new(),
+                todo_id: String::new(),
+                entry_id: entry.id.clone(),
             });
         }
         if hits.len() >= limit {
@@ -98,7 +110,11 @@ pub(crate) fn global_search_blocking(query: &str, limit: usize) -> Vec<SearchHit
         }
     }
 
-    let sessions = sessions::scan();
+    // 只返回能在对话窗口里直接续聊的会话，避免命中无法打开的其它产品会话。
+    let sessions: Vec<_> = sessions::scan()
+        .into_iter()
+        .filter(|session| crate::commands::is_chattable(&session.agent_id))
+        .collect();
     for session in &sessions {
         if hits.len() >= limit {
             return hits;
@@ -116,20 +132,35 @@ pub(crate) fn global_search_blocking(query: &str, limit: usize) -> Vec<SearchHit
             agent_id: session.agent_id.clone(),
             source: session.source.clone(),
             project_id: String::new(),
+            todo_id: String::new(),
+            entry_id: String::new(),
         });
     }
 
-    // 会话正文：只读最近 30 个有内容的 Claude 会话，单个最多看 80 条，
-    // 避免搜索框把整台机器的日志翻一遍。
+    // 会话正文：JSONL 会话看最近 30 个，OpenCode / Copilot 等数据库会话看最近 24 个，
+    // 单条最多扫 40-80 条消息，避免搜索框把整台机器的日志翻一遍。
+    let mut jsonl_scanned = 0usize;
+    let mut db_scanned = 0usize;
     for session in sessions
         .iter()
-        .filter(|s| s.source.ends_with(".jsonl") && s.message_count > 0)
-        .take(30)
+        .filter(|s| s.message_count > 0 && !s.source.is_empty())
     {
         if hits.len() >= limit {
             break;
         }
-        let messages = sessions::read_messages(session, 80);
+        let is_jsonl = session.source.ends_with(".jsonl");
+        if is_jsonl && jsonl_scanned >= 30 {
+            continue;
+        }
+        if !is_jsonl && db_scanned >= 24 {
+            continue;
+        }
+        if is_jsonl {
+            jsonl_scanned += 1;
+        } else {
+            db_scanned += 1;
+        }
+        let messages = sessions::read_messages(session, if is_jsonl { 80 } else { 40 });
         if let Some(message) = messages.iter().find(|m| contains(&m.text, &needle)) {
             hits.push(SearchHit {
                 kind: "session".into(),
@@ -140,6 +171,8 @@ pub(crate) fn global_search_blocking(query: &str, limit: usize) -> Vec<SearchHit
                 agent_id: session.agent_id.clone(),
                 source: session.source.clone(),
                 project_id: String::new(),
+                todo_id: String::new(),
+                entry_id: String::new(),
             });
         }
     }

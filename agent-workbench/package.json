@@ -1,7 +1,7 @@
 {
   "name": "log-trace",
   "private": true,
-  "version": "0.13.4",
+  "version": "0.13.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,6 +12,7 @@
     "dev:e2e": "node scripts/e2e-dev.mjs",
     "e2e": "playwright test",
     "tauri": "tauri",
+    "install:local": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/install-local.ps1",
     "sync-version": "node ../scripts/sync-version.mjs"
   },
   "dependencies": {

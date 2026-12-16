@@ -1,6 +1,6 @@
 use super::*;
 use crate::sessions::ChatMessage;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 const CHAT_EVENT: &str = "session-chat";
 
 /// 支持在对话窗口里续聊的 Agent；桌面、手机与 companion 共用这一份白名单。
-/// 目前只保留有稳定流式协议的 Claude Code 与 Codex：两者都能以常驻进程
-/// 连续处理多轮，OpenCode / Copilot 暂时下线，等有等价协议再接回来。
+/// 四个 CLI 都走常驻会话进程：Claude Code 用 `stream-json`，Codex 用 `app-server`，
+/// OpenCode 与 Copilot 用 ACP（Agent Client Protocol）；同一个会话复用同一个进程
+/// 连续处理多轮，不再每条消息重启一次 CLI。
 pub fn is_chattable(agent_id: &str) -> bool {
     matches!(agent_id, "claude-code" | "codex")
 }
