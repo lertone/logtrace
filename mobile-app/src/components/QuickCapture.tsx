@@ -108,23 +108,77 @@ export function QuickCaptureFab() {
       show(kind === 'todo' ? '已离线保存待办，联网后同步' : '已离线速记，联网后同步', 'ok');
       return;
     }
-    setSaving(true);
-    try {
-      await api.capture(
+    // 先写入本地快照立刻反馈，再后台同步到电脑；失败时撤回这一条。
+    const now = new Date().toISOString();
+    const localId = kind === 'quick_note' ? `local-${Date.now()}` : `local-todo-${Date.now()}`;
+    const attachmentList = files.map((item) => ({
+      name: item.name,
+      path: item.path,
+      mime: '',
+      size: 0,
+      kind: 'file',
+    }));
+    if (kind === 'quick_note') {
+      patchSnapshot((current) => ({
+        ...current,
+        entries: [
+          {
+            id: localId,
+            kind: 'quick_note',
+            timestamp: now,
+            project: '',
+            agent: '',
+            summary: body,
+            versionTag: '',
+            filesTouched: [],
+            nextStep: '',
+            message: '',
+            content: body,
+            source: 'phone-optimistic',
+          },
+          ...current.entries,
+        ],
+      }));
+    } else if (project) {
+      patchSnapshot((current) => ({
+        ...current,
+        todos: [
+          {
+            id: localId,
+            project: project.name,
+            content: body,
+            attachments: attachmentList,
+            status: 'open',
+            createdAt: now,
+            updatedAt: now,
+            source: 'user',
+            ready: true,
+          },
+          ...current.todos,
+        ],
+      }));
+    }
+    setFiles([]);
+    setText('');
+    setOpen(false);
+    setSaving(false);
+    show(kind === 'todo' ? '已写入待办' : '已速记', 'ok');
+    api
+      .capture(
         kind === 'todo' ? project?.id || '' : '',
         body,
         kind,
         files.map((item) => ({ path: item.path })),
-      );
-      await refresh(true);
-      setFiles([]);
-      setOpen(false);
-      show(kind === 'todo' ? '已写入待办' : '已速记', 'ok');
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
-    } finally {
-      setSaving(false);
-    }
+      )
+      .then(() => refresh(true))
+      .catch((e) => {
+        patchSnapshot((current) => ({
+          ...current,
+          entries: current.entries.filter((entry) => entry.id !== localId),
+          todos: current.todos.filter((todo) => todo.id !== localId),
+        }));
+        show(e instanceof Error ? e.message : String(e), 'error');
+      });
   };
 
   return (

@@ -6,6 +6,7 @@ import type {
   ChatMessage,
   PersonaPoolView,
   SearchHit,
+  SessionModelInfo,
   SkillView,
   Snapshot,
 } from './types';
@@ -316,7 +317,7 @@ export class CompanionApi {
     });
   }
 
-  /** 上传手机上的附件到电脑；返回电脑上的绝对路径。 */
+  /** 上传手机上的附件到电脑；返回电脑上的绝对路径（旧版 JSON+base64 通道，作为回退）。 */
   uploadFile(name: string, base64: string) {
     return this.request<{ path: string; name: string; size: number }>(
       '/companion/v1/upload',

@@ -596,18 +596,21 @@ const DetailContext = createContext<{ open: (item: DetailItem) => void } | null>
 /** Global "read the full text" sheet used by truncated rows across screens. */
 export function DetailProvider({ children }: { children: ReactNode }) {
   const { api, palette } = useApp();
+  const { show } = useToast();
   const [item, setItem] = useState<DetailItem | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [newFiles, setNewFiles] = useState<PickedAttachment[]>([]);
   const [kept, setKept] = useState<Attachment[]>([]);
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const open = useCallback((next: DetailItem) => {
     setEditing(false);
     setDraft(next.text);
     setNewFiles([]);
     setKept(next.attachments ?? []);
+    setCopied(false);
     setError('');
     setItem(next);
   }, []);
@@ -617,8 +620,12 @@ export function DetailProvider({ children }: { children: ReactNode }) {
     if (!item) return;
     try {
       await Clipboard.setStringAsync(item.text);
+      // 详情是原生 Modal，根部的 toast 会被盖住：按钮自身也要立刻变成「已复制」。
+      setCopied(true);
+      show('已复制', 'ok');
+      setTimeout(() => setCopied(false), 1600);
     } catch {
-      // Clipboard is best effort.
+      show('复制失败，请长按文本手动复制', 'error');
     }
   };
 
@@ -733,10 +740,25 @@ export function DetailProvider({ children }: { children: ReactNode }) {
         <View style={styles.detailActions}>
           <Pressable
             onPress={() => void copy()}
-            style={[styles.detailBtn, { borderColor: palette.border }]}
+            style={[
+              styles.detailBtn,
+              { borderColor: copied ? palette.ok : palette.border },
+            ]}
           >
-            <Ionicons name="copy-outline" size={14} color={palette.muted} />
-            <Text style={{ color: palette.text, fontSize: 12, fontWeight: '600' }}>复制</Text>
+            <Ionicons
+              name={copied ? 'checkmark-circle-outline' : 'copy-outline'}
+              size={14}
+              color={copied ? palette.ok : palette.muted}
+            />
+            <Text
+              style={{
+                color: copied ? palette.ok : palette.text,
+                fontSize: 12,
+                fontWeight: '600',
+              }}
+            >
+              {copied ? '已复制' : '复制'}
+            </Text>
           </Pressable>
           {item?.onSave ? (
             <Pressable
