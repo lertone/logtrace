@@ -44,6 +44,13 @@ export default function SettingsScreen() {
     hosts,
     activeHostId,
     updateHost,
+    updateInfo,
+    updateChecking,
+    updateProgress,
+    updateInstalling,
+    updateError,
+    checkUpdate,
+    installUpdate,
   } = useApp();
   const [customOpen, setCustomOpen] = useState(false);
   const [customHex, setCustomHex] = useState(appearance.custom);
@@ -466,6 +473,87 @@ export default function SettingsScreen() {
           <Text style={[styles.hint, { color: palette.faint }]}>
             通知页显示待审批、待办执行完成、提交结果与安全事件；审批需要你确认后才会在电脑上执行。
           </Text>
+        </Card>
+
+        <Card style={{ marginTop: 12, gap: 10 }}>
+          <View style={styles.kv}>
+            <Text style={[styles.cardTitle, { color: palette.text }]}>应用更新</Text>
+            <Chip
+              label={updateInfo ? `发现 v${updateInfo.version}` : updateChecking ? '检查中…' : '自动检测'}
+              tone={updateInfo ? 'accent' : 'muted'}
+              icon={updateInfo ? 'arrow-up-circle-outline' : 'cloud-download-outline'}
+            />
+          </View>
+          <View style={styles.kv}>
+            <Text style={[styles.k, { color: palette.muted }]}>当前版本</Text>
+            <Text style={[styles.v, { color: palette.text }]}>
+              v{Constants.expoConfig?.version ?? '—'}
+              {Constants.nativeBuildVersion ? ` (${Constants.nativeBuildVersion})` : ''}
+            </Text>
+          </View>
+          {updateInfo ? (
+            <>
+              <Text style={[styles.hint, { color: palette.muted }]}>
+                新版本 v{updateInfo.version}
+                {updateInfo.size ? ` · ${(updateInfo.size / 1048576).toFixed(1)} MB` : ''}
+                {updateInfo.publishedAt ? ` · ${timeAgo(updateInfo.publishedAt)}` : ''}
+              </Text>
+              {updateInfo.notes.length > 0 ? (
+                <View style={{ gap: 3 }}>
+                  {updateInfo.notes.slice(0, 4).map((line) => (
+                    <Text key={line} style={[styles.hint, { color: palette.faint }]}>
+                      · {line}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+              <Btn
+                title={
+                  updateInstalling
+                    ? updateProgress != null
+                      ? `下载中 ${Math.round(updateProgress * 100)}%`
+                      : '正在下载安装包…'
+                    : '下载并安装新版本'
+                }
+                onPress={() => void installUpdate()}
+                disabled={updateInstalling}
+                icon="download-outline"
+              />
+              {updateInstalling && updateProgress != null ? (
+                <View
+                  style={{
+                    height: 4,
+                    borderRadius: 2,
+                    backgroundColor: palette.surface3,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <View
+                    style={{
+                      width: `${Math.round(updateProgress * 100)}%`,
+                      height: 4,
+                      backgroundColor: palette.accent,
+                    }}
+                  />
+                </View>
+              ) : null}
+            </>
+          ) : (
+            <Text style={[styles.hint, { color: palette.faint }]}>
+              已开启自动检查：启动 App 或回到前台时会自动抓取新版本；发现后一键下载并拉起系统安装。
+            </Text>
+          )}
+          {updateError ? (
+            <Text style={[styles.hint, { color: palette.muted }]}>{updateError}</Text>
+          ) : null}
+          <Btn
+            title={updateChecking ? '检查中…' : '检查新版本'}
+            onPress={() => void checkUpdate(true)}
+            disabled={updateChecking}
+            variant="ghost"
+            icon="refresh-outline"
+            small
+          />
         </Card>
 
         <Card style={{ marginTop: 12, gap: 8 }}>

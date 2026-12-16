@@ -1,6 +1,6 @@
 {
   "name": "mobile-app",
-  "version": "0.13.3",
+  "version": "0.13.4",
   "main": "index.js",
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
@@ -19,6 +19,7 @@
     "expo-file-system": "~58.0.18",
     "expo-font": "~58.0.12",
     "expo-haptics": "~58.0.8",
+    "expo-intent-launcher": "~58.0.3",
     "expo-linear-gradient": "~58.0.4",
     "expo-linking": "~58.0.17",
     "expo-notifications": "~58.1.11",

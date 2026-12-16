@@ -30,6 +30,13 @@ import {
   type ThemeMode,
 } from './theme';
 import { ACTIVE_HOST_KEY, HOSTS_KEY, SESSION_KEY, SNAPSHOT_KEY, WIDGET_TAB_KEY } from './keys';
+import {
+  checkForUpdate,
+  currentAppVersion,
+  downloadAndInstallApk,
+  manifestCandidatesFromSession,
+  type UpdateInfo,
+} from './update';
 
 const LEGACY_SESSION_KEY = 'logtrace.session.v1';
 const LEGACY_THEME_KEY = 'logtrace.theme.v1';
@@ -112,6 +119,14 @@ interface AppContextValue {
   /// Optimistically patch the cached snapshot (offline capture / status).
   patchSnapshot: (update: (snapshot: Snapshot) => Snapshot) => void;
   disconnect: () => Promise<void>;
+  /// 手机端自动更新：发现的新版本、检查/下载状态与安装入口。
+  updateInfo: UpdateInfo | null;
+  updateChecking: boolean;
+  updateProgress: number | null;
+  updateInstalling: boolean;
+  updateError: string;
+  checkUpdate: (manual?: boolean) => Promise<UpdateInfo | null>;
+  installUpdate: () => Promise<boolean>;
 }
 
 async function replayPending(client: CompanionApi, action: PendingAction) {
@@ -170,6 +185,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<PendingAction[]>([]);
   const [hosts, setHosts] = useState<HostProfile[]>([]);
   const [activeHostId, setActiveHostId] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateError, setUpdateError] = useState('');
+  const updateCheckingRef = useRef(false);
   const mounted = useRef(true);
   const snapshotRef = useRef<Snapshot | null>(null);
   const pendingRef = useRef<PendingAction[]>([]);
@@ -758,6 +779,76 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setError('');
   }, [api, hosts, activeHostId]);
 
+  const checkUpdate = useCallback(
+    async (manual = false): Promise<UpdateInfo | null> => {
+      if (Platform.OS !== 'android') {
+        if (manual) setUpdateError('当前平台请通过对应安装渠道更新');
+        return null;
+      }
+      if (updateCheckingRef.current) return null;
+      updateCheckingRef.current = true;
+      setUpdateChecking(true);
+      if (manual) setUpdateError('');
+      try {
+        const candidates = manifestCandidatesFromSession(
+          session?.baseUrl,
+          session?.altUrls ?? [],
+        );
+        const found = await checkForUpdate(candidates);
+        setUpdateInfo(found);
+        if (!found) {
+          setUpdateError(manual ? `当前已是最新版本 v${currentAppVersion()}` : '');
+          return null;
+        }
+        if (manual) setUpdateError(`发现新版本 v${found.version}`);
+        return found;
+      } catch {
+        setUpdateError(manual ? '检查更新失败，请检查网络后重试' : '');
+        return null;
+      } finally {
+        updateCheckingRef.current = false;
+        setUpdateChecking(false);
+      }
+    },
+    [session?.baseUrl, session?.altUrls],
+  );
+
+  const installUpdate = useCallback(async (): Promise<boolean> => {
+    if (!updateInfo || updateInstalling) return false;
+    setUpdateInstalling(true);
+    setUpdateProgress(null);
+    setUpdateError('');
+    try {
+      await downloadAndInstallApk(updateInfo, (fraction) => {
+        setUpdateProgress(fraction);
+      });
+      setUpdateError('安装包已下载完成，请在系统安装界面完成安装');
+      return true;
+    } catch (e) {
+      setUpdateError(e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      setUpdateInstalling(false);
+    }
+  }, [updateInfo, updateInstalling]);
+
+  // 启动后自动检测一次新版本；App 回到前台时再静默检测一次。
+  useEffect(() => {
+    if (Platform.OS !== 'android' || loading) return;
+    const timer = setTimeout(() => {
+      void checkUpdate(false);
+    }, 1800);
+    return () => clearTimeout(timer);
+  }, [loading, checkUpdate]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void checkUpdate(false);
+    });
+    return () => subscription.remove();
+  }, [checkUpdate]);
+
   const setAppearance = useCallback((patch: Partial<Appearance>) => {
     setAppearanceState((current) => {
       const next = { ...current, ...patch };
@@ -792,6 +883,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     queueAction,
     patchSnapshot,
     disconnect,
+    updateInfo,
+    updateChecking,
+    updateProgress,
+    updateInstalling,
+    updateError,
+    checkUpdate,
+    installUpdate,
   };
 
   return (

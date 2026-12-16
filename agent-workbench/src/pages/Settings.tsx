@@ -14,6 +14,7 @@ import {
   MonitorUp,
   Moon,
   Pipette,
+  QrCode,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -62,6 +63,15 @@ function fmtSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
+
+const pairCardStyle = {
+  padding: "12px 13px",
+  borderRadius: 12,
+  background: "var(--surface-2, rgba(255,255,255,0.04))",
+  border: "1px solid var(--border)",
+  display: "flex",
+  flexDirection: "column" as const,
+};
 
 function HelpTip({ text }: { text: string }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -269,6 +279,7 @@ export function Settings({
   const [relayBusy, setRelayBusy] = useState(false);
   const [officialRelay, setOfficialRelay] = useState(false);
   const [officialBusy, setOfficialBusy] = useState(false);
+  const [pairAdvancedOpen, setPairAdvancedOpen] = useState(false);
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [hooksBusy, setHooksBusy] = useState(false);
@@ -439,6 +450,29 @@ export function Settings({
         status.running
           ? `手机伴侣已启动：${status.urls[0] ?? `http://127.0.0.1:${status.port}`}`
           : "手机伴侣已关闭",
+      );
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setCompanionBusy(false);
+    }
+  };
+
+  const toggleCompanionLan = async () => {
+    if (companionBusy) return;
+    setCompanionBusy(true);
+    try {
+      const next = { ...draft, companionLan: !draft.companionLan };
+      const saved = await api.updateConfig(next);
+      setDraft(saved);
+      const status = await api.companionRestart();
+      setCompanion(status);
+      setDevices(await api.companionDevices());
+      notify(
+        status.running ? "ok" : "info",
+        saved.companionLan
+          ? "已开启局域网；重新生成二维码后手机可直连"
+          : "已关闭局域网（仅本机可访问）",
       );
     } catch (e) {
       notify("error", errText(e));
@@ -1630,174 +1664,209 @@ export function Settings({
               <section className="panel">
                 <div className="panel-head">
                   <div className="panel-title">
-                    <Smartphone size={14} /> 手机遥控器
+                    <Smartphone size={14} /> 手机配对
                   </div>
-                  <span className={`chip ${companion?.running ? "ok" : "muted"}`}>
-                    {companion
-                      ? companion.running
-                        ? `运行中 · :${companion.port}`
-                        : "已关闭"
-                      : "读取中…"}
-                  </span>
+                  <div className="row" style={{ gap: 6 }}>
+                    <span className={`chip ${companion?.running ? "ok" : "muted"}`}>
+                      {companion
+                        ? companion.running
+                          ? `伴侣运行中 · :${companion.port}`
+                          : "伴侣已关闭"
+                        : "读取中…"}
+                    </span>
+                    <span className={`chip ${remoteRelay?.connected ? "ok" : "muted"}`}>
+                      {remoteRelay?.connected
+                        ? "公共中继已连接"
+                        : remoteRelay?.url
+                          ? "公共中继连接中…"
+                          : "公共中继未配置"}
+                    </span>
+                  </div>
                 </div>
                 <div className="panel-body">
-                  <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
-                    手机只是遥控器：能看项目与待办、速记、启动/停止待办；Agent、账本和密钥都留在电脑。
-                    <HelpTip text="每台手机有独立密钥，请求经过 HMAC 签名和 AES-256-GCM 加密；中转服务器只转发密文。连接顺序：局域网 → Tailscale/WireGuard 组网地址 → 公共中继 / 自建中继。新用户零配置即可用内置公共中继；默认只监听 127.0.0.1，要在同一 Wi-Fi 走局域网需打开「允许局域网」并放行 Windows 防火墙。USB 调试可用 adb reverse tcp:8789 tcp:8789，手机地址填 http://127.0.0.1:8789。" />
-                  </p>
-                  {/* 三步向导：新用户只需要「生成二维码 → 手机扫 → 自动连」。 */}
                   <div
+                    className="row"
                     style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
-                      gap: 10,
-                      marginBottom: 12,
+                      gap: 12,
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      marginBottom: 14,
                     }}
                   >
-                    {[
-                      ["1", "生成二维码", "点下面的按钮"],
-                      ["2", "手机扫码", "Log Trace 首页 → 扫描桌面二维码"],
-                      ["3", "自动连上", "在家走局域网，异地走中继"],
-                    ].map(([step, title, hint]) => (
-                      <div
-                        key={step}
-                        style={{
-                          padding: "10px 12px",
-                          borderRadius: 10,
-                          background: "var(--surface-2, rgba(255,255,255,0.04))",
-                          display: "flex",
-                          gap: 8,
-                          alignItems: "flex-start",
-                        }}
-                      >
-                        <span
-                          style={{
-                            width: 20,
-                            height: 20,
-                            borderRadius: 10,
-                            background: "var(--accent, #5b8def)",
-                            color: "#fff",
-                            fontSize: 11,
-                            fontWeight: 700,
-                            display: "inline-flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            flex: "0 0 auto",
-                          }}
-                        >
-                          {step}
-                        </span>
-                        <div>
-                          <strong style={{ fontSize: 12.5 }}>{title}</strong>
-                          <div className="muted small" style={{ marginTop: 2, lineHeight: 1.6 }}>
-                            {hint}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="row" style={{ gap: 10, alignItems: "center", marginBottom: 8 }}>
                     <button
                       className="btn primary"
-                      style={{ padding: "10px 18px", fontSize: 13.5 }}
+                      style={{ padding: "11px 20px", fontSize: 14 }}
                       onClick={() => generatePairing()}
                       disabled={pairingBusy || !companion?.running}
                     >
-                      {pairingBusy ? "生成中…" : "生成配对二维码"}
+                      <QrCode size={15} />{" "}
+                      {pairingBusy ? "生成中…" : "生成配对二维码（含公共中继）"}
                     </button>
-                    <span className="muted small">
-                      {companion?.running
-                        ? companion.lan
-                          ? "伴侣运行中，局域网已开"
-                          : "伴侣运行中，但只监听本机（在高级设置里打开局域网）"
-                        : "伴侣未运行：先在高级设置里保存并重启"}
+                    <span className="muted small" style={{ lineHeight: 1.7, flex: "1 1 260px" }}>
+                      {!companion?.running
+                        ? "伴侣还没运行：在页面最下方「高级设置」里保存并重启伴侣即可。"
+                        : "手机打开 Log Trace → 扫上面的二维码，一次自动连上。在家走局域网，出门自动切公共中继，不需要填任何数据。"}
                     </span>
                   </div>
-                  <details className="pair-advanced" style={{ marginTop: 6 }}>
-                    <summary className="muted small" style={{ cursor: "pointer", padding: "6px 0" }}>
-                      高级设置：端口、局域网、组网地址、防火墙
-                    </summary>
-                  <div className="switch-row">
-                    <div>
-                      <strong style={{ fontSize: 12.5 }}>启用手机伴侣</strong>
-                      <div className="muted small" style={{ marginTop: 3, lineHeight: 1.7 }}>
-                        默认端口 {draft.companionPort}；关闭后手机立即无法连接。
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                      gap: 10,
+                    }}
+                  >
+                    {/* 局域网 */}
+                    <div style={pairCardStyle}>
+                      <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                        <strong style={{ fontSize: 13 }}>同一 Wi-Fi 局域网</strong>
+                        <span
+                          className={`chip ${
+                            companion?.running && companion.lan ? "ok" : "muted"
+                          }`}
+                        >
+                          {companion?.running && companion.lan ? "已开启" : "未开启"}
+                        </span>
+                      </div>
+                      <div className="muted small" style={{ lineHeight: 1.7, marginTop: 5 }}>
+                        {companion?.running && companion.lan
+                          ? (companion.urls.find(
+                              (url) =>
+                                !url.includes("127.0.0.1") && !url.includes("localhost"),
+                            ) ?? "等待获取局域网地址")
+                          : "只在家里的 Wi-Fi 有效，速度最快；出门自动走公共中继。"}
+                      </div>
+                      <div className="row" style={{ gap: 8, marginTop: 9, flexWrap: "wrap" }}>
+                        <button
+                          className="btn ghost sm"
+                          onClick={toggleCompanionLan}
+                          disabled={companionBusy}
+                        >
+                          {companionBusy
+                            ? "处理中…"
+                            : companion?.running && companion.lan
+                              ? "关闭局域网"
+                              : "开启局域网"}
+                        </button>
+                        {companion?.running && companion.lan ? (
+                          <button className="btn ghost sm" onClick={openFirewall}>
+                            放行防火墙
+                          </button>
+                        ) : null}
                       </div>
                     </div>
-                    <label className="check">
-                      <input
-                        type="checkbox"
-                        checked={draft.companionEnabled}
-                        onChange={(e) =>
-                          setDraft({ ...draft, companionEnabled: e.target.checked })
-                        }
-                      />
-                      启用
-                    </label>
-                  </div>
-                  <div className="config-grid" style={{ marginTop: 10 }}>
-                    <div className="field">
-                      <label>端口</label>
-                      <input
-                        className="input"
-                        type="number"
-                        value={draft.companionPort}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            companionPort: Number(e.target.value) || 8789,
-                          })
-                        }
-                      />
+
+                    {/* 公共中继 */}
+                    <div style={pairCardStyle}>
+                      <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                        <strong style={{ fontSize: 13 }}>异地公共中继</strong>
+                        <span className={`chip ${remoteRelay?.connected ? "ok" : "muted"}`}>
+                          {remoteRelay?.connected
+                            ? "已连接"
+                            : remoteRelay?.url
+                              ? "未连接"
+                              : "未配置"}
+                        </span>
+                      </div>
+                      <div className="muted small" style={{ lineHeight: 1.7, marginTop: 5 }}>
+                        零配置，不在同一 Wi-Fi 也能用。每台电脑独立房间（随机房间号 + 口令隔离），
+                        扫码自动带上，内容端到端加密。
+                      </div>
+                      <div className="row" style={{ gap: 8, marginTop: 9, flexWrap: "wrap" }}>
+                        <button
+                          className="btn primary sm"
+                          onClick={() => generatePairing()}
+                          disabled={pairingBusy || !companion?.running}
+                        >
+                          <QrCode size={12} /> 生成扫码
+                        </button>
+                        {remoteRelay?.url ? (
+                          <button
+                            className="btn ghost sm"
+                            onClick={() =>
+                              copyText(remoteRelay.url).then((ok) =>
+                                notify(
+                                  ok ? "ok" : "error",
+                                  ok
+                                    ? "已复制中继地址（手机可作为备用地址粘贴）"
+                                    : "复制失败",
+                                ),
+                              )
+                            }
+                          >
+                            复制地址
+                          </button>
+                        ) : null}
+                        <button
+                          className="btn ghost sm"
+                          onClick={async () => {
+                            setRelayBusy(true);
+                            try {
+                              const next = await api.remoteRelayRestart();
+                              setRemoteRelay(next);
+                              notify(
+                                "ok",
+                                next.url
+                                  ? "已重新发起连接，稍候片刻"
+                                  : "当前构建没有内置中继地址",
+                              );
+                              await refresh();
+                            } catch (e) {
+                              notify("error", errText(e));
+                            } finally {
+                              setRelayBusy(false);
+                            }
+                          }}
+                          disabled={relayBusy || !remoteRelay?.url}
+                        >
+                          {relayBusy ? "重连中…" : "重连"}
+                        </button>
+                      </div>
+                      {remoteRelay?.detail && !remoteRelay.connected ? (
+                        <div className="muted small" style={{ lineHeight: 1.6, marginTop: 7 }}>
+                          {remoteRelay.detail}
+                        </div>
+                      ) : null}
                     </div>
-                    <div className="field">
-                      <label>监听范围</label>
-                      <label className="check" style={{ minHeight: 34 }}>
-                        <input
-                          type="checkbox"
-                          checked={draft.companionLan}
-                          onChange={(e) =>
-                            setDraft({ ...draft, companionLan: e.target.checked })
-                          }
-                        />
-                        允许局域网访问（关闭时仅本机）
-                      </label>
-                    </div>
-                    <div className="field" style={{ gridColumn: "1 / -1" }}>
-                      <label>组网地址（Tailscale / WireGuard，可选）</label>
-                      <input
-                        className="input"
-                        value={draft.meshUrl}
-                        onChange={(e) =>
-                          setDraft({ ...draft, meshUrl: e.target.value })
-                        }
-                        placeholder="http://100.64.0.10:8789"
-                      />
-                      <span className="muted small" style={{ marginTop: 4, lineHeight: 1.6 }}>
-                        填电脑在 Tailscale/WireGuard 里的地址；会写进配对二维码，出门不经过中转。
-                      </span>
+
+                    {/* 组网与自建 */}
+                    <div style={pairCardStyle}>
+                      <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                        <strong style={{ fontSize: 13 }}>组网 / 自建中继</strong>
+                        <span
+                          className={`chip ${
+                            relay?.running || draft.meshUrl.trim() ? "ok" : "muted"
+                          }`}
+                        >
+                          {relay?.running
+                            ? "自建中继已连接"
+                            : draft.meshUrl.trim()
+                              ? "已填组网地址"
+                              : "未配置"}
+                        </span>
+                      </div>
+                      <div className="muted small" style={{ lineHeight: 1.7, marginTop: 5 }}>
+                        Tailscale / WireGuard 组网地址，或你自己的 SSH 中继服务器（可选，普通用户不用填）。
+                      </div>
+                      <div className="row" style={{ gap: 8, marginTop: 9, flexWrap: "wrap" }}>
+                        <button
+                          className="btn ghost sm"
+                          onClick={() => {
+                            setPairAdvancedOpen(true);
+                            setTimeout(
+                              () =>
+                                document
+                                  .getElementById("pair-advanced")
+                                  ?.scrollIntoView({ behavior: "smooth", block: "start" }),
+                              60,
+                            );
+                          }}
+                        >
+                          去配置
+                        </button>
+                      </div>
                     </div>
                   </div>
-                  <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
-                    <button
-                      className="btn primary sm"
-                      onClick={saveCompanion}
-                      disabled={companionBusy}
-                    >
-                      {companionBusy ? "重启中…" : "保存并重启伴侣"}
-                    </button>
-                    {draft.companionLan && (
-                      <button className="btn ghost sm" onClick={openFirewall}>
-                        放行防火墙
-                      </button>
-                    )}
-                  </div>
-                  {!draft.companionLan && (
-                    <p className="muted small" style={{ marginTop: 8 }}>
-                      当前仅本机可访问。手机要连接，请勾选「允许局域网访问」、保存并重启伴侣，再放行防火墙。
-                    </p>
-                  )}
-                  </details>
 
                   {pairing ? (
                     <div
@@ -1830,7 +1899,8 @@ export function Settings({
                             <strong style={{ fontSize: 15 }}>用手机 Log Trace 扫码</strong>
                             <p className="muted small" style={{ lineHeight: 1.8, margin: "6px 0" }}>
                               {new Date(pairing.expiresAt).toLocaleTimeString()}{" "}
-                              前有效，用一次即作废。扫完自动连上，地址和密钥都不用填。
+                              前有效，用一次即作废。这张二维码已包含公共中继地址，异地可直接用，
+                              扫完自动连上，地址和密钥都不用填。
                             </p>
                             <div className="muted small" style={{ lineHeight: 1.8 }}>
                               这次二维码包含：
@@ -1840,7 +1910,7 @@ export function Settings({
                                 </div>
                               ))}
                               <div style={{ marginTop: 6 }}>
-                                在家走局域网，异地自动切中继；顺序是 局域网 → 组网 → 中继。
+                                在家走局域网，异地自动切公共中继；顺序是 局域网 → 组网 → 中继。
                               </div>
                             </div>
                             <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: "wrap" }}>
@@ -1861,30 +1931,6 @@ export function Settings({
                                 收起
                               </button>
                             </div>
-                            <details style={{ marginTop: 8 }}>
-                              <summary className="muted small" style={{ cursor: "pointer" }}>
-                                查看配对码原文（扫码不方便时，复制粘贴到手机）
-                              </summary>
-                              <textarea
-                                readOnly
-                                value={pairing.qrPayload}
-                                onFocus={(event) => event.currentTarget.select()}
-                                style={{
-                                  width: "100%",
-                                  minHeight: 88,
-                                  marginTop: 6,
-                                  padding: 8,
-                                  borderRadius: 8,
-                                  border: "1px solid var(--border)",
-                                  background: "var(--surface-2, rgba(255,255,255,0.04))",
-                                  color: "var(--muted)",
-                                  fontSize: 11,
-                                  lineHeight: 1.6,
-                                  fontFamily: "var(--mono, monospace)",
-                                  resize: "vertical",
-                                }}
-                              />
-                            </details>
                           </div>
                         </>
                       ) : (
@@ -1927,32 +1973,19 @@ export function Settings({
                       )}
                     </div>
                   ) : null}
+                </div>
+              </section>
 
-                  {companion?.running ? (
-                    <div className="kv-row" style={{ marginTop: 12 }}>
-                      <span className="k">手机打开</span>
-                      <span className="v mono" style={{ wordBreak: "break-all" }}>
-                        {companion.lan
-                          ? // 取第一个真实地址：urls 已按可用性排序，末尾常是 WSL/Hyper-V 虚拟网卡。
-                            (companion.urls.find(
-                              (url) => !url.includes("127.0.0.1") && !url.includes("localhost"),
-                            ) ?? "—")
-                          : "仅本机访问；先勾选「允许局域网访问」"}
-                      </span>
-                    </div>
-                  ) : (
-                    <p className="muted small" style={{ marginTop: 10 }}>
-                      伴侣未运行。保存并重启后即可生成配对二维码。
-                    </p>
-                  )}
-
-                  <div className="divider" />
-                  <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
-                    <strong style={{ fontSize: 12.5 }}>已配对设备</strong>
-                    <span className="muted small">{devices.length} 台</span>
+              <section className="panel">
+                <div className="panel-head">
+                  <div className="panel-title">
+                    <Smartphone size={14} /> 已配对手机
                   </div>
+                  <span className="muted small">{devices.length} 台</span>
+                </div>
+                <div className="panel-body">
                   {activeDevice ? (
-                    <div className="kv-row" style={{ marginTop: 8 }}>
+                    <div className="kv-row">
                       <span className="k">手机当前链路</span>
                       <span className="v">{peerLabel(activeDevice.lastPeer)}</span>
                     </div>
@@ -2023,303 +2056,320 @@ export function Settings({
               </section>
 
               <section className="panel">
-                <div className="panel-head">
-                  <div className="panel-title">
-                    <Cloud size={14} /> 中继与远程访问
-                  </div>
-                  <div className="row" style={{ gap: 6 }}>
-                    {relay?.running ? <span className="chip ok">自建中继已连接</span> : null}
-                    <span className={`chip ${remoteRelay?.connected ? "ok" : "muted"}`}>
-                      {remoteRelay?.url
-                        ? remoteRelay.connected
-                          ? "公共中继已连接"
-                          : "公共中继连接中…"
-                        : "未配置公共中继"}
-                    </span>
-                  </div>
-                </div>
-                <div className="panel-body">
-                  <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
-                    新用户<strong>不需要填写任何数据</strong>：桌面首次启动会自动生成你的专属房间地址并连接内置公共中继，
-                    生成二维码时会自动带上。每台电脑一个独立房间，靠随机房间号 + 口令隔离，不同用户互不相通；
-                    不在同一 Wi-Fi 时走它，请求内容端到端加密，中继只转发密文。
-                  </p>
-                  <div className="kv-row">
-                    <span className="k">公共中继 · 零配置远程</span>
-                    <span className="v">
-                      {remoteRelay?.url
-                        ? remoteRelay.connected
-                          ? "已连接"
-                          : "未连接"
-                        : "当前构建未配置中继地址"}
-                    </span>
-                  </div>
-                  {remoteRelay?.detail ? (
-                    <p className="muted small" style={{ marginTop: 4 }}>
-                      {remoteRelay.detail}
-                    </p>
-                  ) : null}
-                  {remoteRelay?.url ? (
-                    <div className="row" style={{ marginTop: 8, gap: 8, flexWrap: "wrap" }}>
-                      <button
-                        className="btn ghost sm"
-                        onClick={() =>
-                          copyText(remoteRelay.url).then((ok) =>
-                            notify(
-                              ok ? "ok" : "error",
-                              ok ? "已复制中继地址（手机可作为备用地址粘贴）" : "复制失败",
-                            ),
-                          )
-                        }
-                      >
-                        复制中继地址
-                      </button>
-                      <span className="hint">
-                        扫码会自动带上这个地址，不用手动填；不在同一 Wi-Fi 时经中继转发，内容端到端加密。
-                      </span>
-                    </div>
-                  ) : null}
-                  <div
-                    className="row"
-                    style={{ marginTop: 8, gap: 8, flexWrap: "wrap", alignItems: "center" }}
+                <details
+                  id="pair-advanced"
+                  className="pair-advanced"
+                  open={pairAdvancedOpen}
+                  onToggle={(event) =>
+                    setPairAdvancedOpen((event.currentTarget as HTMLDetailsElement).open)
+                  }
+                >
+                  <summary
+                    style={{
+                      cursor: "pointer",
+                      padding: "10px 14px",
+                      fontSize: 13,
+                      fontWeight: 600,
+                    }}
                   >
-                    <button
-                      className="btn ghost sm"
-                      onClick={async () => {
-                        setRelayBusy(true);
-                        try {
-                          const next = await api.remoteRelayRestart();
-                          setRemoteRelay(next);
-                          notify(
-                            "ok",
-                            next.url ? "已重新发起连接，稍候片刻" : "当前构建没有内置中继地址",
-                          );
-                          await refresh();
-                        } catch (e) {
-                          notify("error", errText(e));
-                        } finally {
-                          setRelayBusy(false);
-                        }
-                      }}
-                      disabled={relayBusy || !remoteRelay?.url}
-                    >
-                      {relayBusy ? "重连中…" : remoteRelay?.connected ? "重连中继" : "重新连接"}
-                    </button>
-                    {remoteRelay?.url && !remoteRelay.connected ? (
-                      <span className="hint">长时间连不上时，可检查网络后点「重新连接」。</span>
-                    ) : null}
-                  </div>
-
-                  <div className="divider" />
-                  <details className="pair-advanced">
-                    <summary className="muted small" style={{ cursor: "pointer", padding: "6px 0" }}>
-                      高级：自建中继服务器 / 自定义中继地址（可选，新用户不用填）
-                    </summary>
+                    高级设置：伴侣端口、组网地址、自建中继 / 自定义中继地址（一般不用动）
+                  </summary>
+                  <div className="panel-body" style={{ paddingTop: 10 }}>
                     <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
-                      默认已经走上面的公共中继，下面全部留空即可。只有想用自己的服务器中转，
-                      或把公共中继换成自定义地址时，才需要填写和保存。
+                      默认已经走上面的公共中继，这里全部留空即可。只有想改端口、使用 Tailscale /
+                      WireGuard 组网、或换成自己的服务器中转时才需要配置。
                       <strong>这些设置只保存在这台电脑，不会写入安装包，也不会出现在其他用户的界面上。</strong>
                     </p>
-                    <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
-                      自建原理：桌面主动发起出站 SSH，不开放入站端口；服务器只转发密文，不保存请求体。
-                    </p>
-                  {officialRelay && !relay?.official && (
-                    <div className="switch-row" style={{ marginBottom: 10 }}>
+
+                    <strong style={{ fontSize: 12.5 }}>手机伴侣与局域网</strong>
+                    <div className="switch-row" style={{ marginTop: 8 }}>
                       <div>
-                        <strong style={{ fontSize: 12.5 }}>使用官方中继</strong>
-                        <div className="muted small" style={{ marginTop: 3 }}>
-                          一个开关，不需要填写服务器、端口或密钥。
+                        <strong style={{ fontSize: 12.5 }}>启用手机伴侣</strong>
+                        <div className="muted small" style={{ marginTop: 3, lineHeight: 1.7 }}>
+                          默认端口 {draft.companionPort}；关闭后手机立即无法连接。
                         </div>
                       </div>
+                      <label className="check">
+                        <input
+                          type="checkbox"
+                          checked={draft.companionEnabled}
+                          onChange={(e) =>
+                            setDraft({ ...draft, companionEnabled: e.target.checked })
+                          }
+                        />
+                        启用
+                      </label>
+                    </div>
+                    <div className="config-grid" style={{ marginTop: 10 }}>
+                      <div className="field">
+                        <label>端口</label>
+                        <input
+                          className="input"
+                          type="number"
+                          value={draft.companionPort}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              companionPort: Number(e.target.value) || 8789,
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <label>监听范围</label>
+                        <label className="check" style={{ minHeight: 34 }}>
+                          <input
+                            type="checkbox"
+                            checked={draft.companionLan}
+                            onChange={(e) =>
+                              setDraft({ ...draft, companionLan: e.target.checked })
+                            }
+                          />
+                          允许局域网访问（关闭时仅本机）
+                        </label>
+                      </div>
+                      <div className="field" style={{ gridColumn: "1 / -1" }}>
+                        <label>组网地址（Tailscale / WireGuard，可选）</label>
+                        <input
+                          className="input"
+                          value={draft.meshUrl}
+                          onChange={(e) => setDraft({ ...draft, meshUrl: e.target.value })}
+                          placeholder="http://100.64.0.10:8789"
+                        />
+                        <span className="muted small" style={{ marginTop: 4, lineHeight: 1.6 }}>
+                          填电脑在 Tailscale/WireGuard 里的地址；会写进配对二维码，出门不经过中转。
+                        </span>
+                      </div>
+                    </div>
+                    <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
                       <button
                         className="btn primary sm"
-                        onClick={enableOfficialRelay}
-                        disabled={officialBusy}
+                        onClick={saveCompanion}
+                        disabled={companionBusy}
                       >
-                        {officialBusy ? "连接中…" : "一键启用"}
+                        {companionBusy ? "重启中…" : "保存并重启伴侣"}
                       </button>
+                      {draft.companionLan && (
+                        <button className="btn ghost sm" onClick={openFirewall}>
+                          放行防火墙
+                        </button>
+                      )}
                     </div>
-                  )}
-                  {relay?.official ? (
-                    <div className="switch-row">
-                      <div>
-                        <strong style={{ fontSize: 12.5 }}>官方中继已启用</strong>
-                        <div className="muted small" style={{ marginTop: 3 }}>
-                          保持此开关即可；服务器地址与端口不会显示在界面或日志中。
-                        </div>
-                      </div>
-                      <button
-                        className="btn ghost sm"
-                        onClick={disableOfficialRelay}
-                        disabled={officialBusy}
-                      >
-                        {officialBusy ? "处理中…" : "关闭"}
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                  <div className="switch-row">
-                    <div>
-                      <strong style={{ fontSize: 12.5 }}>启用公网中转</strong>
-                      <div className="muted small" style={{ marginTop: 3 }}>
-                        远程端口由服务器分配，nginx 把公网路径反向代理到该端口。
-                      </div>
-                    </div>
-                    <label className="check">
-                      <input
-                        type="checkbox"
-                        checked={draft.relayEnabled}
-                        onChange={(e) =>
-                          setDraft({ ...draft, relayEnabled: e.target.checked })
-                        }
-                      />
-                      启用
-                    </label>
-                  </div>
-                  <div className="config-grid" style={{ marginTop: 10 }}>
-                    <div className="field">
-                      <label>服务器地址</label>
-                      <input
-                        className="input"
-                        value={draft.relayHost}
-                        onChange={(e) =>
-                          setDraft({ ...draft, relayHost: e.target.value })
-                        }
-                        placeholder="relay.example.com"
-                      />
-                    </div>
-                    <div className="field">
-                      <label>SSH 用户名</label>
-                      <input
-                        className="input"
-                        value={draft.relayUser}
-                        onChange={(e) =>
-                          setDraft({ ...draft, relayUser: e.target.value })
-                        }
-                        placeholder="admin"
-                      />
-                    </div>
-                    <div className="field">
-                      <label>SSH 私钥</label>
-                      <input
-                        className="input"
-                        value={draft.relayKey}
-                        onChange={(e) =>
-                          setDraft({ ...draft, relayKey: e.target.value })
-                        }
-                        placeholder="C:\\Users\\you\\.ssh\\id_ed25519"
-                      />
-                    </div>
-                    <div className="field">
-                      <label>远程端口（服务器回环）</label>
-                      <input
-                        className="input"
-                        type="number"
-                        value={draft.relayRemotePort}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            relayRemotePort: Number(e.target.value) || 19000,
-                          })
-                        }
-                      />
-                    </div>
-                    <div className="field">
-                      <label>公网配对地址</label>
-                      <input
-                        className="input"
-                        value={draft.relayPublicUrl}
-                        onChange={(e) =>
-                          setDraft({ ...draft, relayPublicUrl: e.target.value })
-                        }
-                        placeholder="https://relay.example.com/d/you"
-                      />
-                    </div>
-                  </div>
-                  <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
-                    <button
-                      className="btn primary sm"
-                      onClick={saveRelay}
-                      disabled={relayBusy}
-                    >
-                      {relayBusy ? "连接中…" : "保存并连接"}
-                    </button>
-                    {relay?.running && relay.publicUrl && (
-                      <button
-                        className="btn ghost sm"
-                        onClick={() =>
-                          copyText(relay.publicUrl).then((ok) =>
-                            notify(
-                              ok ? "ok" : "error",
-                              ok ? "已复制公网地址；配对请使用上方的二维码" : "复制失败",
-                            ),
-                          )
-                        }
-                      >
-                        复制公网地址
-                      </button>
+                    {!draft.companionLan && (
+                      <p className="muted small" style={{ marginTop: 8 }}>
+                        当前仅本机可访问。手机要连接，请勾选「允许局域网访问」、保存并重启伴侣，再放行防火墙。
+                      </p>
                     )}
-                  </div>
-                    </>
-                  )}
-                  {!officialRelay && !relay?.official && (
-                    <p className="muted small" style={{ marginTop: 8 }}>
-                      当前构建未配置官方中继，可继续使用上面的自建服务器。
-                    </p>
-                  )}
-                  {relay?.detail ? (
-                    <p className="muted small" style={{ marginTop: 8 }}>
-                      {relay.detail}
-                    </p>
-                  ) : null}
 
-                  <div
-                    className="field"
-                    style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 10 }}
-                  >
-                    <label>自定义公共中继地址（留空用内置公共中继）</label>
-                    <input
-                      className="input"
-                      value={draft.relayRemoteBase}
-                      onChange={(e) =>
-                        setDraft({ ...draft, relayRemoteBase: e.target.value })
-                      }
-                      placeholder="https://relay.example.com/relay"
+                    <div
+                      className="divider"
+                      style={{ margin: "16px 0 12px" }}
                     />
-                    <span className="hint">
-                      留空就用内置公共中继，新用户无需任何操作。只有想换成自己的地址（例如自建的 Cloudflare Worker
-                      或其它中继）时才填完整地址并保存；保存后手机会按新地址重连，需要重新扫码。
-                    </span>
-                  </div>
-                  <div className="row" style={{ marginTop: 8 }}>
-                    <button
-                      className="btn ghost sm"
-                      onClick={async () => {
-                        setRelayBusy(true);
-                        try {
-                          await api.updateConfig(draft);
-                          const next = await api.remoteRelayRestart();
-                          setRemoteRelay(next);
-                          notify(
-                            "ok",
-                            next.url
-                              ? "中继已按新地址重连，请用手机重新扫码"
-                              : "已保存；当前构建没有内置中继地址",
-                          );
-                          await refresh();
-                        } catch (e) {
-                          notify("error", errText(e));
-                        } finally {
-                          setRelayBusy(false);
-                        }
+                    <strong style={{ fontSize: 12.5 }}>自建 SSH 中继（可选）</strong>
+                    <p className="muted small" style={{ lineHeight: 1.8, margin: "6px 0 10px" }}>
+                      原理：桌面主动发起出站 SSH，不开放入站端口；服务器只转发密文，不保存请求体。
+                    </p>
+                    {officialRelay && !relay?.official && (
+                      <div className="switch-row" style={{ marginBottom: 10 }}>
+                        <div>
+                          <strong style={{ fontSize: 12.5 }}>使用官方中继</strong>
+                          <div className="muted small" style={{ marginTop: 3 }}>
+                            一个开关，不需要填写服务器、端口或密钥。
+                          </div>
+                        </div>
+                        <button
+                          className="btn primary sm"
+                          onClick={enableOfficialRelay}
+                          disabled={officialBusy}
+                        >
+                          {officialBusy ? "连接中…" : "一键启用"}
+                        </button>
+                      </div>
+                    )}
+                    {relay?.official ? (
+                      <div className="switch-row">
+                        <div>
+                          <strong style={{ fontSize: 12.5 }}>官方中继已启用</strong>
+                          <div className="muted small" style={{ marginTop: 3 }}>
+                            保持此开关即可；服务器地址与端口不会显示在界面或日志中。
+                          </div>
+                        </div>
+                        <button
+                          className="btn ghost sm"
+                          onClick={disableOfficialRelay}
+                          disabled={officialBusy}
+                        >
+                          {officialBusy ? "处理中…" : "关闭"}
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="switch-row">
+                          <div>
+                            <strong style={{ fontSize: 12.5 }}>启用公网中转</strong>
+                            <div className="muted small" style={{ marginTop: 3 }}>
+                              远程端口由服务器分配，nginx 把公网路径反向代理到该端口。
+                            </div>
+                          </div>
+                          <label className="check">
+                            <input
+                              type="checkbox"
+                              checked={draft.relayEnabled}
+                              onChange={(e) =>
+                                setDraft({ ...draft, relayEnabled: e.target.checked })
+                              }
+                            />
+                            启用
+                          </label>
+                        </div>
+                        <div className="config-grid" style={{ marginTop: 10 }}>
+                          <div className="field">
+                            <label>服务器地址</label>
+                            <input
+                              className="input"
+                              value={draft.relayHost}
+                              onChange={(e) =>
+                                setDraft({ ...draft, relayHost: e.target.value })
+                              }
+                              placeholder="relay.example.com"
+                            />
+                          </div>
+                          <div className="field">
+                            <label>SSH 用户名</label>
+                            <input
+                              className="input"
+                              value={draft.relayUser}
+                              onChange={(e) =>
+                                setDraft({ ...draft, relayUser: e.target.value })
+                              }
+                              placeholder="admin"
+                            />
+                          </div>
+                          <div className="field">
+                            <label>SSH 私钥</label>
+                            <input
+                              className="input"
+                              value={draft.relayKey}
+                              onChange={(e) =>
+                                setDraft({ ...draft, relayKey: e.target.value })
+                              }
+                              placeholder="C:\\Users\\you\\.ssh\\id_ed25519"
+                            />
+                          </div>
+                          <div className="field">
+                            <label>远程端口（服务器回环）</label>
+                            <input
+                              className="input"
+                              type="number"
+                              value={draft.relayRemotePort}
+                              onChange={(e) =>
+                                setDraft({
+                                  ...draft,
+                                  relayRemotePort: Number(e.target.value) || 19000,
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="field">
+                            <label>公网配对地址</label>
+                            <input
+                              className="input"
+                              value={draft.relayPublicUrl}
+                              onChange={(e) =>
+                                setDraft({ ...draft, relayPublicUrl: e.target.value })
+                              }
+                              placeholder="https://relay.example.com/d/you"
+                            />
+                          </div>
+                        </div>
+                        <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
+                          <button
+                            className="btn primary sm"
+                            onClick={saveRelay}
+                            disabled={relayBusy}
+                          >
+                            {relayBusy ? "连接中…" : "保存并连接"}
+                          </button>
+                          {relay?.running && relay.publicUrl && (
+                            <button
+                              className="btn ghost sm"
+                              onClick={() =>
+                                copyText(relay.publicUrl).then((ok) =>
+                                  notify(
+                                    ok ? "ok" : "error",
+                                    ok ? "已复制公网地址；配对请使用上方的二维码" : "复制失败",
+                                  ),
+                                )
+                              }
+                            >
+                              复制公网地址
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
+                    {!officialRelay && !relay?.official && (
+                      <p className="muted small" style={{ marginTop: 8 }}>
+                        当前构建未配置官方中继，可继续使用上面的自建服务器。
+                      </p>
+                    )}
+                    {relay?.detail ? (
+                      <p className="muted small" style={{ marginTop: 8 }}>
+                        {relay.detail}
+                      </p>
+                    ) : null}
+
+                    <div
+                      className="field"
+                      style={{
+                        marginTop: 14,
+                        borderTop: "1px solid var(--border)",
+                        paddingTop: 12,
                       }}
-                      disabled={relayBusy}
                     >
-                      {relayBusy ? "重连中…" : "保存中继"}
-                    </button>
+                      <label>自定义公共中继地址（留空用内置公共中继）</label>
+                      <input
+                        className="input"
+                        value={draft.relayRemoteBase}
+                        onChange={(e) =>
+                          setDraft({ ...draft, relayRemoteBase: e.target.value })
+                        }
+                        placeholder="https://relay.example.com/relay"
+                      />
+                      <span className="hint">
+                        留空就用内置公共中继，新用户无需任何操作。只有想换成自己的地址（例如自建的
+                        Cloudflare Worker 或其它中继）时才填完整地址并保存；保存后手机会按新地址重连，需要重新扫码。
+                      </span>
+                    </div>
+                    <div className="row" style={{ marginTop: 8 }}>
+                      <button
+                        className="btn ghost sm"
+                        onClick={async () => {
+                          setRelayBusy(true);
+                          try {
+                            await api.updateConfig(draft);
+                            const next = await api.remoteRelayRestart();
+                            setRemoteRelay(next);
+                            notify(
+                              "ok",
+                              next.url
+                                ? "中继已按新地址重连，请用手机重新扫码"
+                                : "已保存；当前构建没有内置中继地址",
+                            );
+                            await refresh();
+                          } catch (e) {
+                            notify("error", errText(e));
+                          } finally {
+                            setRelayBusy(false);
+                          }
+                        }}
+                        disabled={relayBusy}
+                      >
+                        {relayBusy ? "重连中…" : "保存中继"}
+                      </button>
+                    </div>
                   </div>
-                  </details>
-                </div>
+                </details>
               </section>
             </div>
           )}

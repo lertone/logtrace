@@ -50,6 +50,9 @@ export default function OverviewScreen() {
     pending,
     queueAction,
     patchSnapshot,
+    updateInfo,
+    updateInstalling,
+    installUpdate,
   } = useApp();
   const { show } = useToast();
   const { open: openDetail } = useDetail();
@@ -285,6 +288,37 @@ export default function OverviewScreen() {
               离线保存了 {pending.length} 条，联网后会自动同步
             </Text>
           </Card>
+        ) : null}
+        {updateInfo ? (
+          <Pressable
+            onPress={() => void installUpdate()}
+            disabled={updateInstalling}
+            accessibilityRole="button"
+            accessibilityLabel={`发现新版本 ${updateInfo.version}，点击下载并安装`}
+            style={[
+              styles.updateBanner,
+              { backgroundColor: palette.accentSoft, borderColor: palette.accent },
+            ]}
+          >
+            <View style={[styles.updateIcon, { backgroundColor: palette.accent }]}>
+              <Ionicons name="arrow-up-circle" size={17} color={palette.accentText} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }}>
+                发现新版本 v{updateInfo.version}
+              </Text>
+              <Text style={{ color: palette.muted, fontSize: 10.5, marginTop: 2 }}>
+                {updateInstalling
+                  ? '正在下载安装包，请稍候…'
+                  : '点击一键下载并安装，更新手机端'}
+              </Text>
+            </View>
+            <Ionicons
+              name={updateInstalling ? 'hourglass-outline' : 'download-outline'}
+              size={17}
+              color={palette.accent}
+            />
+          </Pressable>
         ) : null}
 
         <View style={styles.statGrid}>
@@ -740,6 +774,22 @@ const styles = StyleSheet.create({
   todoDot: { width: 7, height: 7, borderRadius: 4 },
   todoText: { fontSize: 12.5, fontWeight: '500', lineHeight: 17 },
   todoMeta: { fontSize: 10.5 },
+  updateBanner: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 11,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  updateIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   notesPanel: {
     borderRadius: 18,
     borderWidth: 1,

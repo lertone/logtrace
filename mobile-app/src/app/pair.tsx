@@ -191,7 +191,7 @@ export default function PairScreen() {
                 : method === 'lan'
                   ? '同一个路由器下最快。地址填电脑的局域网 IP 加端口，端口以桌面「手机配对 → 局域网」里显示的为准（默认 8789）。'
                   : method === 'relay'
-                    ? '异地、不想配置任何东西：桌面「设置 → 手机配对」生成二维码，扫码会自动带上公共中继地址；也可以点「复制中继地址」粘贴到这里。中继只转发密文，但电脑必须开着。'
+                    ? '异地、不想配置任何东西：直接点下面的「扫描桌面二维码」即可，公共中继地址会自动带上并完成配对；也可以手动粘贴中继地址和配对码。中继只转发密文，但电脑必须开着。'
                     : '自己有中继服务器，或两台设备都装了 Tailscale / WireGuard：粘贴自建中继地址，或 100.x 组网地址。'}
             </Text>
           </View>
@@ -216,6 +216,24 @@ export default function PairScreen() {
             </>
           ) : (
             <>
+              {method === 'relay' ? (
+                <View style={{ gap: 8 }}>
+                  <Btn
+                    title="扫描桌面二维码（自动带公共中继）"
+                    onPress={openScanner}
+                    icon="qr-code-outline"
+                  />
+                  <Text style={styles.methodDesc}>
+                    推荐用扫码：桌面点「生成配对二维码（含公共中继）」，手机扫一下就直接连上，
+                    地址和配对码都不用手填。下面手动粘贴只是备用方式。
+                  </Text>
+                  <View style={styles.dividerRow}>
+                    <View style={styles.dividerLine} />
+                    <Text style={styles.dividerText}>或手动填写</Text>
+                    <View style={styles.dividerLine} />
+                  </View>
+                </View>
+              ) : null}
               <Field
                 label={
                   method === 'lan'
@@ -422,6 +440,9 @@ const styles = StyleSheet.create({
     textDecorationLine: 'underline',
   },
   urlLine: { color: '#8a8a8a', fontSize: 10 },
+  dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginVertical: 2 },
+  dividerLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(255,255,255,0.14)' },
+  dividerText: { color: '#7d7d7d', fontSize: 10.5 },
   errorText: { color: '#e56a5b', fontSize: 12, flex: 1, lineHeight: 17 },
   tips: { marginTop: 26, gap: 12, paddingHorizontal: 4 },
   tip: { flexDirection: 'row', gap: 9, alignItems: 'flex-start' },

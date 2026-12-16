@@ -49,6 +49,18 @@ const QUICK_CAPTURE_ACTIVITY = {
 
 function withLogTraceAndroid(config) {
   config = withAndroidManifest(config, (config) => {
+    // 允许 App 内下载新版本 APK 后拉起系统安装器（用户仍需在系统界面确认安装）。
+    const manifest = config.modResults.manifest;
+    manifest['uses-permission'] = manifest['uses-permission'] ?? [];
+    if (
+      !manifest['uses-permission'].some(
+        (item) => item.$?.['android:name'] === 'android.permission.REQUEST_INSTALL_PACKAGES',
+      )
+    ) {
+      manifest['uses-permission'].push({
+        $: { 'android:name': 'android.permission.REQUEST_INSTALL_PACKAGES' },
+      });
+    }
     const application = config.modResults.manifest.application?.[0];
     if (application) {
       application.$['android:networkSecurityConfig'] = '@xml/network_security_config';
