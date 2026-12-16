@@ -54,6 +54,126 @@ fn inbox_dir() -> std::path::PathBuf {
     dir
 }
 
+/// 单个附件上限，与手机端上传提示保持一致。
+const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+/// 手机可拉取的产物上限。
+const MAX_DOWNLOAD_BYTES: u64 = 15 * 1024 * 1024;
+/// 高速传输票据有效期：票据只用于一次直连上传/下载。
+const FILE_TICKET_TTL_MS: i64 = 60_000;
+
+#[derive(Clone)]
+enum FileTicketKind {
+    Upload { target: std::path::PathBuf, name: String },
+    Download { path: std::path::PathBuf },
+}
+
+#[derive(Clone)]
+struct FileTicket {
+    kind: FileTicketKind,
+    expires_at: i64,
+    #[allow(dead_code)]
+    device_id: String,
+}
+
+fn file_tickets() -> &'static Mutex<HashMap<String, FileTicket>> {
+    static TICKETS: OnceLock<Mutex<HashMap<String, FileTicket>>> = OnceLock::new();
+    TICKETS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn issue_file_ticket(device_id: &str, kind: FileTicketKind) -> String {
+    let mut buf = [0u8; 16];
+    let _ = getrandom::getrandom(&mut buf);
+    let ticket = buf.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut map = file_tickets().lock().unwrap_or_else(|e| e.into_inner());
+    let now = now_ms();
+    map.retain(|_, item| item.expires_at > now);
+    map.insert(
+        ticket.clone(),
+        FileTicket {
+            kind,
+            expires_at: now + FILE_TICKET_TTL_MS,
+            device_id: device_id.to_string(),
+        },
+    );
+    ticket
+}
+
+fn take_file_ticket(ticket: &str, want_upload: bool) -> Option<FileTicket> {
+    let mut map = file_tickets().lock().unwrap_or_else(|e| e.into_inner());
+    let now = now_ms();
+    map.retain(|_, item| item.expires_at > now);
+    let matches_kind = match map.get(ticket) {
+        Some(item) => matches!(
+            (&item.kind, want_upload),
+            (FileTicketKind::Upload { .. }, true) | (FileTicketKind::Download { .. }, false)
+        ),
+        None => false,
+    };
+    if !matches_kind {
+        return None;
+    }
+    map.remove(ticket)
+}
+
+/// 从 URL 里读取查询参数（票据只用十六进制，无需百分号解码）。
+fn query_param(url: &str, key: &str) -> Option<String> {
+    let query = url.split('?').nth(1)?;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name == key {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+/// 当前电脑可直接直连的局域网地址（供手机端高速传输文件，绕过中继）。
+fn direct_urls() -> Vec<String> {
+    let mut out = Vec::new();
+    for url in status().urls {
+        let lower = url.to_lowercase();
+        if lower.contains("127.0.0.1") || lower.contains("localhost") {
+            continue;
+        }
+        if !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out
+}
+
+/// 直连下载：凭一次性票据直接流出文件字节，不走 base64 / JSON。
+fn handle_raw_download(request: tiny_http::Request, url: &str) {
+    let Some(ticket) = query_param(url, "ticket") else {
+        respond_json(request, 400, None, json!({ "error": "ticket is required" }));
+        return;
+    };
+    let Some(entry) = take_file_ticket(&ticket, false) else {
+        respond_json(request, 403, None, json!({ "error": "ticket expired" }));
+        return;
+    };
+    let FileTicketKind::Download { path } = entry.kind else {
+        return;
+    };
+    let Ok(file) = fs::File::open(&path) else {
+        respond_json(request, 404, None, json!({ "error": "file not found" }));
+        return;
+    };
+    let mut response = tiny_http::Response::from_file(file);
+    if let Ok(header) = tiny_http::Header::from_bytes("content-type", "application/octet-stream") {
+        let _ = response.add_header(header);
+    }
+    if let Ok(header) = tiny_http::Header::from_bytes("cache-control", "no-store") {
+        let _ = response.add_header(header);
+    }
+    let _ = request.respond(response);
+}
+
+/// 直连上传：凭一次性票据把请求体原样流式写入 inbox，不再经过 base64 与 JS 加密。
+fn handle_raw_upload(mut request: tiny_http::Request, url: &str) {
+    let Some(ticket) = query_param(url, "ticket") else {
+}
+
 /// 手机上传的附件只允许落在 inbox，或已登记项目目录内；
 /// 防止设备端借对话读取任意系统文件。
 fn allowed_local_path(raw: &str) -> bool {
