@@ -1178,6 +1178,120 @@ export default function ChatScreen() {
         </View>
       </View>
 
+      <Sheet visible={modelOpen} onClose={() => setModelOpen(false)} title="切换模型">
+        <View style={{ gap: 8 }}>
+          {modelInfo && modelInfo.models.length > 8 ? (
+            <TextInput
+              value={modelQuery}
+              onChangeText={setModelQuery}
+              placeholder="搜索模型"
+              placeholderTextColor={palette.faint}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[
+                styles.modelSearch,
+                {
+                  borderColor: palette.border,
+                  backgroundColor: palette.surface,
+                  color: palette.text,
+                },
+              ]}
+            />
+          ) : null}
+          {modelLoading ? (
+            <View style={styles.modelState}>
+              <ActivityIndicator size="small" color={palette.muted} />
+              <Text style={{ color: palette.faint, fontSize: 11 }}>正在读取可用模型…</Text>
+            </View>
+          ) : null}
+          {modelError ? (
+            <Text style={{ color: palette.danger, fontSize: 11.5, lineHeight: 18 }}>
+              {modelError}
+            </Text>
+          ) : null}
+          {modelInfo?.note ? (
+            <Text style={{ color: palette.faint, fontSize: 10.5, lineHeight: 16 }}>
+              {modelInfo.note}
+            </Text>
+          ) : null}
+          {busy ? (
+            <Text style={{ color: palette.faint, fontSize: 10.5 }}>
+              回复进行中，结束后可切换模型
+            </Text>
+          ) : null}
+          {modelInfo && modelInfo.models.length > 0 ? (
+            <ScrollView style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled">
+              <View style={{ gap: 6 }}>
+                {filteredModels.map((option) => {
+                  const activeOption = option.value === modelInfo.selected;
+                  const applying = modelSaving === option.value;
+                  return (
+                    <Pressable
+                      key={option.value}
+                      disabled={Boolean(modelSaving) || busy}
+                      onPress={() => void pickModel(option.value)}
+                      style={[
+                        styles.modelRow,
+                        {
+                          borderColor: activeOption ? palette.accent : palette.border,
+                          backgroundColor: activeOption ? palette.accentSoft : palette.surface,
+                          opacity: busy ? 0.6 : 1,
+                        },
+                      ]}
+                    >
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '600' }}>
+                          {option.label}
+                        </Text>
+                        {option.description ? (
+                          <Text
+                            style={{
+                              color: palette.muted,
+                              fontSize: 10.5,
+                              lineHeight: 15,
+                              marginTop: 2,
+                            }}
+                          >
+                            {option.description}
+                          </Text>
+                        ) : null}
+                        {showModelValue(option) ? (
+                          <Text
+                            numberOfLines={1}
+                            style={{
+                              color: palette.faint,
+                              fontSize: 9.5,
+                              marginTop: 2,
+                            }}
+                          >
+                            {option.value}
+                          </Text>
+                        ) : null}
+                      </View>
+                      {applying ? (
+                        <ActivityIndicator size="small" color={palette.accent} />
+                      ) : activeOption ? (
+                        <Ionicons name="checkmark-circle" size={18} color={palette.accent} />
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+                {filteredModels.length === 0 ? (
+                  <Text style={{ color: palette.faint, fontSize: 11.5 }}>没有匹配的模型</Text>
+                ) : null}
+              </View>
+            </ScrollView>
+          ) : !modelLoading && !modelError && modelInfo ? (
+            <Text style={{ color: palette.faint, fontSize: 11.5 }}>
+              这个 Agent 没有提供可切换的模型。
+            </Text>
+          ) : null}
+          <Text style={{ color: palette.faint, fontSize: 10, lineHeight: 15 }}>
+            切换只影响当前会话；回复进行中需等本轮结束后再切换。
+          </Text>
+        </View>
+      </Sheet>
+
       {filesOpen ? (
         <View style={styles.filesWrap}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setFilesOpen(false)} />
