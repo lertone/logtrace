@@ -2715,6 +2715,36 @@ fn run_chat_warm(
                 "message": {"role": "user", "content": [{"type": "text", "text": text}]},
             }),
         )
+    } else if is_acp_agent(agent_id) {
+        // ACP（OpenCode / Copilot）：会话握手时已恢复或新建好，这里只发本轮消息。
+        // session/prompt 的响应在本轮结束时才回来，由 warm_handle 收尾。
+        (|| -> Result<(), String> {
+            let (session_cur, id) = {
+                let mut state = warm.state.lock().map_err(|_| "常驻状态损坏")?;
+                if state.thread_id.trim().is_empty() {
+                    return Err("常驻会话还没有准备好".into());
+                }
+                state.next_id += 1;
+                (state.thread_id.clone(), state.next_id)
+            };
+            if let Ok(mut state) = warm.state.lock() {
+                if let Some(active) = state.active.as_mut() {
+                    active.session_out = session_cur.clone();
+                }
+            }
+            warm_write(
+                &warm,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "session/prompt",
+                    "params": {
+                        "sessionId": session_cur,
+                        "prompt": [{"type": "text", "text": text}],
+                    },
+                }),
+            )
+        })()
     } else {
         (|| -> Result<(), String> {
             // 第一次用某个会话时先建/恢复 thread，再发这一轮。
@@ -2725,15 +2755,24 @@ fn run_chat_warm(
             // 已有会话先尝试恢复；app-server 的 thread id 与 CLI 会话 id
             // 不是同一种东西时恢复会失败，这时退回新建，至少能继续对话。
             if !thread_id.trim().is_empty() && !session_id.trim().is_empty() {
-                if warm_request(
+                match warm_request(
                     &warm,
                     "thread/resume",
                     serde_json::json!({"threadId": thread_id}),
                     60_000,
-                )
-                .is_err()
-                {
-                    thread_id.clear();
+                ) {
+                    Ok(value) => {
+                        if let Some(model) = value
+                            .get("model")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            if let Ok(mut state) = warm.state.lock() {
+                                state.current_model = model.to_string();
+                            }
+                        }
+                    }
+                    Err(_) => thread_id.clear(),
                 }
             }
             if thread_id.trim().is_empty() {
@@ -2747,6 +2786,15 @@ fn run_chat_warm(
                     }),
                     60_000,
                 )?;
+                if let Some(model) = started
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    if let Ok(mut state) = warm.state.lock() {
+                        state.current_model = model.to_string();
+                    }
+                }
                 thread_id = started
                     .get("thread")
                     .and_then(|t| t.get("id"))
@@ -2773,22 +2821,37 @@ fn run_chat_warm(
                 .or_insert_with(|| Arc::clone(&warm));
             if !session_id.trim().is_empty() {
                 // 恢复已有会话：失败就按新会话处理，不让用户卡住。
-                let _ = warm_request(
+                if let Ok(value) = warm_request(
                     &warm,
                     "thread/resume",
                     serde_json::json!({"threadId": thread_id}),
                     30_000,
-                );
+                ) {
+                    if let Some(model) = value
+                        .get("model")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        if let Ok(mut state) = warm.state.lock() {
+                            if model_pref_for_spawn("codex", session_id, fresh).is_none() {
+                                state.current_model = model.to_string();
+                            }
+                        }
+                    }
+                }
             }
-            warm_request(
-                &warm,
-                "turn/start",
-                serde_json::json!({
-                    "threadId": thread_id,
-                    "input": [{"type": "text", "text": text}],
-                }),
-                60_000,
-            )?;
+            let mut turn = serde_json::json!({
+                "threadId": thread_id,
+                "input": [{"type": "text", "text": text}],
+            });
+            // 选过模型时在 turn/start 里带上：Codex 会用它跑本轮及后续轮次。
+            if let Some(model) = model_pref_for_spawn("codex", session_id, fresh) {
+                turn["model"] = serde_json::json!(&model);
+                if let Ok(mut state) = warm.state.lock() {
+                    state.current_model = model;
+                }
+            }
+            warm_request(&warm, "turn/start", turn, 60_000)?;
             Ok(())
         })()
     };
