@@ -3598,3 +3598,122 @@ fn spawn_cli(
     }
     cmd.spawn().map_err(|e| format!("启动 {name} 失败：{e}"))
 }
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn draft_ids_normalize_to_empty() {
+        assert_eq!(normalize_session_id(""), "");
+        assert_eq!(normalize_session_id("  "), "");
+        assert_eq!(normalize_session_id("draft-123"), "");
+        assert_eq!(normalize_session_id("ses_abc"), "ses_abc");
+        assert_eq!(pref_key("codex", "draft-1"), "codex|");
+        assert_eq!(pref_key("codex", "abc"), "codex|abc");
+    }
+
+    #[test]
+    fn model_value_whitelist_rejects_injection() {
+        assert!(valid_model_value("dashscope/qwen3.8-flash"));
+        assert!(valid_model_value("gpt-6.3-astra"));
+        assert!(valid_model_value("opus[1m]"));
+        assert!(!valid_model_value(""));
+        assert!(!valid_model_value("haiku --evil"));
+        assert!(!valid_model_value("a\nb"));
+    }
+
+    #[test]
+    fn draft_preference_moves_to_real_session() {
+        let mut map = HashMap::new();
+        map.insert("opencode|".to_string(), "dashscope/qwen3.8-flash".to_string());
+        map.insert("codex|real".to_string(), "gpt-6.1-sol".to_string());
+        move_draft_pref_in_map(&mut map, "opencode", "ses_123");
+        move_draft_pref_in_map(&mut map, "codex", "real");
+        assert_eq!(
+            map.get("opencode|ses_123").map(String::as_str),
+            Some("dashscope/qwen3.8-flash")
+        );
+        assert!(!map.contains_key("opencode|"));
+        // 真实会话已有偏好时不覆盖草稿偏好。
+        assert_eq!(map.get("codex|real").map(String::as_str), Some("gpt-6.1-sol"));
+        assert!(!map.contains_key("codex|"));
+    }
+
+    #[test]
+    fn acp_config_parses_and_dedupes_options() {
+        let value = serde_json::json!({
+            "configOptions": [{
+                "id": "model",
+                "currentValue": "auto",
+                "options": [
+                    {"value": "auto", "name": "Auto", "description": "Let Copilot pick"},
+                    {"value": "auto", "name": "Auto", "description": "Auto"},
+                    {"value": "gpt-6.1-sol", "name": "GPT-6.1 Sol", "description": "coding"}
+                ]
+            }]
+        });
+        let cfg = parse_acp_model_config(&value).expect("model option");
+        assert_eq!(cfg.current, "auto");
+        assert_eq!(cfg.options.len(), 2);
+        assert_eq!(cfg.options[0].label, "Auto");
+        assert_eq!(cfg.options[0].description, "Let Copilot pick");
+        assert_eq!(cfg.options[1].value, "gpt-6.1-sol");
+        assert!(parse_acp_model_config(&serde_json::json!({"configOptions": []})).is_none());
+    }
+
+    #[test]
+    fn claude_options_read_alias_mapping() {
+        let settings = serde_json::json!({
+            "model": "opus[1m]",
+            "env": {
+                "ANTHROPIC_MODEL": "deepseek-v4.1-flash",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-v4.1-flash",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-v4.1-flash",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": "qwen3.8-flash",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL": "qwen3.8-flash"
+            }
+        });
+        let (models, default_model) = claude_model_options_from(&settings);
+        assert_eq!(default_model, "deepseek-v4.1-flash");
+        assert_eq!(models.len(), 4);
+        let haiku = models.iter().find(|m| m.value == "haiku").unwrap();
+        assert_eq!(haiku.label, "Haiku");
+        assert_eq!(haiku.description, "qwen3.8-flash");
+    }
+
+    #[test]
+    fn codex_models_parse_filters_hidden_and_dupes() {
+        let value = serde_json::json!({
+            "data": [
+                {"id": "gpt-6.1-sol", "displayName": "GPT-6.1-Sol", "description": "coding", "hidden": false},
+                {"id": "gpt-6.1-sol", "displayName": "dupe", "description": "", "hidden": false},
+                {"id": "secret", "displayName": "Secret", "description": "", "hidden": true}
+            ]
+        });
+        let models = parse_codex_models(&value);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].label, "GPT-6.1-Sol");
+        assert_eq!(models[0].description, "coding");
+    }
+
+    #[test]
+    fn opencode_stream_error_parser_only_matches_main_model() {
+        let sid = "ses_abc";
+        let text = "timestamp=2026-12-16T15:34:31.571Z level=ERROR run=x message=\"stream error\" providerID=opencode modelID=hy4-flash-free session.id=ses_abc small=true agent=title mode=primary error.error=\"AI_RetryError: Failed after 3 attempts\"\n";
+        assert!(parse_opencode_stream_error(text, sid).is_none());
+        let text2 = "timestamp=2026-12-16T15:34:31.571Z level=ERROR run=x message=\"stream error\" providerID=opencode modelID=hy4-flash-free session.id=ses_abc small=false agent=build mode=primary error.error=\"AI_APICallError: Free usage limit reached.\"\n";
+        assert_eq!(
+            parse_opencode_stream_error(text2, sid).as_deref(),
+            Some("AI_APICallError: Free usage limit reached.")
+        );
+        assert!(parse_opencode_stream_error(text2, "ses_other").is_none());
+    }
+
+    #[test]
+    fn codex_config_reads_top_level_model_only() {
+        let text = "model_reasoning_effort = \"ultra\"\nmodel_provider = \"xiaoye\"\nmodel = \"gpt-6.3-astra\"\n[model_providers.x]\nmodel = \"ignored\"\n";
+        assert_eq!(codex_config_model_from(text).as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(codex_config_model_from("[x]\nmodel = \"ignored\"\n"), None);
+    }
+}
