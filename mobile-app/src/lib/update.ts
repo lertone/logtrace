@@ -184,8 +184,6 @@ export async function checkForUpdate(extraManifestUrls: string[] = []): Promise<
   }
   if (!manifest || !manifest.version) return null;
   const version = manifest.version.replace(/^v/i, '').trim();
-  const currentVersion = currentAppVersion();
-  if (compareVersions(version, currentVersion) <= 0) return null;
   let apkUrl = '';
   if (manifest.apk) {
     try {
