@@ -1340,6 +1340,126 @@ fn claude_models_info(warm: Option<&WarmSession>, sid: &str) -> SessionModelInfo
     let pref = model_pref("claude-code", sid).filter(|p| models.iter().any(|m| m.value == *p));
     let warm_model = warm
         .and_then(|w| w.state.lock().ok().map(|state| state.current_model.clone()))
+        .unwrap_or_default();
+    let selected = pref.clone().unwrap_or_default();
+    let current = if let Some(alias) = pref.as_deref() {
+        let mapped = models
+            .iter()
+            .find(|m| m.value == alias)
+            .map(|m| m.description.trim().to_string())
+            .unwrap_or_default();
+        if mapped.is_empty() {
+            alias.to_string()
+        } else {
+            mapped
+        }
+    } else if !warm_model.trim().is_empty() {
+        warm_model
+    } else if !default_model.is_empty() {
+        default_model
+    } else {
+        "默认".to_string()
+    };
+    SessionModelInfo {
+        agent_id: "claude-code".to_string(),
+        current,
+        selected,
+        models,
+        note: String::new(),
+        editable: true,
+    }
+}
+
+fn claude_event_model(value: &serde_json::Value) -> Option<String> {
+    let typ = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if typ == "system" && value.get("subtype").and_then(|v| v.as_str()) == Some("init") {
+        return value
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+    }
+    if typ == "assistant" {
+        return value
+            .pointer("/message/model")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+    }
+    None
+}
+
+fn next_control_id() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    format!("lt-{}-{}", now_millis(), SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Claude Code 的流式输入支持 `control_request`：发 `set_model` 后等
+/// `control_response`，返回实际生效的模型名。
+fn claude_set_model(warm: &WarmSession, model: &str) -> Result<String, String> {
+    let request_id = next_control_id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    warm.control_waiters
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(request_id.clone(), tx);
+    let send = warm_write(
+        warm,
+        &serde_json::json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": {"subtype": "set_model", "model": model},
+        }),
+    );
+    if let Err(error) = send {
+        warm.control_waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&request_id);
+        return Err(error);
+    }
+    match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+        Ok(value) => {
+            let response = value.get("response").cloned().unwrap_or_default();
+            let subtype = response.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
+            if subtype == "success" {
+                let actual = response
+                    .pointer("/response/model")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| model.to_string());
+                if let Ok(mut state) = warm.state.lock() {
+                    state.current_model = actual.clone();
+                }
+                Ok(actual)
+            } else {
+                let message = response
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Claude 拒绝了模型切换");
+                Err(format!("切换模型失败：{message}"))
+            }
+        }
+        Err(_) => {
+            warm.control_waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&request_id);
+            Err("Claude 没有响应模型切换，请稍后再试".to_string())
+        }
+    }
+}
+
+fn parse_codex_models(result: &serde_json::Value) -> Vec<ModelOption> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in result
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        if item.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let id = item
+            .get("id")
+            .and_then(|v| v.as_str())
 fn warm_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
