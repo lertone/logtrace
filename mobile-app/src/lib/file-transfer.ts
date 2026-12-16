@@ -118,3 +118,50 @@ export async function uploadFileFromUri(
 export async function downloadArtifactToFile(
   api: CompanionApi,
   remotePath: string,
+  destination: File,
+  onProgress?: (fraction: number | null) => void,
+): Promise<{ name: string }> {
+  try {
+    const prep = await api.filePrepare(remotePath);
+    const bases = await reachableBases(api, prep.directUrls);
+    for (const base of bases) {
+      try {
+        if (destination.exists) {
+          try {
+            destination.delete();
+          } catch {
+            // 覆盖失败时交给下载任务自己处理。
+          }
+        }
+        const task = File.createDownloadTask(
+          `${base}/companion/v1/file/raw?ticket=${encodeURIComponent(prep.ticket)}`,
+          destination,
+          {
+            onProgress: ({ bytesWritten, totalBytes }) => {
+              onProgress?.(
+                totalBytes > 0 ? Math.min(1, bytesWritten / totalBytes) : null,
+              );
+            },
+          },
+        );
+        const file = await task.downloadAsync();
+        if (file && file.exists) return { name: prep.name };
+      } catch {
+        // 换下一个可达的直连地址。
+      }
+    }
+  } catch {
+    // 回退旧通道。
+  }
+  const info = await api.fileGet(remotePath);
+  if (destination.exists) {
+    try {
+      destination.delete();
+    } catch {
+      // 忽略覆盖失败。
+    }
+  }
+  destination.write(base64ToBytes(info.data));
+  onProgress?.(1);
+  return { name: info.name };
+}
