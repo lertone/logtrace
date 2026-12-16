@@ -2183,6 +2183,126 @@ fn warm_tool(warm: &WarmSession, label: &str) {
     );
 }
 
+fn warm_tool_result(warm: &WarmSession, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let Some((run_id, session_out, _)) = warm_touch(warm) else {
+        return;
+    };
+    emit(
+        warm.app.as_ref(),
+        &run_id,
+        "tool-result",
+        text,
+        &session_out,
+        Usage::default(),
+    );
+}
+
+/// ACP 工具调用结果文本：只取文字内容并截断，避免整段 diff 灌进抽屉。
+fn acp_tool_content_text(update: &serde_json::Value) -> Option<String> {
+    let items = update.get("content")?.as_array()?;
+    let mut out = String::new();
+    for item in items {
+        let text = item
+            .pointer("/content/text")
+            .or_else(|| item.get("text"))
+            .and_then(|v| v.as_str());
+        if let Some(text) = text {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(trimmed);
+            }
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let mut short: String = out.chars().take(700).collect();
+    if out.chars().count() > 700 {
+        short.push_str("\n…（已截断）");
+    }
+    Some(short)
+}
+
+/// ACP 的 `session/update` 通知：正文增量与工具调用。
+fn handle_acp_update(warm: &WarmSession, params: &serde_json::Value) {
+    let Some(update) = params.get("update") else {
+        return;
+    };
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    match kind {
+        "agent_message_chunk" => {
+            if let Some(text) = update.pointer("/content/text").and_then(|v| v.as_str()) {
+                warm_delta(warm, text);
+            }
+        }
+        "agent_thought_chunk" => {
+            // 推理内容不展示，但说明模型仍在工作，刷新静默看门狗即可。
+            let _ = warm_touch(warm);
+        }
+        "tool_call" => {
+            let title = update
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty());
+            let label = match title {
+                Some(title) => {
+                    let line = title.lines().next().unwrap_or("").trim();
+                    line.chars().take(60).collect::<String>()
+                }
+                None => match update.get("kind").and_then(|v| v.as_str()) {
+                    Some("read") => "读取文件".to_string(),
+                    Some("edit") => "修改文件".to_string(),
+                    Some("execute") => "运行命令".to_string(),
+                    Some("search") => "搜索代码".to_string(),
+                    Some("fetch") => "联网检索".to_string(),
+                    Some(other) => other.to_string(),
+                    None => "工具调用".to_string(),
+                },
+            };
+            warm_tool(warm, &label);
+        }
+        "tool_call_update" => {
+            if update.get("status").and_then(|v| v.as_str()) == Some("completed") {
+                if let Some(text) = acp_tool_content_text(update) {
+                    warm_tool_result(warm, &text);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// ACP 的 `session/prompt` 响应在本轮结束时才返回：写入用量并收尾。
+fn finish_acp_prompt(warm: &WarmSession, value: &serde_json::Value) {
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Agent 返回了错误");
+        warm_finish(warm, Some(message.to_string()));
+        return;
+    }
+    if let Some(usage) = value.pointer("/result/usage") {
+        if let Ok(mut state) = warm.state.lock() {
+            if let Some(active) = state.active.as_mut() {
+                let input = usage
+                    .get("inputTokens")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    + usage
+                        .get("cachedReadTokens")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
 fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
     let mut state = warm.state.lock().ok()?;
     let active = state.active.take()?;
