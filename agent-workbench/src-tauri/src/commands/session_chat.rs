@@ -2303,6 +2303,20 @@ fn finish_acp_prompt(warm: &WarmSession, value: &serde_json::Value) {
                         .get("cachedReadTokens")
                         .and_then(|v| v.as_i64())
                         .unwrap_or(0);
+                let output = usage
+                    .get("outputTokens")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                if input > 0 || output > 0 {
+                    active.usage.input = input;
+                    active.usage.output = output;
+                }
+            }
+        }
+    }
+    warm_finish(warm, None);
+}
+
 fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
     let mut state = warm.state.lock().ok()?;
     let active = state.active.take()?;
@@ -2361,6 +2375,12 @@ fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
     chat_pings().lock().unwrap().remove(&active.run_id);
     cancelled_runs().lock().unwrap().remove(&active.run_id);
     end_run(&warm.agent_id, &active.lock_session);
+    // 全新会话拿到真实 id 后，把草稿阶段的模型选择迁过去（未取消时）。
+    if active.fresh_draft && !cancelled && !active.session_out.trim().is_empty() {
+        let agent = warm.agent_id.clone();
+        let real = active.session_out.clone();
+        with_model_prefs(|map| move_draft_pref_in_map(map, &agent, &real));
+    }
     crate::companion::notify_change();
     Some(active)
 }
@@ -2406,7 +2426,71 @@ fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {
         .and_then(|m| m.as_str())
         .unwrap_or("")
         .to_string();
+    // Claude Code 的 control_response：交给等待 set_model 等控制请求的调用方。
+    if value.get("type").and_then(|v| v.as_str()) == Some("control_response") {
+        if let Some(request_id) = value.pointer("/response/request_id").and_then(|v| v.as_str()) {
+            if let Some(tx) = warm
+                .control_waiters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(request_id)
+            {
+                let _ = tx.send(value);
+                return;
+            }
+        }
+    }
     if !method.is_empty() {
+        let params = value.get("params").cloned().unwrap_or_default();
+        if is_acp_agent(&warm.agent_id) {
+            // ACP：agent → client 的请求（工具审批等）。可改文件时自动允许，
+            // 只读模式选择拒绝；其它方法一律回 JSON-RPC 错误，避免回合卡死。
+            if let Some(id) = value.get("id").cloned() {
+                let reply = if method == "session/request_permission" {
+                    let options = params
+                        .get("options")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let wanted: &[&str] = if warm.read_only {
+                        &["reject_once", "reject_always"]
+                    } else {
+                        &["allow_once", "allow_always"]
+                    };
+                    let pick = options.iter().find_map(|option| {
+                        let kind = option.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                        if wanted.contains(&kind) {
+                            option.get("optionId").and_then(|v| v.as_str())
+                        } else {
+                            None
+                        }
+                    });
+                    let outcome = match pick {
+                        Some(option_id) => {
+                            serde_json::json!({"outcome": "selected", "optionId": option_id})
+                        }
+                        None => serde_json::json!({"outcome": "cancelled"}),
+                    };
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"outcome": outcome},
+                    })
+                } else {
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32601, "message": "method not found"},
+                    })
+                };
+                let _ = warm_write(warm, &reply);
+                return;
+            }
+            if method == "session/update" {
+                handle_acp_update(warm, &params);
+            }
+            return;
+        }
         // 服务端主动请求（审批之类）：桌面端没有可交互的审批 UI，统一拒绝，
         // 避免回合卡死。只读模式本身就很少触发。
         if let Some(id) = value.get("id").cloned() {
@@ -2418,7 +2502,6 @@ fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {
             let _ = warm_write(warm, &reply);
             return;
         }
-        let params = value.get("params").cloned().unwrap_or_default();
         match method.as_str() {
             "item/agentMessage/delta" => {
                 if let Some(delta) = params.get("delta").and_then(|d| d.as_str()) {
@@ -2466,9 +2549,15 @@ fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {
                 warm_finish(warm, error);
             }
             "error" => {
+                // Codex 的错误通知是 `{ error: { message }, willRetry }`；
+                // 还会自动重试的中间错误不结束本轮，等最终结果或重试耗尽再说。
+                if params.get("willRetry").and_then(|v| v.as_bool()) == Some(true) {
+                    return;
+                }
                 let message = params
                     .get("message")
                     .and_then(|m| m.as_str())
+                    .or_else(|| params.pointer("/error/message").and_then(|m| m.as_str()))
                     .unwrap_or("Agent 返回了错误");
                 warm_finish(warm, Some(message.to_string()));
             }
@@ -2481,6 +2570,11 @@ fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {
     if let Some(id) = value.get("id").and_then(|v| v.as_u64()) {
         if let Some(tx) = warm.responses.lock().unwrap().remove(&id) {
             let _ = tx.send(value);
+            return;
+        }
+        // ACP 的 session/prompt 响应不在等待表里：它回来就代表这一轮结束。
+        if is_acp_agent(&warm.agent_id) {
+            finish_acp_prompt(warm, &value);
         }
         return;
     }
@@ -2488,6 +2582,12 @@ fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {
     // Claude Code 的事件流与一次性进程完全一致，直接复用同一个解析器。
     if warm.agent_id != "claude-code" {
         return;
+    }
+    // init / assistant 事件里带着实际模型名，记录下来供模型选择器展示。
+    if let Some(model) = claude_event_model(&value) {
+        if let Ok(mut state) = warm.state.lock() {
+            state.current_model = model;
+        }
     }
     let typ = value
         .get("type")
@@ -2573,7 +2673,9 @@ fn run_chat_warm(
         state.active = Some(WarmTurn {
             run_id: run_id.to_string(),
             lock_session: session_id.to_string(),
-            session_out: if session_id.trim().is_empty() {
+            session_out: if session_id.trim().is_empty()
+                || (is_acp_agent(agent_id) && fresh)
+            {
                 state.thread_id.clone()
             } else {
                 session_id.to_string()
@@ -2583,6 +2685,7 @@ fn run_chat_warm(
             usage: Usage::default(),
             last_activity: now_millis(),
             done: tx,
+            fresh_draft: fresh || session_id.trim().is_empty(),
         });
     }
     runs().lock().unwrap().insert(
@@ -2597,6 +2700,13 @@ fn run_chat_warm(
     crate::companion::notify_change();
     ping_desktop(app.as_ref(), run_id, true);
 
+    // OpenCode 的 ACP 在模型调用失败时不会返回错误，只写进它自己的日志；
+    // 记录本轮开始前的日志位置，回合中只看新增部分。
+    let opencode_mark = if agent_id == "opencode" {
+        opencode_log_len()
+    } else {
+        0
+    };
     let send = if agent_id == "claude-code" {
         warm_write(
             &warm,
