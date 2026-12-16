@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Copy, Pencil } from "lucide-react";
+import { Check, Copy, Pencil } from "lucide-react";
 import { Modal } from "./Modal";
 import { EntryAttachmentsEditor, useAttachmentIntake } from "./Attachments";
 import { api, errText } from "../lib/api";
+import { copyText } from "../lib/format";
 import type { Attachment } from "../lib/types";
 
 interface Detail {
@@ -23,6 +24,7 @@ export function TruncationDetailHost() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   // 粘贴附件后让编辑器重新挂载，拿到最新列表。
