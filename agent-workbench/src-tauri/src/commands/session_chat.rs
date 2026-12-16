@@ -1820,6 +1820,37 @@ pub fn switch_session_model(
             if let Some(cfg) = current_cfg {
                 if !cfg.options.is_empty() && !cfg.options.iter().any(|item| item.value == model) {
                     return Err(format!("该 Agent 不支持这个模型：{model}"));
+                }
+            }
+            acp_set_model(&warm, &session_cur, model)?;
+            save_model_pref(agent_id, &sid, Some(model));
+            Ok(acp_models_info(&warm, agent_id, &sid))
+        }
+    }
+}
+
+#[tauri::command]
+pub fn get_session_models(
+    app: tauri::AppHandle,
+    agent_id: String,
+    session_id: String,
+    cwd: String,
+) -> Result<SessionModelInfo, String> {
+    session_model_info(Some(app), &agent_id, &session_id, &cwd)
+}
+
+#[tauri::command]
+pub fn set_session_model(
+    app: tauri::AppHandle,
+    agent_id: String,
+    session_id: String,
+    cwd: String,
+    model: String,
+) -> Result<SessionModelInfo, String> {
+    crate::permissions::require(crate::permissions::Capability::Execute)?;
+    switch_session_model(Some(app), &agent_id, &session_id, &cwd, &model)
+}
+
 fn warm_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
@@ -1844,6 +1875,18 @@ fn warm_spawn(
                 cmd.arg(if fresh { "--session-id" } else { "--resume" })
                     .arg(session_id);
             }
+            if let Some(model) = model_pref_for_spawn(agent_id, session_id, fresh) {
+                cmd.arg("--model").arg(model);
+            }
+        }
+        "codex" => {
+            cmd.arg("app-server");
+        }
+        "opencode" => {
+            cmd.arg("acp");
+        }
+        "copilot-cli" => {
+            cmd.arg("--acp");
         }
         _ => {
             cmd.arg("app-server");
@@ -1883,8 +1926,11 @@ fn warm_spawn(
             thread_id: session_id.to_string(),
             active: None,
             next_id: 0,
+            current_model: String::new(),
         }),
         responses: Mutex::new(HashMap::new()),
+        acp_model: Mutex::new(None),
+        control_waiters: Mutex::new(HashMap::new()),
         last_used: AtomicU64::new(now_millis()),
     });
 
