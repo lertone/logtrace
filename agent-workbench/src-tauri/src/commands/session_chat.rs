@@ -980,6 +980,126 @@ fn opencode_model_choice(result: &serde_json::Value) -> Option<String> {
     let current = model_opt
         .get("currentValue")
         .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let values: Vec<&str> = model_opt
+        .get("options")
+        .and_then(|v| v.as_array())?
+        .iter()
+        .filter_map(|opt| opt.get("value").and_then(|v| v.as_str()))
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    let (explicit, providers) = opencode_config_hints();
+    if let Some(model) = explicit {
+        if values.contains(&model.as_str()) && model != current {
+            return Some(model);
+        }
+    }
+    if !current.starts_with("opencode/") {
+        return None;
+    }
+    if let Some(last) = opencode_last_used_model() {
+        if values.contains(&last.as_str()) {
+            return Some(last);
+        }
+    }
+    for provider in providers.iter().rev() {
+        let prefix = format!("{provider}/");
+        if let Some(hit) = values.iter().find(|value| value.starts_with(&prefix)) {
+            return Some((*hit).to_string());
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// 会话内切换模型
+//
+// 四个 CLI 的切换方式各不相同，这里统一成「模型列表 + 当前模型 + 切换」：
+// - Claude Code：stream-json 控制协议 control_request `set_model`，列表来自
+//   settings.json 里的别名映射；重启常驻进程时用 `--model` 带上偏好。
+// - Codex：app-server 的 `model/list` 列出模型，`turn/start` 的 `model` 参数
+//   覆盖本轮及后续轮次；偏好保存在 Log Trace 自己的 session-models.json。
+// - OpenCode / Copilot（ACP）：`session/set_config_option` 切 model，列表来自
+//   session/load、session/new 或切换响应里的 configOptions。
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    pub value: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionModelInfo {
+    pub agent_id: String,
+    /// 当前生效模型的显示名。
+    pub current: String,
+    /// 与 `models` 中某项的 value 对应；为空表示当前不在列表里（CLI 默认模型）。
+    pub selected: String,
+    pub models: Vec<ModelOption>,
+    /// 给界面显示的提示，例如「当前账号只提供一个模型」。
+    #[serde(default)]
+    pub note: String,
+    /// 是否有可切换的模型。
+    #[serde(default)]
+    pub editable: bool,
+}
+
+#[derive(Clone, Default)]
+struct AcpModelConfig {
+    current: String,
+    options: Vec<ModelOption>,
+}
+
+/// 草稿会话（`draft-*` 或空 id）统一按空串处理，和 warm 进程的会话键一致。
+fn normalize_session_id(session_id: &str) -> String {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() || trimmed.starts_with("draft-") {
+        String::new()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn pref_key(agent_id: &str, session_id: &str) -> String {
+    format!("{agent_id}|{}", normalize_session_id(session_id))
+}
+
+fn valid_model_value(model: &str) -> bool {
+    let trimmed = model.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 120
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-_:/@[]+".contains(c))
+}
+
+fn model_prefs_loaded() -> &'static Mutex<Option<HashMap<String, String>>> {
+    static PREFS: OnceLock<Mutex<Option<HashMap<String, String>>>> = OnceLock::new();
+    PREFS.get_or_init(|| Mutex::new(None))
+}
+
+fn model_prefs_path() -> PathBuf {
+    paths::ledger_home().join("session-models.json")
+}
+
+fn ensure_model_prefs(guard: &mut Option<HashMap<String, String>>) {
+    if guard.is_none() {
+        let loaded = fs::read_to_string(model_prefs_path())
+            .ok()
+            .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
+            .unwrap_or_default();
+        *guard = Some(loaded);
+    }
+}
+
+fn with_model_prefs<T>(edit: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
 fn warm_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
