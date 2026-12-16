@@ -60,6 +60,9 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
                 ready: false,
                 attempts: 0,
                 last_error: String::new(),
+                dispatch_stage: String::new(),
+                dispatch_agent: String::new(),
+                dispatch_at: String::new(),
             });
         } else if entry.kind == "todo_update"
             && entry.trusted()
@@ -96,6 +99,11 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
             todo.attempts = todo.attempts.max(state.attempts);
             if !state.last_error.trim().is_empty() {
                 todo.last_error = state.last_error.clone();
+            }
+            if !state.dispatch_stage.trim().is_empty() {
+                todo.dispatch_stage = state.dispatch_stage.clone();
+                todo.dispatch_agent = state.dispatch_agent.clone();
+                todo.dispatch_at = state.dispatch_at.clone();
             }
             if state_is_newer {
                 todo.updated_at = state.updated_at.clone();
@@ -166,6 +174,17 @@ pub fn set_supervised(id: &str, supervised: bool) -> Result<(), String> {
     // When clearing after an Agent's "done", do NOT bump updated_at: the state
     // still says "doing" and a newer state timestamp would override the Agent.
     entry.supervised = supervised;
+    save_states(&states)
+}
+
+/// 记录最近一次派单到了哪一步。派单本身不改待办状态，避免「按了回车」
+/// 就被当成 Agent 已经开始干活。
+pub fn record_dispatch(id: &str, agent: &str, stage: &str) -> Result<(), String> {
+    let mut states = load_states();
+    let entry = states.entry(id.to_string()).or_default();
+    entry.dispatch_stage = stage.to_string();
+    entry.dispatch_agent = agent.to_string();
+    entry.dispatch_at = paths::now_iso();
     save_states(&states)
 }
 

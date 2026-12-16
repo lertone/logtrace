@@ -109,10 +109,17 @@ export default function App() {
         const dpr = window.devicePixelRatio || 1;
         const sink = dropZoneAt(position.x / dpr, position.y / dpr);
         if (sink) {
+          // 只消费路径的拖放区（对话附件）不再把文件复制进附件库，避免
+          // 拖进对话的文件被当成账本附件或项目记录。
+          if (sink.rawPaths) {
+            sink.sink([], paths);
+            notify("ok", `已加入 ${paths.length} 个附件`);
+            return;
+          }
           try {
             const items = await api.importAttachments(paths);
             if (items.length > 0) {
-              sink(items);
+              sink.sink(items, paths);
               notify("ok", `已添加 ${items.length} 个附件`);
             }
           } catch {
@@ -196,6 +203,9 @@ export default function App() {
       }, delay);
     };
     const unlisten = listen("ledger-changed", () => schedule(800));
+    // 手机端发起的对话不写账本，靠这条轻量事件把「思考中」和正文同步到
+    // 电脑端；节流已在后端做，这里只需要更短的防抖。
+    const unlistenChat = listen("chat-activity", () => schedule(350));
     // 详情弹窗内编辑速记/待办后，不依赖文件监听，直接刷新一次。
     const onLocalRefresh = () => schedule(150);
     const onVisible = () => {
@@ -211,6 +221,7 @@ export default function App() {
       window.removeEventListener("logtrace:refresh", onLocalRefresh);
       document.removeEventListener("visibilitychange", onVisible);
       unlisten.then((fn) => fn());
+      unlistenChat.then((fn) => fn());
     };
   }, [refresh]);
 

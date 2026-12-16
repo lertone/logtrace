@@ -680,7 +680,7 @@ const styles = StyleSheet.create({
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700', marginTop: 26 },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   subtitle: { fontSize: 12, marginTop: 5, lineHeight: 18 },
-  statGrid: { flexDirection: 'row', gap: 7, marginTop: 16 },
+  statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 16 },
   link: { fontSize: 11.5, fontWeight: '600' },
   projectTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   projectName: { fontSize: 14, fontWeight: '700', flex: 1 },

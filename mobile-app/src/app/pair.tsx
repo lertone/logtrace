@@ -18,6 +18,19 @@ import { normalizeBaseUrl, parsePairCode, parsePairPayload } from '../lib/api';
 import { useApp } from '../lib/store';
 import { radius, space } from '../lib/theme';
 
+function linkKind(url: string): string {
+  if (!url) return '未填写';
+  const host = url
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .split(':')[0];
+  if (host === '127.0.0.1' || host === 'localhost') return 'USB / 本机';
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return '局域网';
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return '组网';
+  // 公共中继是内置的 Cloudflare Worker（workers.dev 或 /v1/room/ 形态），其余 https 视为自建中继。
+  return url.includes('workers.dev') || url.includes('/v1/room/') ? '公共中继' : '自建中继';
+}
+
 export default function PairScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ url?: string }>();
@@ -33,8 +46,18 @@ export default function PairScreen() {
   const [error, setError] = useState('');
   const [scanner, setScanner] = useState(false);
   const [help, setHelp] = useState(false);
+  const [method, setMethod] = useState<'scan' | 'lan' | 'relay' | 'network'>('scan');
+  const [manual, setManual] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
   const insets = useSafeAreaInsets();
+
+  const parsedUrls = (() => {
+    try {
+      return parsePairPayload(pairCode)?.urls ?? [];
+    } catch {
+      return [];
+    }
+  })();
 
   useEffect(() => {
     const direct = params.url;
@@ -55,6 +78,11 @@ export default function PairScreen() {
         throw new Error('配对码无效：请扫描桌面二维码，或粘贴「复制配对内容」得到的文本');
       }
       if (payload.urls.length === 0) payload.urls = [normalizeBaseUrl(baseUrl)];
+      // 手动填写的地址就是主地址：配对码里即使带了局域网地址，也不能把用户填的中继挤到后面。
+      if (baseUrl.trim()) {
+        const primary = normalizeBaseUrl(baseUrl);
+        payload.urls = [primary, ...payload.urls.filter((url) => url !== primary)];
+      }
       if (altUrl.trim()) {
         const extra = normalizeBaseUrl(altUrl);
         if (!payload.urls.includes(extra)) payload.urls.push(extra);
@@ -86,7 +114,8 @@ export default function PairScreen() {
       style={{ flex: 1 }}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <Screen scroll={false}>
+      {/* 四选一 + 主/备地址 + 配对码在小屏上会超过一屏，必须能滚动，否则「连接工作台」在屏幕外点不到。 */}
+      <Screen>
         <View style={[styles.brand, { marginTop: insets.top + 18 }]}>
           <BrandMark size={44} surface="#202020" bars="#ededed" />
           <View style={{ flex: 1 }}>
@@ -109,55 +138,162 @@ export default function PairScreen() {
         <Text style={styles.heroHint}>扫码配对，请求全程加密。</Text>
 
         <Card style={{ marginTop: space.xl, gap: space.lg }}>
-          <Field
-            label="服务器地址"
-            value={baseUrl}
-            onChangeText={setBaseUrl}
-            placeholder="http://电脑局域网IP:端口（默认 8792）"
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-          />
-          <Field
-            label="备用地址（可选）"
-            value={altUrl}
-            onChangeText={setAltUrl}
-            placeholder="Tailscale 组网地址或公网中转地址"
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-          />
-          <View style={{ gap: 6 }}>
-            <Text style={styles.label}>配对码</Text>
-            <Field
-              value={pairCode}
-              onChangeText={setPairCode}
-              placeholder="扫描桌面二维码，或粘贴「复制配对内容」"
-              autoCapitalize="none"
-              autoCorrect={false}
-              multiline
-              style={{ minHeight: 76 }}
-            />
+          <View style={{ gap: 8 }}>
+            <Text style={styles.label}>连接方式</Text>
+            <View style={styles.methodRow}>
+              {(
+                [
+                  { id: 'scan', label: '扫码', hint: '推荐' },
+                  { id: 'lan', label: '局域网', hint: '同 Wi-Fi' },
+                  { id: 'relay', label: '公共中继', hint: '异地免配置' },
+                  { id: 'network', label: '自建 / 组网', hint: '自己的线路' },
+                ] as const
+              ).map((item) => {
+                const active = method === item.id;
+                return (
+                  <Pressable
+                    key={item.id}
+                    onPress={() => {
+                      setMethod(item.id);
+                      if (item.id === 'scan') setManual(false);
+                    }}
+                    style={[
+                      styles.methodChip,
+                      {
+                        backgroundColor: active ? '#ededed' : 'rgba(255,255,255,0.06)',
+                        borderColor: active ? '#ededed' : 'rgba(255,255,255,0.16)',
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.methodLabel,
+                        { color: active ? '#111111' : '#cfcfcf' },
+                      ]}
+                    >
+                      {item.label}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.methodHint,
+                        { color: active ? '#4a4a4a' : '#8a8a8a' },
+                      ]}
+                    >
+                      {item.hint}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.methodDesc}>
+              {method === 'scan'
+                ? '桌面「设置 → 手机配对」生成二维码，扫一次即可。二维码里已经带上局域网、公共中继和组网地址，手机会自动挑能用的。'
+                : method === 'lan'
+                  ? '同一个路由器下最快。地址填电脑的局域网 IP 加端口，端口以桌面「手机配对 → 局域网」里显示的为准（默认 8789）。'
+                  : method === 'relay'
+                    ? '异地、不想配置任何东西：桌面「设置 → 手机配对 → 复制中继地址」，粘贴到这里。中继只转发密文，但电脑必须开着。'
+                    : '自己有中继服务器，或两台设备都装了 Tailscale / WireGuard：粘贴自建中继地址，或 100.x 组网地址。'}
+            </Text>
           </View>
 
-          {error ? (
-            <View style={styles.error}>
-              <Ionicons name="alert-circle" size={15} color="#e56a5b" />
-              <Text style={styles.errorText}>{error}</Text>
-            </View>
-          ) : null}
+          {method === 'scan' && !manual ? (
+            <>
+              <Btn
+                title="扫描桌面二维码"
+                onPress={openScanner}
+                icon="qr-code-outline"
+              />
+              <Btn
+                title="粘贴配对码"
+                onPress={() => setManual(true)}
+                variant="ghost"
+                icon="clipboard-outline"
+              />
+              <Text style={styles.methodDesc}>
+                两种方式等价：扫码只是把配对码自动填进去。手动就在电脑点「复制配对码」，
+                整段粘贴到下一页（保留 { } 原样）。
+              </Text>
+            </>
+          ) : (
+            <>
+              <Field
+                label={
+                  method === 'lan'
+                    ? '电脑局域网地址'
+                    : method === 'relay'
+                      ? '公共中继地址'
+                      : method === 'network'
+                        ? '自建中继 / 组网地址'
+                        : '服务器地址'
+                }
+                value={baseUrl}
+                onChangeText={setBaseUrl}
+                placeholder={
+                  method === 'lan'
+                    ? 'http://192.168.1.5:8789'
+                    : method === 'relay'
+                      ? 'https://logtrace-relay.logtrace-app.workers.dev/v1/room/…'
+                      : method === 'network'
+                        ? 'https://自己的中继/v1/room/… 或 http://100.x.x.x:8789'
+                        : 'http://192.168.1.5:8789 或 https://…/v1/room/…'
+                }
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+              />
+              {method !== 'scan' || manual ? (
+                <Field
+                  label="备用地址（可选）"
+                  value={altUrl}
+                  onChangeText={setAltUrl}
+                  placeholder="另一个方式拿到的地址，主地址连不上时按顺序尝试"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                />
+              ) : null}
+              <View style={{ gap: 6 }}>
+                <Text style={styles.label}>配对码</Text>
+                <Field
+                  value={pairCode}
+                  onChangeText={setPairCode}
+                  placeholder="桌面点「复制配对码」，整段粘贴（保留 { } 原样）"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  multiline
+                  style={{ minHeight: 76 }}
+                />
+              </View>
+              {parsedUrls.length > 0 ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={styles.label}>配对码里包含的地址</Text>
+                  {parsedUrls.map((url) => (
+                    <Text key={url} style={styles.urlLine} numberOfLines={1}>
+                      [{linkKind(url)}] {url}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
 
-          <Btn
-            title={busy ? '连接中…' : '连接工作台'}
-            onPress={connect}
-            disabled={busy || !baseUrl.trim() || !pairCode.trim()}
-          />
-          <Btn
-            title="扫描桌面二维码"
-            onPress={openScanner}
-            variant="ghost"
-            icon="qr-code-outline"
-          />
+              {error ? (
+                <View style={styles.error}>
+                  <Ionicons name="alert-circle" size={15} color="#e56a5b" />
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
+              ) : null}
+
+              <Btn
+                title={busy ? '连接中…' : '连接工作台'}
+                onPress={connect}
+                disabled={busy || !baseUrl.trim() || !pairCode.trim()}
+              />
+              {method === 'scan' && manual ? (
+                <Pressable onPress={() => setManual(false)} hitSlop={8}>
+                  <Text style={styles.scanFallback}>返回扫码</Text>
+                </Pressable>
+              ) : null}
+            </>
+          )}
         </Card>
       </Screen>
 
@@ -201,25 +337,32 @@ export default function PairScreen() {
       <Sheet visible={help} onClose={() => setHelp(false)} title="远程连接怎么配？">
         <View style={styles.helpList}>
           <Text style={styles.helpBody}>
-            不是所有方式都走局域网：同 Wi-Fi 用第 1 种；相距很远（例如 1000km）用第 2 种最省事，
-            没有条件装组网工具时再用第 3 种。
+            四种方式按「要不要中转」区分：同一路由器走局域网；异地优先用公共中继（零配置）；
+            有自己的服务器用自建中继；装了 Tailscale / WireGuard 可以走组网直连。
           </Text>
-          <Text style={styles.helpTitle}>1. 同一 Wi-Fi（最简单）</Text>
+          <Text style={styles.helpTitle}>1. 扫码（推荐）</Text>
           <Text style={styles.helpBody}>
-            桌面开启「局域网访问」，服务器地址填电脑的局域网 IP，例如 http://192.168.1.5:8789。
-            只在一个路由器范围内有效，不走公网。
+            桌面「设置 → 手机配对」生成二维码，扫一次即可。二维码里按「局域网 → 组网 → 公共中继」
+            顺序带上全部地址，手机连不上会自动换下一个。
           </Text>
-          <Text style={styles.helpTitle}>2. 外地直连、不中转（推荐）</Text>
+          <Text style={styles.helpTitle}>2. 局域网（同 Wi-Fi）</Text>
           <Text style={styles.helpBody}>
-            电脑和手机都安装 Tailscale 并登录同一账号；在桌面「手机伴侣 → 组网地址」填电脑的 100.x 地址并保存，
-            重新生成二维码，扫码后地址会自动带上。相距 1000km 也适用，流量不经过 Log Trace 中转。
+            桌面开启「允许局域网」，手机填电脑的局域网 IP，例如 http://192.168.1.5:8789。
+            只在一个路由器范围内有效，不走公网，延迟最低。
           </Text>
-          <Text style={styles.helpTitle}>3. 公网中转</Text>
+          <Text style={styles.helpTitle}>3. 公共中继（异地免配置）</Text>
           <Text style={styles.helpBody}>
-            没有公网 IP、也不想装组网工具时使用。在桌面开启公网中转并保存，重新生成二维码；
-            中转地址会自动写进配对内容。流量会经过你的服务器，但内容仍是加密的。
+            内置的官方中转，不用公网 IP、不用装组网工具。桌面「手机配对 → 复制中继地址」，
+            形如 https://logtrace-relay.logtrace-app.workers.dev/v1/room/…，粘贴到手机即可。
+            流量经过中继但内容是密文；电脑必须开着。
           </Text>
-          <Text style={styles.helpTitle}>4. USB 调试</Text>
+          <Text style={styles.helpTitle}>4. 自建中继 / 组网直连</Text>
+          <Text style={styles.helpBody}>
+            自建：把 relay-worker 部署到自己的 Cloudflare 账号，或用自己的服务器做中转，地址填自己的。
+            组网：电脑和手机都装 Tailscale 并登录同一账号，填电脑的 100.x 地址（端口 8789），
+            流量不经过任何中转。
+          </Text>
+          <Text style={styles.helpTitle}>5. USB 调试</Text>
           <Text style={styles.helpBody}>
             仅用于开发调试：电脑执行 adb reverse tcp:8789 tcp:8789，服务器地址保持
             http://127.0.0.1:8789 即可。
@@ -259,6 +402,26 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     padding: 10,
   },
+  methodRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  methodChip: {
+    flexGrow: 1,
+    flexBasis: '47%',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    paddingVertical: 8,
+    alignItems: 'center',
+    gap: 2,
+  },
+  methodLabel: { fontSize: 12.5, fontWeight: '700' },
+  methodHint: { fontSize: 9.5 },
+  methodDesc: { color: '#8a8a8a', fontSize: 11, lineHeight: 17 },
+  scanFallback: {
+    color: '#9a9a9a',
+    fontSize: 11,
+    textAlign: 'center',
+    textDecorationLine: 'underline',
+  },
+  urlLine: { color: '#8a8a8a', fontSize: 10 },
   errorText: { color: '#e56a5b', fontSize: 12, flex: 1, lineHeight: 17 },
   tips: { marginTop: 26, gap: 12, paddingHorizontal: 4 },
   tip: { flexDirection: 'row', gap: 9, alignItems: 'flex-start' },

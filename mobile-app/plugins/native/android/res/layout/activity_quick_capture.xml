@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+  android:id="@+id/root"
+  android:layout_width="match_parent"
+  android:layout_height="wrap_content"
+  android:orientation="vertical"
+  android:background="@drawable/bg_quick_capture"
+  android:padding="18dp">
+
+  <TextView
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:text="快速新增"
+    android:textColor="#F2F2F2"
+    android:textSize="16sp"
+    android:textStyle="bold" />
+
+  <LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="12dp"
+    android:orientation="horizontal">
+
+    <TextView
+      android:id="@+id/tabNote"
+      android:layout_width="wrap_content"
+      android:layout_height="wrap_content"
+      android:layout_marginEnd="8dp"
+      android:background="@drawable/bg_capture_tab"
+      android:paddingHorizontal="14dp"
+      android:paddingVertical="6dp"
+      android:text="速记"
+      android:textColor="#A8A8A8"
+      android:textSize="12sp"
+      android:textStyle="bold" />
+
+    <TextView
+      android:id="@+id/tabTodo"
+      android:layout_width="wrap_content"
+      android:layout_height="wrap_content"
+      android:background="@drawable/bg_capture_tab"
+      android:paddingHorizontal="14dp"
+      android:paddingVertical="6dp"
+      android:text="待办"
+      android:textColor="#A8A8A8"
+      android:textSize="12sp"
+      android:textStyle="bold" />
+  </LinearLayout>
+
+  <Spinner
+    android:id="@+id/projectSpinner"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="8dp"
+    android:visibility="gone" />
+
+  <EditText
+    android:id="@+id/input"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="10dp"
+    android:background="@drawable/bg_capture_input"
+    android:gravity="top|start"
+    android:hint="写点什么…"
+    android:imeOptions="flagNoEnterAction"
+    android:inputType="textMultiLine|textCapSentences"
+    android:maxLines="6"
+    android:minLines="3"
+    android:padding="10dp"
+    android:textColor="#E8E8E8"
+    android:textColorHint="#7D7D7D"
+    android:textSize="14sp" />
+
+  <LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="12dp"
+    android:gravity="end"
+    android:orientation="horizontal">
+
+    <Button
+      android:id="@+id/btnCancel"
+      android:layout_width="wrap_content"
+      android:layout_height="wrap_content"
+      android:background="@android:color/transparent"
+      android:minHeight="0dp"
+      android:minWidth="0dp"
+      android:paddingHorizontal="14dp"
+      android:text="取消"
+      android:textColor="#A8A8A8"
+      android:textSize="13sp" />
+
+    <Button
+      android:id="@+id/btnSave"
+      android:layout_width="wrap_content"
+      android:layout_height="wrap_content"
+      android:backgroundTint="#5B8FF0"
+      android:minHeight="0dp"
+      android:minWidth="0dp"
+      android:paddingHorizontal="18dp"
+      android:text="保存"
+      android:textColor="#FFFFFF"
+      android:textSize="13sp" />
+  </LinearLayout>
+</LinearLayout>

@@ -1,17 +1,23 @@
 //! 把待办直接送进 IDE / 桌面助手的 Agent 对话框。
 //!
-//! GUI 类 Agent 没有 CLI，只能走界面：脚本会聚焦目标程序、用 UI Automation
-//! 找到聊天输入框、粘贴任务并回车。找不到输入框时返回 `NoEditor`，调用方
-//! 再退回「打开项目 + 复制到剪贴板」，绝不在代码编辑器里盲贴。
+//! GUI 类 Agent 没有稳定 CLI，只能走界面：脚本会聚焦目标程序、用 UI Automation
+//! 找到聊天输入框、粘贴任务并回车。每一步都会回报阶段，调用方据此显示
+//! 「准备中 → 已定位窗口 → 已写入 → 已发送 → 已确认接收」；
+//! 读不到输入框就返回 `NoEditor`，调用方退回「打开项目 + 复制到剪贴板」，
+//! 绝不在代码编辑器里盲贴。
 
 use std::path::PathBuf;
 use std::process::Stdio;
 
-/// IDE 自动派单的结果。
-#[derive(Debug, PartialEq)]
+/// IDE 自动派单的结果。能否确认接收单独成档，避免把「按了回车」当成成功。
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub enum DispatchOutcome {
-    /// 任务已经进入对话输入框并提交。
+    /// 已回车，且输入框随后被清空：可以认为消息已被提交。
+    Confirmed,
+    /// 已回车，但读不到输入框状态，无法确认是否被接收。
     Sent,
+    /// 文字已写入输入框，但没能发送。
+    Filled,
     /// 目标程序没在运行（或窗口还没出来）。
     NoWindow,
     /// 程序在跑，但没有暴露可写的聊天输入框。
@@ -19,6 +25,24 @@ pub enum DispatchOutcome {
     Failed(String),
 }
 
+impl DispatchOutcome {
+    /// 落库/展示用的阶段名，和界面上的状态文案一一对应。
+    pub fn stage(&self) -> &'static str {
+        match self {
+            DispatchOutcome::Confirmed => "已确认接收",
+            DispatchOutcome::Sent => "已发送，未确认",
+            DispatchOutcome::Filled => "已写入，未发送",
+            DispatchOutcome::NoWindow => "未找到窗口",
+            DispatchOutcome::NoEditor => "找不到输入框，已回退",
+            DispatchOutcome::Failed(_) => "派单失败，已回退",
+        }
+    }
+
+    /// 只有确认接收才算真正派单成功。
+    pub fn delivered(&self) -> bool {
+        matches!(self, DispatchOutcome::Confirmed)
+    }
+}
 /// Agent id → Windows 进程名。只列确实有本地界面程序的 Agent。
 pub fn process_name(agent_id: &str) -> Option<&'static str> {
     Some(match agent_id {
@@ -52,13 +76,20 @@ fn write_script() -> Result<PathBuf, String> {
 }
 
 /// 最多等 `wait_windows` 轮（每轮间隔 `interval_ms`），覆盖 IDE 冷启动。
-pub fn dispatch(agent_id: &str, text: &str, wait_windows: usize, interval_ms: u64) -> DispatchOutcome {
+/// `title_hint` 用来在多个窗口里挑出属于当前项目的那个。
+pub fn dispatch(
+    agent_id: &str,
+    text: &str,
+    title_hint: &str,
+    wait_windows: usize,
+    interval_ms: u64,
+) -> DispatchOutcome {
     let Some(name) = process_name(agent_id) else {
         return DispatchOutcome::NoEditor;
     };
     #[cfg(not(windows))]
     {
-        let _ = (name, text, wait_windows, interval_ms);
+        let _ = (name, text, title_hint, wait_windows, interval_ms);
         return DispatchOutcome::Failed("当前系统不支持 IDE 自动派单".into());
     }
     #[cfg(windows)]
@@ -79,13 +110,18 @@ pub fn dispatch(agent_id: &str, text: &str, wait_windows: usize, interval_ms: u6
         for round in 0..wait_windows.max(1) {
             let output = {
                 use std::os::windows::process::CommandExt;
-                std::process::Command::new("powershell")
+                let mut command = std::process::Command::new("powershell");
+                command
                     .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
                     .arg(&script)
                     .arg("-ProcName")
                     .arg(name)
                     .arg("-TextFile")
-                    .arg(&task_file)
+                    .arg(&task_file);
+                if !title_hint.trim().is_empty() {
+                    command.arg("-TitleHint").arg(title_hint);
+                }
+                command
                     .creation_flags(0x0800_0000)
                     .stderr(Stdio::null())
                     .output()
@@ -95,8 +131,16 @@ pub fn dispatch(agent_id: &str, text: &str, wait_windows: usize, interval_ms: u6
                 break;
             };
             let stdout = String::from_utf8_lossy(&output.stdout);
-            if stdout.contains("RESULT=UIA_OK") {
+            if stdout.contains("RESULT=UIA_CONFIRMED") {
+                outcome = DispatchOutcome::Confirmed;
+                break;
+            }
+            if stdout.contains("RESULT=UIA_SENT") {
                 outcome = DispatchOutcome::Sent;
+                break;
+            }
+            if stdout.contains("RESULT=UIA_FILLED") {
+                outcome = DispatchOutcome::Filled;
                 break;
             }
             if stdout.contains("RESULT=NO_EDIT") {
@@ -135,5 +179,24 @@ mod tests {
         assert_eq!(process_name("minimax-code"), Some("MiniMax Code"));
         assert_eq!(process_name("doubao"), Some("Doubao"));
         assert_eq!(process_name("claude-code"), None);
+    }
+
+    #[test]
+    fn only_confirmed_counts_as_delivered() {
+        assert!(DispatchOutcome::Confirmed.delivered());
+        assert!(!DispatchOutcome::Sent.delivered());
+        assert!(!DispatchOutcome::Filled.delivered());
+        assert!(!DispatchOutcome::NoEditor.delivered());
+        assert_eq!(DispatchOutcome::Sent.stage(), "已发送，未确认");
+    }
+
+    #[test]
+    fn fallback_stages_are_labelled() {
+        assert_eq!(DispatchOutcome::NoEditor.stage(), "找不到输入框，已回退");
+        assert_eq!(DispatchOutcome::NoWindow.stage(), "未找到窗口");
+        assert_eq!(
+            DispatchOutcome::Failed("x".into()).stage(),
+            "派单失败，已回退"
+        );
     }
 }

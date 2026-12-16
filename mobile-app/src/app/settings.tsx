@@ -2,12 +2,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
 import { Btn, Card, Chip, Divider, Field, Screen, Sheet } from '../components/ui';
 import { timeAgo } from '../lib/format';
+import { normalizeBaseUrl } from '../lib/api';
 import { useApp } from '../lib/store';
 import {
   COLOR_FAMILIES,
@@ -30,18 +31,85 @@ function linkKind(url: string): string {
   if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) {
     return '组网直连（Tailscale/WireGuard）';
   }
-  return url.startsWith('https://') ? '公网中转（HTTPS）' : '公网中转';
+  return url.includes('workers.dev') || url.includes('/v1/room/')
+    ? '公共中继'
+    : '自建中继';
 }
 
 export default function SettingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { palette, appearance, setAppearance, session, activeUrl, lastSync, disconnect } = useApp();
+  const { palette, appearance, setAppearance, session, activeUrl, lastSync, disconnect,
+    api,
+    hosts,
+    activeHostId,
+    updateHost,
+  } = useApp();
   const [customOpen, setCustomOpen] = useState(false);
   const [customHex, setCustomHex] = useState(appearance.custom);
+  const [primaryDraft, setPrimaryDraft] = useState('');
+  const [altDraft, setAltDraft] = useState('');
+  const [addrBusy, setAddrBusy] = useState(false);
+  const [addrNote, setAddrNote] = useState('');
+  const [probes, setProbes] = useState<
+    { url: string; ok: boolean; ms: number; detail: string }[]
+  >([]);
+  const activeHost = hosts.find((host) => host.id === activeHostId) ?? hosts[0];
+
+  useEffect(() => {
+    setPrimaryDraft(session?.baseUrl ?? '');
+    setAltDraft((session?.altUrls ?? []).join('\n'));
+  }, [session?.baseUrl, session?.altUrls]);
+
+  const saveAddresses = async () => {
+    if (!activeHost) return;
+    setAddrBusy(true);
+    setAddrNote('');
+    try {
+      await updateHost(activeHost.id, {
+        baseUrl: primaryDraft.trim() || activeHost.baseUrl,
+        altUrls: altDraft
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean),
+      });
+      setAddrNote('地址已保存，正在重新连接…');
+    } catch (e) {
+      setAddrNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAddrBusy(false);
+    }
+  };
+
+  const testAddresses = async () => {
+    if (!api) return;
+    setAddrBusy(true);
+    setAddrNote('正在测试…');
+    try {
+      // 测试的是输入框里的地址，不是已保存的旧配置。
+      const draft = [primaryDraft, ...altDraft.split('\n')]
+        .map((value) => value.trim())
+        .filter(Boolean)
+        .map((value) => {
+          try {
+            return normalizeBaseUrl(value);
+          } catch {
+            return value;
+          }
+        });
+      const result = await api.probe(draft);
+      setProbes(result);
+      const ok = result.filter((item) => item.ok).length;
+      setAddrNote(ok > 0 ? `${ok} 个地址可达` : '所有地址都连不上，检查网络或重新扫码');
+    } catch (e) {
+      setAddrNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAddrBusy(false);
+    }
+  };
   const currentUrl = activeUrl || session?.baseUrl || '';
-  // 官方中继的地址与端口只用于建连，不显示在界面上，避免截图泄露。
-  const publicRelay = currentUrl !== '' && linkKind(currentUrl).startsWith('公网中转');
+  // 中继地址里带着房间口令，界面上只显示类型，复制走桌面端的按钮。
+  const publicRelay = linkKind(currentUrl).includes('中继');
 
   const confirmDisconnect = () => {
     Alert.alert(
@@ -69,7 +137,7 @@ export default function SettingsScreen() {
           <View style={styles.kv}>
             <Text style={[styles.k, { color: palette.muted }]}>服务器</Text>
             <Text style={[styles.v, { color: palette.text }]} numberOfLines={1}>
-              {publicRelay ? '官方中继 · 已加密' : currentUrl || '未连接'}
+              {publicRelay ? '中继 · 已加密' : currentUrl || '未连接'}
             </Text>
           </View>
           <View style={styles.kv}>
@@ -109,6 +177,84 @@ export default function SettingsScreen() {
           <Text style={[styles.hint, { color: palette.faint }]}>
             请求会签名并加密；中转服务器只能看到密文。公网中转的地址与端口不在界面显示，避免截图泄露。
           </Text>
+
+          <Divider />
+          <Text style={[styles.subLabel, { color: palette.faint }]}>主地址（优先使用）</Text>
+          <Field
+            value={primaryDraft}
+            onChangeText={setPrimaryDraft}
+            placeholder="http://192.168.1.5:8789 或 https://…/v1/room/…"
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+          />
+          <Text style={[styles.hint, { color: palette.faint }]}>
+            {linkKind(primaryDraft)}
+            {primaryDraft.trim() !== (session?.baseUrl ?? '') ? ' · 未保存' : ''}
+          </Text>
+
+          <Text style={[styles.subLabel, { color: palette.faint }]}>
+            备用地址（每行一个，按顺序尝试）
+          </Text>
+          <Field
+            value={altDraft}
+            onChangeText={setAltDraft}
+            placeholder={'例如：\nhttps://logtrace-relay.xxx.workers.dev/v1/room/…'}
+            autoCapitalize="none"
+            autoCorrect={false}
+            multiline
+            style={{ minHeight: 76 }}
+          />
+          <Text style={[styles.hint, { color: palette.faint }]}>
+            主地址连不上时会依次尝试备用地址。公共中继地址可在电脑「设置 → 手机配对」里复制；
+            自建中继或 Tailscale 组网地址同样填在这里。经常在外面用的话，把中继设为主地址、
+            局域网放备用，就不用每次等局域网超时。
+          </Text>
+
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <Btn
+                title={addrBusy ? '处理中…' : '保存地址'}
+                onPress={saveAddresses}
+                disabled={addrBusy || !activeHost}
+                small
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Btn
+                title="测试连接"
+                onPress={testAddresses}
+                disabled={addrBusy || !api}
+                variant="ghost"
+                small
+              />
+            </View>
+          </View>
+          {addrNote ? (
+            <Text style={[styles.hint, { color: palette.muted }]}>{addrNote}</Text>
+          ) : null}
+          {probes.length > 0 ? (
+            <View style={{ gap: 6 }}>
+              {probes.map((item) => (
+                <View key={item.url} style={styles.probeRow}>
+                  <Chip
+                    label={item.ok ? '可达' : '失败'}
+                    tone={item.ok ? 'accent' : 'muted'}
+                  />
+                  <Text style={[styles.probeText, { color: palette.muted }]} numberOfLines={1}>
+                    {linkKind(item.url)} · {item.ms}ms · {item.detail}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+          <Btn
+            title="重新扫码配对"
+            onPress={() => router.push('/pair')}
+            variant="ghost"
+            icon="qr-code-outline"
+            small
+          />
         </Card>
 
         <Card style={{ marginTop: 12, gap: 12 }}>
@@ -402,4 +548,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   choiceLabel: { fontSize: 11, fontWeight: '600' },
+  probeRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  probeText: { fontSize: 10.5, flex: 1 },
 });

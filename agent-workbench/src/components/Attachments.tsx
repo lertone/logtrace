@@ -35,19 +35,25 @@ function pathsFromText(text: string): string[] {
  * paths, so the bytes are base64-encoded and written by the backend.
  */
 export function useAttachmentIntake(
-  onPicked: (items: Attachment[]) => void,
+  onPicked: (items: Attachment[], paths?: string[]) => void,
   notify: (kind: "ok" | "error" | "info", message: string) => void,
   zoneId?: string,
+  options?: { rawPaths?: boolean },
 ) {
   const [dragging, setDragging] = useState(false);
   const [importing, setImporting] = useState(false);
   const pickedRef = useRef(onPicked);
   pickedRef.current = onPicked;
+  const rawPaths = options?.rawPaths === true;
 
   useEffect(() => {
     if (!zoneId) return;
-    return registerDropZone(zoneId, (items) => pickedRef.current(items));
-  }, [zoneId]);
+    return registerDropZone(
+      zoneId,
+      (items, paths) => pickedRef.current(items, paths),
+      { rawPaths },
+    );
+  }, [zoneId, rawPaths]);
 
   const importFiles = async (files: File[]) => {
     const valid = files.filter((file) => file.size > 0);

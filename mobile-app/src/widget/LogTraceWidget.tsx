@@ -61,7 +61,32 @@ export function LogTraceWidget({
   };
   const compact = (width ?? 320) < 250;
   const padding = 11;
-  const visibleRows = Math.max(3, Math.floor(((height ?? 220) - 84) / 40));
+  const available = Math.max(60, (height ?? 220) - 84);
+  const count = view.notes.length;
+  // 组件高度由用户决定：先按舒适行高排，放不下再逐级压缩，尽量把速记都显示出来。
+  let rowHeight = 38;
+  let fontSize = 11.5;
+  let maxLines = 2;
+  if (count * rowHeight > available) {
+    rowHeight = 30;
+    fontSize = 10.5;
+    maxLines = 1;
+  }
+  if (count * rowHeight > available) {
+    rowHeight = 25;
+    fontSize = 10;
+    maxLines = 1;
+  }
+  // 列表高度要扣掉页脚，否则最后一条会被列表自己裁掉，和「还有 N 条」叠在一起。
+  // 两遍计算：先按整块高度算能放几行，放不下就让出页脚再算一次。
+  const fitRows = (space: number) => Math.max(1, Math.floor(space / rowHeight));
+  let visibleRows = Math.max(2, fitRows(available));
+  let overflow = Math.max(0, count - visibleRows);
+  if (overflow > 0) {
+    visibleRows = fitRows(available - 24);
+    overflow = Math.max(0, count - visibleRows);
+  }
+  const listHeight = Math.max(60, available - (overflow > 0 ? 24 : 0));
   const notes = view.notes.slice(0, visibleRows);
 
   return (
@@ -116,7 +141,7 @@ export function LogTraceWidget({
       <ListWidget
         style={{
           width: 'match_parent',
-          height: 'match_parent',
+          height: listHeight,
           marginTop: 8,
         }}
       >
@@ -133,7 +158,7 @@ export function LogTraceWidget({
                 flexDirection: 'row',
                 alignItems: 'center',
                 width: 'match_parent',
-                paddingVertical: 6,
+                height: rowHeight,
                 flexGap: 8,
               }}
             >
@@ -160,15 +185,33 @@ export function LogTraceWidget({
                 />
                 <TextWidget
                   text={note.text}
-                  maxLines={2}
+                  maxLines={maxLines}
                   truncate="END"
-                  style={{ fontSize: 11.5, color: '#e8e8e8', lineHeight: 16 }}
+                  style={{ fontSize, color: '#e8e8e8', lineHeight: rowHeight - 12 }}
                 />
               </FlexWidget>
             </FlexWidget>
           ))
         )}
       </ListWidget>
+      {overflow > 0 ? (
+        <FlexWidget
+          clickAction="OPEN_APP"
+          accessibilityLabel="打开查看全部速记"
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 'match_parent',
+            height: 24,
+          }}
+        >
+          <TextWidget
+            text={`还有 ${overflow} 条 · 点开查看全部`}
+            style={{ fontSize: 9.5, color: '#8a8a8a' }}
+          />
+        </FlexWidget>
+      ) : null}
     </FlexWidget>
   );
 }

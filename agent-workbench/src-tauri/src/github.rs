@@ -619,9 +619,46 @@ pub async fn pull_ledger() -> Result<usize, String> {
     Ok(added)
 }
 
+/// 仓库根目录出现这些名字，基本可以判定是项目代码仓库而不是账本仓库。
+const CODE_MARKERS: [&str; 6] = [
+    "agent-workbench",
+    "mobile-app",
+    "src",
+    "Cargo.toml",
+    "package.json",
+    "build.gradle",
+];
+
+fn code_markers_in(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|name| {
+            CODE_MARKERS
+                .iter()
+                .any(|marker| name.eq_ignore_ascii_case(marker))
+        })
+        .cloned()
+        .collect()
+}
+
+async fn repo_root_names(cfg: &GithubConfig, repo: &str) -> Vec<String> {
+    api_json(cfg, &format!("https://api.github.com/repos/{repo}/contents/"))
+        .await
+        .ok()
+        .and_then(|listing| {
+            listing.as_array().map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get("name").and_then(|n| n.as_str()))
+                    .map(|name| name.to_string())
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
 /// Push the local ledger JSONL to the configured private sync repository.
-pub async fn sync_ledger() -> Result<String, String> {
-    let cfg = load();
+pub async fn sync_ledger() -> Result<String, String> {    let cfg = load();
     if active_mode(&cfg).is_empty() {
         return Err("请先配置 GitHub Token 或使用 gh 登录".into());
     }
@@ -638,6 +675,16 @@ pub async fn sync_ledger() -> Result<String, String> {
     let repo = cfg.sync_repo.trim();
     if repo.split('/').count() != 2 {
         return Err("同步仓库需填写 owner/repo".into());
+    }
+    // 账本写进代码仓库会混进代码历史，公开仓库还会把速记一起公开。
+    // 这里直接拒绝，避免「清理完又被自动同步回去」。
+    let root_names = repo_root_names(&cfg, repo).await;
+    let markers = code_markers_in(&root_names);
+    if !markers.is_empty() {
+        return Err(format!(
+            "「{repo}」看起来是项目代码仓库（根目录有 {}）。账本会写进 ledger/<设备>.jsonl，混进代码历史，已阻止本次同步。请在设置里换一个独立的私有仓库。",
+            markers.join("、")
+        ));
     }
     let path = format!("ledger/{device}.jsonl");
     let url = format!("https://api.github.com/repos/{repo}/contents/{path}");
@@ -714,4 +761,56 @@ pub async fn sync_ledger() -> Result<String, String> {
         .and_then(|u| u.as_str())
         .unwrap_or("已推送")
         .to_string())
+}
+
+/// 检查同步仓库是不是项目代码仓库。
+///
+/// 账本同步会往 `ledger/<设备>.jsonl` 提交，如果这个仓库正好是源码仓库，
+/// 提交会混进代码历史；公开仓库还会把私人速记一起公开。这里只读检查，
+/// 不阻止写入，但把风险明确告诉用户。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncRepoInfo {
+    pub full_name: String,
+    pub private: bool,
+    pub has_code: bool,
+    pub has_ledger: bool,
+    pub hint: String,
+}
+
+#[tauri::command]
+pub async fn inspect_sync_repo(repo: String) -> Result<SyncRepoInfo, String> {
+    let cfg = load();
+    if active_mode(&cfg).is_empty() {
+        return Err("请先配置 GitHub Token 或使用 gh 登录".into());
+    }
+    let repo = repo.trim().to_string();
+    if repo.split('/').count() != 2 {
+        return Err("同步仓库需填写 owner/repo".into());
+    }
+    let info = api_json(&cfg, &format!("https://api.github.com/repos/{repo}")).await?;
+    let private = info
+        .get("private")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let names = repo_root_names(&cfg, &repo).await;
+    let markers = code_markers_in(&names);
+    let has_code = !markers.is_empty();
+    let has_ledger = names.iter().any(|name| name == "ledger");
+    let hint = if has_code {
+        format!(
+            "这个仓库根目录有项目源码（{}）。账本会以 ledger/<设备>.jsonl 提交到同一分支：会混进代码历史{}。同步已被阻止，请换一个独立的私有仓库。",
+            markers.join("、"),
+            if private { "" } else { "，而且它是公开仓库，速记内容会被公开" }
+        )
+    } else {
+        String::new()
+    };
+    Ok(SyncRepoInfo {
+        full_name: repo,
+        private,
+        has_code,
+        has_ledger,
+        hint,
+    })
 }

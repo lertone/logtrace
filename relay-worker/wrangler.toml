@@ -1,0 +1,12 @@
+name = "logtrace-relay"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+# 每个房间一个 Durable Object：桌面端 WebSocket + 手机端短轮询信封。
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

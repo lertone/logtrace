@@ -321,6 +321,20 @@ export default function TodosScreen() {
                     {todo.attempts ? (
                       <Chip label={`尝试 ${todo.attempts}`} tone="muted" />
                     ) : null}
+                    {todo.dispatchStage ? (
+                      <Chip
+                        label={todo.dispatchStage}
+                        tone={
+                          todo.dispatchStage === '已确认接收' ||
+                          todo.dispatchStage === '已启动（终端）'
+                            ? 'ok'
+                            : todo.dispatchStage.startsWith('已发送') ||
+                                todo.dispatchStage.startsWith('已写入')
+                              ? 'warn'
+                              : 'muted'
+                        }
+                      />
+                    ) : null}
                     <Chip
                       label={statusLabel(todo.status)}
                       tone={

@@ -689,6 +689,64 @@ fn run_capture(program: &str, args: &[&str]) -> String {
     }
 }
 
+/// 从 .lnk 里读出真实目标路径。
+///
+/// 开始菜单里的快捷方式只是入口，真正能启动的是它指向的 exe。这里不引
+/// COM 依赖，直接扫 ShellLink 里的 UTF-16LE / ANSI 字符串，挑第一个磁盘上
+/// 真实存在的可执行文件；解析失败就退回 .lnk 本身。
+fn resolve_lnk_target(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut candidates: Vec<String> = Vec::new();
+    // UTF-16LE：按偶数和奇数偏移各扫一遍，避免字符串起始位错开。
+    for offset in [0usize, 1usize] {
+        let mut current: Vec<u16> = Vec::new();
+        let mut i = offset;
+        while i + 1 < bytes.len() {
+            let unit = u16::from_le_bytes([bytes[i], bytes[i + 1]]);
+            if (0x20..0x7f).contains(&unit) {
+                current.push(unit);
+            } else {
+                if current.len() >= 6 {
+                    candidates.push(String::from_utf16_lossy(&current));
+                }
+                current.clear();
+            }
+            i += 2;
+        }
+        if current.len() >= 6 {
+            candidates.push(String::from_utf16_lossy(&current));
+        }
+    }
+    // ANSI：老安装包偶尔只写窄字符路径。
+    let mut ascii = String::new();
+    for byte in &bytes {
+        if (0x20..0x7f).contains(byte) {
+            ascii.push(*byte as char);
+        } else {
+            if ascii.len() >= 8 {
+                candidates.push(ascii.clone());
+            }
+            ascii.clear();
+        }
+    }
+    if ascii.len() >= 8 {
+        candidates.push(ascii);
+    }
+
+    for candidate in candidates {
+        let trimmed = candidate.trim().trim_matches('\u{0}');
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.ends_with(".exe") {
+            continue;
+        }
+        let expanded = paths::expand(trimmed);
+        if expanded.is_file() {
+            return Some(expanded.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
 fn collect_shortcuts(dir: &Path, out: &mut Vec<DiscoveredApp>, depth: usize) {
     if depth > 3 {
         return;
@@ -710,9 +768,12 @@ fn collect_shortcuts(dir: &Path, out: &mut Vec<DiscoveredApp>, depth: usize) {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if looks_like_agent(&name) {
+                // 有真实目标就用目标路径，方便后续直接启动；没有就保留 .lnk。
+                let target = resolve_lnk_target(&path)
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
                 out.push(DiscoveredApp {
                     name,
-                    path: path.to_string_lossy().into_owned(),
+                    path: target,
                     source: "开始菜单",
                 });
             }
@@ -739,6 +800,40 @@ fn collect_children(dir: &Path, source: &'static str, out: &mut Vec<DiscoveredAp
     }
 }
 
+/// 把 `reg query <root> /s` 的输出拆成「注册表键 → 值表」。
+fn parse_reg_blocks(text: &str) -> Vec<(String, std::collections::HashMap<String, String>)> {
+    let mut out = Vec::new();
+    let mut key = String::new();
+    let mut values = std::collections::HashMap::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("HKEY") {
+            if !key.is_empty() {
+                out.push((std::mem::take(&mut key), std::mem::take(&mut values)));
+            } else {
+                values.clear();
+            }
+            key = trimmed.to_string();
+            continue;
+        }
+        let Some(pos) = trimmed.find("REG_") else {
+            continue;
+        };
+        let name = trimmed[..pos].trim();
+        // 类型标记之后才是值；不能按字母裁剪，否则 C:\ 开头的路径会被吃掉首字母。
+        let rest = &trimmed[pos..];
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let value = rest[end..].trim();
+        if !name.is_empty() && !value.is_empty() {
+            values.insert(name.to_lowercase(), value.to_string());
+        }
+    }
+    if !key.is_empty() {
+        out.push((key, values));
+    }
+    out
+}
+
 fn registry_apps() -> Vec<DiscoveredApp> {
     #[cfg(not(windows))]
     {
@@ -759,19 +854,35 @@ fn registry_apps() -> Vec<DiscoveredApp> {
                 .map(|root| {
                     scope.spawn(move || {
                         let mut found = Vec::new();
-                        let text = run_capture("reg", &["query", root, "/s", "/v", "DisplayName"]);
-                        for line in text.lines() {
-                            let line = line.trim();
-                            let Some(idx) = line.find("REG_SZ") else {
+                        let text = run_capture("reg", &["query", root, "/s"]);
+                        for (key, values) in parse_reg_blocks(&text) {
+                            let Some(name) = values.get("displayname") else {
                                 continue;
                             };
-                            let name = line[idx + 6..].trim();
                             if name.len() < 2 || !looks_like_agent(name) || is_noise(name) {
                                 continue;
                             }
+                            // InstallLocation 才是真正的安装目录；只读 DisplayName
+                            // 会得到「知道叫什么、不知道装在哪」。
+                            let location = values
+                                .get("installlocation")
+                                .filter(|value| !value.trim().is_empty())
+                                .cloned();
+                            let icon = values
+                                .get("displayicon")
+                                .map(|value| value.trim().trim_matches('"').to_string());
+                            let mut path = location
+                                .clone()
+                                .unwrap_or_else(|| key.clone());
+                            if let Some(icon) = icon {
+                                let expanded = paths::expand(&icon);
+                                if expanded.is_file() {
+                                    path = expanded.to_string_lossy().into_owned();
+                                }
+                            }
                             found.push(DiscoveredApp {
-                                name: name.to_string(),
-                                path: root.to_string(),
+                                name: name.trim().to_string(),
+                                path,
                                 source: "注册表卸载项",
                             });
                         }
@@ -811,6 +922,34 @@ fn process_apps() -> Vec<DiscoveredApp> {
                 name: stem.to_string(),
                 path: format!("process:{file}"),
                 source: "运行进程",
+            });
+        }
+    }
+    out
+}
+
+/// 桌面客户端不生成 `~/.xxx`，最稳的锚点是 `%LOCALAPPDATA%\<标识>` 数据目录。
+/// 这里只登记能确认产品身份的目录名，避免把缓存目录当成 Agent。
+const LOCALAPPDATA_APPS: &[(&str, &str)] = &[
+    ("Qianwen", "千问"),
+    ("com.tencent.yuanbao", "元宝"),
+    ("Doubao", "豆包"),
+    ("kimi-desktop", "Kimi"),
+    ("Moonshot", "Kimi"),
+];
+
+fn data_dir_apps() -> Vec<DiscoveredApp> {
+    let Ok(local) = env::var("LOCALAPPDATA") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (folder, name) in LOCALAPPDATA_APPS {
+        let path = Path::new(&local).join(folder);
+        if path.is_dir() {
+            out.push(DiscoveredApp {
+                name: (*name).to_string(),
+                path: path.to_string_lossy().into_owned(),
+                source: "数据目录",
             });
         }
     }
@@ -875,6 +1014,7 @@ fn discover_local_apps() -> Vec<DiscoveredApp> {
         }
     }
     out.extend(registry_apps());
+    out.extend(data_dir_apps());
     out.extend(process_apps());
 
     // Deduplicate identical paths so evidence stays readable.
@@ -1123,7 +1263,10 @@ pub fn detect_all() -> Vec<DetectedAgent> {
         // Only user-facing sources create new agents. AppData folders and
         // running processes are full of helpers (hub/host/service/bot) and
         // reverse-domain identifiers; they are useful as evidence, not as apps.
-        if !matches!(app.source, "开始菜单" | "安装目录" | "注册表卸载项") {
+        if !matches!(
+            app.source,
+            "开始菜单" | "安装目录" | "注册表卸载项" | "数据目录"
+        ) {
             continue;
         }
         if !looks_like_agent(&app.name) || is_noise(&app.name) {
@@ -1152,10 +1295,14 @@ pub fn detect_all() -> Vec<DetectedAgent> {
             command: None,
             instruction_file: "AGENTS.md".into(),
             supports_hooks: false,
-            description: format!(
-                "本机动态发现（{}），不在静态注册表中。可以像其他 Agent 一样分配人设、注入契约。",
-                app.source
-            ),
+            description: if app.source == "数据目录" {
+                "本机动态发现（数据目录）。桌面客户端通常没有规则落点，目前支持推送人设与任务，不要当作已注入契约。".into()
+            } else {
+                format!(
+                    "本机动态发现（{}），不在静态注册表中。可以像其他 Agent 一样分配人设、注入契约。",
+                    app.source
+                )
+            },
         });
     }
     // User-declared profiles are first-class agents even when the static
@@ -1221,5 +1368,23 @@ mod tests {
         assert_ne!(match_static("Qoder CN").map(|d| d.id), Some("continue"));
         assert_eq!(match_static("Trae CN").map(|d| d.id), Some("trae-cn"));
         assert!(match_static("Tuanjie 1.6.12").is_none());
+    }
+
+    #[test]
+    fn registry_blocks_keep_install_location() {
+        // 真实 `reg query /s` 输出的缩进和类型标记要能正确拆分。
+        let text = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Uninstall\\Yuanbao\r\n    DisplayName    REG_SZ    元宝\r\n    InstallLocation    REG_SZ    D:\\HRSoftstore\\Install\\yuanbao\r\n\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Uninstall\\Other\r\n    DisplayName    REG_SZ    C:\\Tools\\Other\r\n";
+        let blocks = parse_reg_blocks(text);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].1.get("displayname").map(String::as_str), Some("元宝"));
+        assert_eq!(
+            blocks[0].1.get("installlocation").map(String::as_str),
+            Some(r"D:\HRSoftstore\Install\yuanbao")
+        );
+        // 值以字母开头时不能被类型解析吃掉首字母。
+        assert_eq!(
+            blocks[1].1.get("displayname").map(String::as_str),
+            Some(r"C:\Tools\Other")
+        );
     }
 }

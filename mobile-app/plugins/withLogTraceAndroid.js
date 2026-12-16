@@ -12,12 +12,51 @@ const path = require('path');
  * 3. Only when the official relay is configured at build time (CI secrets),
  *    trust its private CA and pin its public key. The public repository
  *    contains no server address, port or certificate.
+ * 4. Copy the custom native sources (quick capture dialog, widget click
+ *    handling, widget-click headless bridge) from plugins/native/android so
+ *    `expo prebuild` / CI reproduces the same APK as a local build.
  */
+function copyTree(from, to) {
+  fs.mkdirSync(to, { recursive: true });
+  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+    const source = path.join(from, entry.name);
+    const target = path.join(to, entry.name);
+    if (entry.isDirectory()) copyTree(source, target);
+    else fs.copyFileSync(source, target);
+  }
+}
+
+const QUICK_CAPTURE_ACTIVITY = {
+  $: {
+    'android:name': '.QuickCaptureActivity',
+    'android:exported': 'true',
+    'android:excludeFromRecents': 'true',
+    'android:launchMode': 'singleTop',
+    'android:theme': '@style/QuickCaptureTheme',
+    'android:windowSoftInputMode': 'adjustResize',
+  },
+  'intent-filter': [
+    {
+      action: [{ $: { 'android:name': 'android.intent.action.VIEW' } }],
+      category: [
+        { $: { 'android:name': 'android.intent.category.DEFAULT' } },
+        { $: { 'android:name': 'android.intent.category.BROWSABLE' } },
+      ],
+      data: [{ $: { 'android:scheme': 'logtrace-quick', 'android:host': 'capture' } }],
+    },
+  ],
+};
+
 function withLogTraceAndroid(config) {
   config = withAndroidManifest(config, (config) => {
     const application = config.modResults.manifest.application?.[0];
     if (application) {
       application.$['android:networkSecurityConfig'] = '@xml/network_security_config';
+      application.activity = application.activity ?? [];
+      const exists = application.activity.some(
+        (item) => item.$?.['android:name'] === '.QuickCaptureActivity',
+      );
+      if (!exists) application.activity.push(QUICK_CAPTURE_ACTIVITY);
     }
     return config;
   });
@@ -31,6 +70,18 @@ function withLogTraceAndroid(config) {
       const xml = path.join(res, 'xml');
       fs.mkdirSync(raw, { recursive: true });
       fs.mkdirSync(xml, { recursive: true });
+
+      // 自定义原生源码：放在最后覆盖库生成的默认 LogTraceWidget.java。
+      // 注意：Expo 的 mod 后注册先执行，本插件在 app.json 中位于
+      // react-native-android-widget 之前，所以这里会在库之后写入。
+      const nativeRoot = path.join(__dirname, 'native', 'android');
+      if (fs.existsSync(nativeRoot)) {
+        copyTree(
+          path.join(nativeRoot, 'java'),
+          path.join(root, 'app', 'src', 'main', 'java'),
+        );
+        copyTree(path.join(nativeRoot, 'res'), res);
+      }
 
       const stableKey = path.join(
         config.modRequest.projectRoot,

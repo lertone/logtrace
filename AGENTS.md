@@ -14,7 +14,7 @@
 
 - 账本：`~/.agent-ledger/ledger.jsonl`（append-only JSONL，只记待办/速记/事件，**不存对话正文**）
 - 网关：`127.0.0.1:8787`（只转发 + 计量）
-- 手机通道 companion：`127.0.0.1:8790`（端口在 `~/.agent-ledger/config.json`）
+- 手机通道 companion：默认 `127.0.0.1:8789`，被占用时自动顺延，实际端口以 `~/.agent-ledger/config.json` 为准
 - 桌面前端 dev：`localhost:1420`
 
 ## 2. 常用命令
@@ -28,7 +28,7 @@ npm run build                         # 类型检查 + 生产构建
 npm test                              # Vitest 单元测试
 npm run e2e                           # Playwright 浏览器冒烟（需 1420 空闲，会自己起 VITE_E2E 服务）
 cd src-tauri && cargo check           # Rust 编译检查
-cd src-tauri && cargo test --lib      # Rust 单测（52 项）
+cd src-tauri && cargo test --lib      # Rust 单测（61 项，含会话尾部读取、派单阶段与守卫开关）
 
 # 手机
 cd mobile-app
@@ -45,7 +45,7 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell am start -n com.agentledger.logtrace/.MainActivity
 ```
 
-## 3. 当前进度（截至 2026-12-12）
+## 3. 当前进度（截至 2026-12-15，0.13.0）
 
 已完成：
 - **P2 手机端**：扫码配对、概览、项目、待办启停、通知、速记、主屏小组件；会话扫描 +
@@ -53,12 +53,29 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
   先退回会话列表。
 - **网关**：接管只改写已有 baseURL，不再往 `opencode.json` 插 provider；上游返回
   「HTTP 200 + error body」会按失败记账。
-- **IDE 派单**：`ide_dispatch` 用 UI Automation 找聊天输入框 → 真实粘贴 → 回车。
-  Qoder CN、CodeBuddy CN 实测可输入并发送；Trae CN、豆包不暴露输入框。
+- **IDE 派单**：`ide_dispatch` 用 UI Automation 找聊天输入框 → 真实粘贴 → 回车，
+  并回报五阶段（已定位窗口 / 已写入 / 已发送 / 已确认接收 / 回退）。Qoder CN、
+  CodeBuddy CN 实测可输入并发送；Trae CN、豆包不暴露输入框，固定回退
+  「打开项目 + 复制到剪贴板」。
+- **会话阅读**：长 JSONL 只从文件尾部读 4MB，打开会话看到的是最近 400 条消息；
+  电脑端会话默认贴底，用户上翻后暂停跟随。
+- **跨端会话同步**：手机和电脑共用同一份 run 注册表，`chat-activity` 按 700ms 节流推送，
+  电脑端（以及手机长轮询）都能显示「思考中」和实时正文；关闭对话面板不再杀掉 CLI。
+- **对话附件**：对话面板是 rawPaths 拖放区，拖进来的文件保留原路径、只作为待发送附件，
+  不会落到 `drop_paths` 被记成账本附件或新项目。
+- **进度图口径**：没有 diff 行数的项目按天记录条数绘制，Y 轴自动放大，图下写明口径。
+- **常驻会话进程（0.13.0）**：Claude 用 `--input-format stream-json`、Codex 用
+  `app-server`，同一会话复用进程；空闲 15 分钟回收，停止按钮会杀进程、下次按会话 id 恢复。
+  对话入口只剩 claude-code / codex。
+- **公共中继（0.13.0）**：`relay-worker/` 是 Cloudflare Worker + Durable Object；桌面端
+  WebSocket 连出，手机把中继地址当普通 companion 地址用。请求/响应本来就是端到端加密，
+  中继只转发密文。
+- **离线备忘录（0.13.0）**：未同步的离线速记会合并进快照与桌面组件，联网后按队列回放。
+- **技能附件（0.13.0）**：技能目录里的文件会列在编辑器和技能索引里。
 
 未完成 / 下一步：
 - **P3 飞书**：通知 + 待办执行；**P4 飞书**：问答 + 多维表格镜像（需要 App ID/Secret）。
-- **IDE 派单定位项目/会话**：当前只会往“当前那一个输入框”发，不会切工作区、不会点开
+- **IDE 派单定位项目/会话**：只会往目标程序当前那一个输入框发，不会切工作区、不会点开
   历史会话。计划走 CDP（IDE 以 `--remote-debugging-port` 启动后用 `Runtime.evaluate`
   操作 DOM），**尚未验证**。
 - `xiaoye` / `openrouter` 两把 API Key 已失效；opencode 目前靠新增的 `dashscope`
@@ -81,8 +98,26 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
    `part.text`，token 在 `step_finish.part.tokens`；只读档用 `--agent plan`。
 7. **Trae CN / 豆包不向 UI Automation 暴露任何 Edit**（按 Ctrl+U 打开 Chat 后仍是 0 个），
    所以自动派单只能回退「打开项目 + 复制到剪贴板」，**不要**改成盲贴（会污染代码文件）。
-8. **端口冲突**：8787 / 8790 / 1420 被残留进程占用时先释放；E2E 必须让 1420 空闲，
-   否则会复用普通 dev server（没有 mock，测试必挂）。
+8. **守卫开关要尊重用户选择**：`uninstall_guard` 会写 `project.guard_disabled = true`，
+   启动时的自动安装必须跳过这类项目；新增任何「自动修复守卫」路径也要检查这个标记，
+   否则用户关了守卫、重启又被装回来。
+9. **不要从文件开头读会话历史**：`sessions/messages.rs` 的 `tail_lines` 只读尾部 4MB，
+   并保留最近 `limit` 条。改回 `limit` 条从开头读会让长会话显示过期内容。
+10. **端口冲突**：8787 / 8789+ / 1420 被残留进程占用时先释放；E2E 必须让 1420 空闲，
+    否则会复用普通 dev server（没有 mock，测试必挂）。
+11. **拖放区有两种**：普通输入用默认导入（会得到附件元数据），对话面板用 `rawPaths`
+    只拿原路径。新增拖放区时别把对话面板注册成默认导入，否则拖进对话的文件又会复制进
+    附件库；也不要把对话面板从拖放区里去掉，否则全局 `drop_paths` 会把它记成项目。
+12. **对话事件要同时喂两端**：CLI 对话没有账本写入，`ledger-changed` 不会触发；
+    改对话链路时必须保留 `chat-activity` 的节流推送，否则手机端发起的回复在电脑上
+    看不到「思考中」。
+13. **常驻进程不要再套一层子进程**：`cli_command` 是一次性进程和常驻进程共用的解析入口；
+    改 CLI 参数时两边都要看。Codex 的 `app-server` 必须先 `initialize` 再 `initialized`，
+    否则 `turn/start` 会被拒。
+14. **快照写入必须合并离线队列**：`applySnapshot` 会先跑 `applyPendingToSnapshot`，
+    否则服务端快照一回就把没同步的速记抹掉，看起来像丢失。
+15. **中继只转发密文**：`relay-worker` 不要加任何解密/落盘逻辑；房间口令放 URL 里是因为
+    手机只能配一个 baseURL，真正的安全来自 companion 的签名 + 加密。
 
 ## 5. 协作约定
 
@@ -102,6 +137,8 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 | 手机通道 | `src-tauri/src/companion.rs`、`mobile-app/src/lib/api.ts`（加密 + 签名） |
 | 网关 / 接管 | `src-tauri/src/gateway.rs`、`src-tauri/src/gateway_hijack.rs` |
 | 派单 | `src-tauri/src/commands/mod.rs`（`run_todo_inner`）、`platform.rs`、`ide_dispatch.rs` + `ide_dispatch.ps1` |
+| 派单阶段落库 | `todos::record_dispatch`、`TodoView.dispatchStage` |
+| 会话尾部读取 | `src-tauri/src/sessions/messages.rs`（`tail_lines`） |
 | 模型识别 / 引导 | `src-tauri/src/detection.rs`、`agent_profiles.rs`、`injector.rs` |
 
 <!-- agent-ledger:contract v5 -->

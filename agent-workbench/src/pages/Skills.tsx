@@ -1,5 +1,16 @@
 import { useEffect, useState } from "react";
-import { Check, Fish, Plus, RefreshCw, Save, Sparkles, Trash2 } from "lucide-react";
+import {
+  Check,
+  Fish,
+  FolderOpen,
+  Paperclip,
+  Plus,
+  RefreshCw,
+  Save,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { api, errText } from "../lib/api";
 import type { SkillView, Snapshot } from "../lib/types";
 import { AgentIcon } from "../components/AgentIcon";
@@ -79,7 +90,59 @@ export function SkillsLibrary({
       content: SKILL_TEMPLATE,
       path: "",
       updatedAt: "",
+      files: [],
     });
+  };
+
+  /// 在文件管理器中打开技能目录（SKILL.md 与附件都在这里）。
+  const openLocation = () => {
+    if (!draft?.path) return;
+    const dir = draft.path.replace(/[\\/][^\\/]+$/, "");
+    void api.openPath(dir).catch((e) => notify("error", errText(e)));
+  };
+
+  const attachFiles = async () => {
+    if (!draft?.id) {
+      notify("info", "先保存技能，再添加附件");
+      return;
+    }
+    try {
+      const picked = await open({
+        multiple: true,
+        title: "选择技能附件",
+      });
+      const list = Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : [];
+      if (list.length === 0) return;
+      let next = draft;
+      for (const path of list) {
+        next = await api.attachSkillFile(draft.id, path);
+      }
+      setDraft({ ...next });
+      setSkills((items) => items.map((s) => (s.id === next.id ? next : s)));
+      notify("ok", `已添加 ${list.length} 个附件`);
+      await onRefresh();
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
+  const removeFile = async (name: string) => {
+    if (!draft?.id) return;
+    const ok = await dialog.confirm({
+      title: "删除技能附件",
+      message: `删除附件「${name}」？文件会移动到 backups，不会永久删除。`,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const next = await api.removeSkillFile(draft.id, name);
+      setDraft({ ...next });
+      setSkills((items) => items.map((s) => (s.id === next.id ? next : s)));
+      notify("ok", "附件已删除");
+    } catch (e) {
+      notify("error", errText(e));
+    }
   };
 
   const save = async () => {
@@ -239,6 +302,15 @@ export function SkillsLibrary({
             </div>
             <div className="row">
               {draft?.id && (
+                <button
+                  className="btn ghost sm"
+                  onClick={openLocation}
+                  title="在文件管理器中打开技能目录（SKILL.md 与附件）"
+                >
+                  <FolderOpen size={12} /> 打开位置
+                </button>
+              )}
+              {draft?.id && (
                 <button className="btn ghost sm" onClick={remove}>
                   <Trash2 size={12} /> 删除
                 </button>
@@ -302,6 +374,41 @@ export function SkillsLibrary({
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+                <div className="field">
+                  <label>附件（模板 / 示例 / 脚本）</label>
+                  <div className="skill-files">
+                    {(draft.files ?? []).length === 0 && (
+                      <span className="muted small">
+                        还没有附件。添加后会复制到技能目录，Agent 按索引里的路径读取。
+                      </span>
+                    )}
+                    {(draft.files ?? []).map((file) => (
+                      <div className="skill-file" key={file.name}>
+                        <button
+                          className="skill-file-open"
+                          onClick={() =>
+                            api.openFile(file.path).catch((e) => notify("error", errText(e)))
+                          }
+                          title={file.path}
+                        >
+                          <Paperclip size={12} />
+                          <strong>{file.name}</strong>
+                          <span>{Math.max(1, Math.round(file.size / 1024))} KB</span>
+                        </button>
+                        <button
+                          className="icon-btn"
+                          onClick={() => removeFile(file.name)}
+                          title="删除附件"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                    <button className="btn ghost sm" onClick={attachFiles} disabled={!draft.id}>
+                      <Paperclip size={12} /> 添加附件
+                    </button>
                   </div>
                 </div>
                 <div className="field skill-content-field">

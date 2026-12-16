@@ -21,6 +21,7 @@ import type {
   Config,
   PairingInfo,
   RelayStatus,
+  RemoteRelayStatus,
   DetectedAgent,
   DevCleanupResult,
   DiscoveredProject,
@@ -29,6 +30,7 @@ import type {
   GitCommit,
   GithubConfigView,
   GithubRepoData,
+  SyncRepoInfo,
   GuardResult,
   HookInstallResult,
   InjectionRecord,
@@ -147,6 +149,8 @@ export const api = {
   companionRotateDevice: (id: string) =>
     invoke<PairingInfo>("companion_rotate_device", { id }),
   relayStatus: () => invoke<RelayStatus>("relay_status"),
+  remoteRelayStatus: () => invoke<RemoteRelayStatus>("remote_relay_status"),
+  remoteRelayRestart: () => invoke<RemoteRelayStatus>("remote_relay_restart"),
   relayRestart: () => invoke<RelayStatus>("relay_restart"),
   officialRelayAvailable: () => invoke<boolean>("official_relay_available"),
   officialRelayEnable: () => invoke<RelayStatus>("official_relay_enable"),
@@ -206,6 +210,10 @@ export const api = {
   deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),
   assignSkillAgent: (id: string, agentId: string, attached: boolean) =>
     invoke<SkillView>("assign_skill_agent", { id, agentId, attached }),
+  attachSkillFile: (id: string, path: string) =>
+    invoke<SkillView>("attach_skill_file", { id, path }),
+  removeSkillFile: (id: string, name: string) =>
+    invoke<SkillView>("remove_skill_file", { id, name }),
   getTaskPersona: (todoId: string) =>
     invoke<TaskPersona>("get_task_persona", { todoId }),
   saveTaskPersona: (todoId: string, persona: TaskPersona) =>
@@ -246,6 +254,8 @@ export const api = {
     invoke<GithubConfigView>("github_save", { token, syncRepo }),
   githubUseGh: () => invoke<GithubConfigView>("github_use_gh"),
   githubTest: () => invoke<string>("github_test"),
+  githubInspectSyncRepo: (repo: string) =>
+    invoke<SyncRepoInfo>("github_inspect_sync_repo", { repo }),
   githubRepo: (projectId: string) => invoke<GithubRepoData>("github_repo", { projectId }),
   githubSync: () => invoke<string>("github_sync"),
   githubPull: () => invoke<number>("github_pull"),

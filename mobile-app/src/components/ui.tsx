@@ -272,7 +272,7 @@ export function Stat({
       <Text
         style={[
           styles.statValue,
-          compact && { fontSize: 16, letterSpacing: -0.2 },
+          compact && { fontSize: 18, letterSpacing: -0.2 },
           { color: palette.text },
         ]}
         numberOfLines={1}
@@ -823,7 +823,7 @@ const styles = StyleSheet.create({
     padding: space.md,
     gap: 5,
   },
-  statCompact: { minWidth: 0, padding: 9, gap: 3, borderRadius: radius.md },
+  statCompact: { minWidth: '46%', padding: 10, gap: 4, borderRadius: radius.md },
   statTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   statLabel: { fontSize: 11, fontWeight: '500' },
   statValue: { fontSize: 21, fontWeight: '700', letterSpacing: -0.3 },

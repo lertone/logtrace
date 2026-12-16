@@ -1,5 +1,43 @@
 use super::*;
 use serde::Serialize;
+use std::collections::VecDeque;
+
+/// 只从文件尾部读这么多字节。长会话的正文全在末尾，读整个 JSONL 既慢又
+/// 占内存；4MB 足够覆盖最近几百轮消息。
+const TAIL_BYTES: u64 = 4 * 1024 * 1024;
+
+/// 从文件尾部读取行（最多 `TAIL_BYTES`）。截断处的第一行可能只有半截，
+/// 调用方解析失败会自动跳过，因此这里保留。
+fn tail_lines(path: &Path) -> Vec<String> {
+    let Ok(mut file) = File::open(path) else {
+        return Vec::new();
+    };
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let truncated = size > TAIL_BYTES;
+    if truncated {
+        let _ = file.seek(SeekFrom::Start(size - TAIL_BYTES));
+    }
+    // 截断点可能落在多字节字符中间，按字节切行再用有损解码，避免
+    // `lines()` 遇到非法 UTF-8 直接停掉整段历史。
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut lines = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&buf);
+                lines.push(text.trim_end_matches(['\r', '\n']).to_string());
+            }
+            Err(_) => break,
+        }
+    }
+    if truncated && !lines.is_empty() {
+        lines.remove(0);
+    }
+    lines
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,12 +125,8 @@ fn codex_messages(session_id: &str, limit: usize) -> Vec<ChatMessage> {
         }
     }
     let Some(path) = found else { return Vec::new() };
-    let Ok(file) = File::open(&path) else { return Vec::new() };
-    let mut out = Vec::new();
-    for line in BufReader::new(file).lines().flatten() {
-        if out.len() >= limit {
-            break;
-        }
+    let mut out: VecDeque<ChatMessage> = VecDeque::new();
+    for line in tail_lines(&path) {
         let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
         let Some(payload) = value.get("payload") else { continue };
         if payload.get("type").and_then(|x| x.as_str()) != Some("message") {
@@ -111,23 +145,21 @@ fn codex_messages(session_id: &str, limit: usize) -> Vec<ChatMessage> {
         if text.is_empty() {
             continue;
         }
-        out.push(ChatMessage {
+        out.push_back(ChatMessage {
             role: role.to_string(),
             text,
         });
+        // 只保留最近 limit 条：会话末尾才是用户要看的进度。
+        if out.len() > limit {
+            out.pop_front();
+        }
     }
-    out
+    out.into()
 }
 
-fn jsonl_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
-    let reader = BufReader::new(file);
-    let mut out = Vec::new();
-    for line in reader.lines().flatten() {
-        if out.len() >= limit {
-            break;
-        }
+fn jsonl_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
+    let mut out: VecDeque<ChatMessage> = VecDeque::new();
+    for line in tail_lines(path) {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -152,12 +184,17 @@ fn jsonl_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {    let Ok(fil
         if text.is_empty() {
             continue;
         }
-        out.push(ChatMessage {
+        out.push_back(ChatMessage {
             role: role.to_string(),
             text,
         });
+        // 长会话只保留末尾的 limit 条；旧实现从文件开头读，打开时看到的
+        // 是很久以前的对话，还会把整个文件读一遍。
+        if out.len() > limit {
+            out.pop_front();
+        }
     }
-    out
+    out.into()
 }
 
 fn copilot_messages(db_path: &Path, session_id: &str, limit: usize) -> Vec<ChatMessage> {
@@ -262,6 +299,25 @@ mod tests {
     use super::super::work::active_minutes;
 
     #[test]
+    fn tail_lines_reads_past_a_truncated_multibyte_boundary() {
+        let path = std::env::temp_dir().join(format!(
+            "logtrace-tail-{}.jsonl",
+            std::process::id()
+        ));
+        let filler = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"填充消息内容\"}}\n";
+        let mut body = String::new();
+        while body.len() < 4 * 1024 * 1024 + 256 {
+            body.push_str(filler);
+        }
+        body.push_str("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"最后一条\"}}\n");
+        fs::write(&path, body).unwrap();
+        let lines = tail_lines(&path);
+        let _ = fs::remove_file(&path);
+        assert!(lines.len() > 10);
+        assert!(lines.last().unwrap().contains("最后一条"));
+    }
+
+    #[test]
     fn jsonl_transcript_is_extracted() {
         let path = std::env::temp_dir().join("logtrace-session-test.jsonl");
         let body = r#"{"type":"user","message":{"role":"user","content":"帮我改登录页"}}
@@ -274,6 +330,23 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].role, "user");
         assert!(messages[1].text.contains("已改好"));
+    }
+
+    #[test]
+    fn jsonl_keeps_latest_messages_not_the_first_ones() {
+        let path = std::env::temp_dir().join("logtrace-session-latest-test.jsonl");
+        let mut body = String::new();
+        for index in 0..50 {
+            body.push_str(&format!(
+                "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"第 {index} 条\"}}}}\n"
+            ));
+        }
+        fs::write(&path, body).unwrap();
+        let messages = jsonl_messages(&path, 5);
+        let _ = fs::remove_file(&path);
+        assert_eq!(messages.len(), 5);
+        assert!(messages[0].text.contains("第 45 条"));
+        assert!(messages[4].text.contains("第 49 条"));
     }
 
     #[test]

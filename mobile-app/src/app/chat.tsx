@@ -37,8 +37,6 @@ import { radius, space, type Palette } from '../lib/theme';
 const CHAT_AGENTS = [
   { id: 'claude-code', label: 'Claude Code' },
   { id: 'codex', label: 'Codex' },
-  { id: 'opencode', label: 'OpenCode' },
-  { id: 'copilot-cli', label: 'GitHub Copilot' },
 ];
 
 /** 手机端的会话续聊：历史只读，回复通过桌面端轮询拿增量。 */
@@ -283,6 +281,35 @@ export default function ChatScreen() {
     }
     return map;
   }, [snapshot?.chatRuns]);
+
+  // 桌面端发起/推进的回复：跟着快照里的 chatRuns 同步思考气泡与正文；
+  // 结束后重读一次落盘消息，保证手机和电脑看到同一份结果。
+  const desktopRunId = useRef('');
+  useEffect(() => {
+    if (!active || !api) return;
+    const run = running.get(`${active.agentId}:${active.id}`);
+    const next = run && !run.remote ? run.runId : '';
+    const previous = desktopRunId.current;
+    desktopRunId.current = next;
+    if (next) {
+      setBusy(true);
+      if (run?.text && run.text !== streamRef.current) {
+        streamRef.current = run.text;
+        setStreamText(run.text);
+      }
+      return;
+    }
+    if (previous) {
+      setBusy(false);
+      streamRef.current = '';
+      setStreamText('');
+      if (!active.source) return;
+      void api
+        .sessionMessages(active.agentId, active.id, active.source, 300)
+        .then(setMessages)
+        .catch(() => {});
+    }
+  }, [running, active, api]);
 
   useEffect(() => {
     void loadSessions();

@@ -84,7 +84,8 @@ impl LedgerEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct Project {    pub id: String,
+pub struct Project {
+    pub id: String,
     pub name: String,
     pub path: String,
     pub added_at: String,
@@ -103,6 +104,10 @@ pub struct Project {    pub id: String,
     pub note: String,
     #[serde(default)]
     pub allow_container: bool,
+    /// 用户手动卸载过 Git 守卫。启动时不再自动重装，只有用户重新点「安装」
+    /// 或重新登记项目才会装回来。
+    #[serde(default)]
+    pub guard_disabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -359,6 +364,14 @@ pub struct Config {
     /// Included in the pairing QR so remote phones can connect without a relay.
     #[serde(default)]
     pub mesh_url: String,
+    /// 公共中继房间地址：`https://<relay>/v1/room/<room>/<token>`。
+    /// 桌面端会主动连出，手机把它当成普通 companion 地址使用。
+    #[serde(default)]
+    pub relay_remote_url: String,
+    /// 公共中继服务地址（可留空）。留空用构建内置的官方地址；
+    /// 填自己的自定义域名可以绕开 workers.dev 在部分地区被 DNS 污染的问题。
+    #[serde(default)]
+    pub relay_remote_base: String,
     /// 桌面组件上次是否处于迷你模式；显示/启动时沿用。
     #[serde(default)]
     pub widget_mini: bool,
@@ -418,7 +431,8 @@ impl Default for Config {
             gateway_anthropic_upstream: default_anthropic_upstream(),
             companion_enabled: true,
             companion_port: 8789,
-            companion_lan: false,
+            // 手机配对默认走局域网：关掉就只能回环访问，二维码里的地址手机都连不上。
+            companion_lan: true,
             relay_enabled: false,
             relay_host: String::new(),
             relay_user: String::new(),
@@ -427,6 +441,8 @@ impl Default for Config {
             relay_public_url: String::new(),
             relay_official: false,
             mesh_url: String::new(),
+            relay_remote_url: String::new(),
+            relay_remote_base: String::new(),
             widget_mini: false,
         }
     }
@@ -464,6 +480,13 @@ pub struct TodoView {
     pub attempts: u32,
     #[serde(default)]
     pub last_error: String,
+    /// 最近一次派单到哪一步（已确认接收 / 已发送，未确认 / 找不到输入框，已回退…）。
+    #[serde(default)]
+    pub dispatch_stage: String,
+    #[serde(default)]
+    pub dispatch_agent: String,
+    #[serde(default)]
+    pub dispatch_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -485,6 +508,14 @@ pub struct ManagerReply {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct SkillFile {
+    pub name: String,
+    pub size: u64,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct SkillView {
     pub id: String,
     pub name: String,
@@ -496,6 +527,9 @@ pub struct SkillView {
     pub content: String,
     pub path: String,
     pub updated_at: String,
+    /// 技能目录里的附件（模板、示例、脚本）。默认空，兼容旧数据。
+    #[serde(default)]
+    pub files: Vec<SkillFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -535,6 +569,13 @@ pub struct TodoState {
     pub attempts: u32,
     #[serde(default)]
     pub last_error: String,
+    /// 最近一次派单阶段；空表示还没派过。
+    #[serde(default)]
+    pub dispatch_stage: String,
+    #[serde(default)]
+    pub dispatch_agent: String,
+    #[serde(default)]
+    pub dispatch_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

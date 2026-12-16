@@ -437,6 +437,7 @@ export function Workspace({
             }}
             onDone={(sessionId) => void handleDone(sessionId)}
             notify={notify}
+            runs={snapshot.chatRuns ?? []}
           />
         ) : (
           <div className="workspace-placeholder">

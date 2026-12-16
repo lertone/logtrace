@@ -188,6 +188,16 @@ export function Assistant({
   };
 
   // Bottom-right status toasts for AI replies, matching todo completion.
+  const [sendingTick, setSendingTick] = useState(0);
+  useEffect(() => {
+    if (!sending) {
+      setSendingTick(0);
+      return;
+    }
+    const timer = window.setInterval(() => setSendingTick((value) => value + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [sending]);
+
   useEffect(() => {
     if (sending && !prevSending.current) {
       notify("info", "AI 助理正在回复…");
@@ -656,11 +666,32 @@ export function Assistant({
                     <i />
                     <i />
                     <span className="muted small" style={{ marginLeft: 8 }}>
-                      正在思考并调用工具…
+                      正在思考并调用工具…{sendingTick >= 8 ? `（已 ${sendingTick}s，首次请求要加载本机上下文）` : ""}
                     </span>
                   </div>
                 </div>
               )}
+              {!sending &&
+                messages.length > 0 &&
+                messages[messages.length - 1]?.role === "user" && (
+                  // 请求被重启/断网打断时，最后一条只会停在用户消息，明确提示可继续。
+                  <div className="assistant-msg assistant error">
+                    <div className="assistant-msg-role">
+                      <Bot size={11} /> AI 助理
+                    </div>
+                    <div className="assistant-msg-content">
+                      上一次请求没有完成：可能是应用重启、网络中断或模型超时。
+                      <button
+                        className="btn ghost sm"
+                        style={{ marginLeft: 8 }}
+                        onClick={() => void regenerate()}
+                        disabled={!ready}
+                      >
+                        <RotateCcw size={11} /> 继续生成
+                      </button>
+                    </div>
+                  </div>
+                )}
             </div>
           )}
         </div>

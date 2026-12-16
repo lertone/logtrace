@@ -1,4 +1,4 @@
-use crate::models::SkillView;
+use crate::models::{SkillFile, SkillView};
 use crate::paths;
 use std::collections::HashMap;
 use std::fs;
@@ -72,6 +72,35 @@ fn parse(text: &str) -> (HashMap<String, String>, String) {
     (meta, body)
 }
 
+/// 技能目录里除 SKILL.md 以外的文件都算附件：模板、示例、脚本。
+fn list_files(dir: &Path) -> Vec<SkillFile> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if name.eq_ignore_ascii_case("SKILL.md") {
+            continue;
+        }
+        let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        out.push(SkillFile {
+            name,
+            size,
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
 fn read_one(id: &str) -> Option<SkillView> {
     let path = skill_file(id);
     let text = fs::read_to_string(&path).ok()?;
@@ -85,6 +114,7 @@ fn read_one(id: &str) -> Option<SkillView> {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let dir = paths::skills_dir().join(id);
     Some(SkillView {
         id: id.to_string(),
         name: meta
@@ -98,6 +128,7 @@ fn read_one(id: &str) -> Option<SkillView> {
         content: body,
         path: path.to_string_lossy().into_owned(),
         updated_at: iso_modified(&path),
+        files: list_files(&dir),
     })
 }
 
@@ -172,6 +203,52 @@ pub fn assign(id: &str, agent_id: &str, attached: bool) -> Result<SkillView, Str
         skill.agents.push(agent_id.to_string());
     }
     save(skill)
+}
+
+/// 把外部文件复制到技能目录，作为技能附件。同名文件直接覆盖（视为更新）。
+pub fn attach_file(id: &str, source: &str) -> Result<SkillView, String> {
+    let id = safe_id(id)?;
+    let src = PathBuf::from(source);
+    if !src.is_file() {
+        return Err("只能添加文件，不能添加文件夹".into());
+    }
+    let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return Err("无法读取文件名".into());
+    };
+    if name.eq_ignore_ascii_case("SKILL.md") {
+        return Err("SKILL.md 是技能正文，请直接在编辑器里修改".into());
+    }
+    let dir = paths::skills_dir().join(&id);
+    if !skill_file(&id).is_file() {
+        return Err("技能不存在，请先保存技能".into());
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("创建技能目录失败：{e}"))?;
+    let target = dir.join(&name);
+    fs::copy(&src, &target).map_err(|e| format!("复制附件失败：{e}"))?;
+    get(&id).ok_or("附件已复制但读取技能失败".into())
+}
+
+/// 删除技能附件：移动到 backups，和技能本体的删除策略一致。
+pub fn remove_file(id: &str, name: &str) -> Result<SkillView, String> {
+    let id = safe_id(id)?;
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err("附件名无效".into());
+    }
+    let path = paths::skills_dir().join(&id).join(name);
+    if !path.is_file() {
+        return Err("附件不存在".into());
+    }
+    let backup = paths::backups_dir().join(format!(
+        "skill-{}-{}-{}",
+        id,
+        name,
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    if let Some(parent) = backup.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::rename(&path, &backup).map_err(|e| format!("删除附件失败：{e}"))?;
+    get(&id).ok_or("附件已删除但读取技能失败".into())
 }
 
 pub fn for_agent(agent_id: &str) -> Vec<SkillView> {

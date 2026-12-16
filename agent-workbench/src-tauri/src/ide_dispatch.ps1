@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory = $true)][string]$ProcName,
   [Parameter(Mandatory = $true)][string]$TextFile,
+  [string]$TitleHint = "",
   [int]$TimeoutMs = 6000,
   [switch]$NoSend
 )
@@ -8,9 +9,10 @@ param(
 # Log Trace: hand a task straight to an IDE / desktop assistant.
 # Strategy: focus the app, locate its chat editor through UI Automation,
 # paste the task text with a real keystroke (React editors ignore ValuePattern)
-# and press Enter. If no editor is exposed, report NO_EDIT so the caller can
-# fall back to "open project + copy to clipboard" instead of pasting blindly
-# into the code editor.
+# and press Enter. Progress is reported stage by stage so the caller can show
+# "已定位窗口 → 已写入 → 已发送 → 已确认接收" instead of a single guess.
+# If no editor is exposed, report NO_EDIT so the caller can fall back to
+# "open project + copy to clipboard" instead of pasting into the code editor.
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName UIAutomationClient
@@ -26,16 +28,25 @@ public class LtIde {
 "@
 
 function Write-Result([string]$value) { Write-Output ("RESULT=" + $value) }
+function Write-Stage([string]$value) { Write-Output ("STAGE=" + $value) }
 
 if (-not (Test-Path -LiteralPath $TextFile)) { Write-Result "NO_TEXT"; exit 2 }
 $text = Get-Content -LiteralPath $TextFile -Raw -Encoding UTF8
 if ([string]::IsNullOrWhiteSpace($text)) { Write-Result "NO_TEXT"; exit 2 }
 
 # Prefer a process that owns a visible main window; Electron apps spawn many
-# helper processes with no window at all.
+# helper processes with no window at all. When the caller knows the project
+# name, prefer the window whose title mentions it so a second IDE window does
+# not receive another project's task.
 $candidates = @(Get-Process -Name $ProcName -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
 if ($candidates.Count -eq 0) { Write-Result "NO_WINDOW"; exit 1 }
 $proc = $candidates[0]
+if (-not [string]::IsNullOrWhiteSpace($TitleHint)) {
+  $match = $candidates |
+    Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.IndexOf($TitleHint, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+    Select-Object -First 1
+  if ($match) { $proc = $match }
+}
 
 $hwnd = $proc.MainWindowHandle
 [LtIde]::ShowWindow($hwnd, 9) | Out-Null
@@ -46,10 +57,12 @@ try {
 } catch { }
 if (-not $activated) { [LtIde]::SetForegroundWindow($hwnd) | Out-Null }
 Start-Sleep -Milliseconds 700
+Write-Stage "WINDOW"
 
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $pidCond = New-Object System.Windows.Automation.PropertyCondition(
   [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $proc.Id)
+# 只认 Edit 控件：Document 往往是整个代码编辑器，盲贴会污染源码文件。
 $editCond = New-Object System.Windows.Automation.PropertyCondition(
   [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
   [System.Windows.Automation.ControlType]::Edit)
@@ -80,6 +93,7 @@ while ([DateTime]::Now -lt $deadline -and -not $target) {
   if (-not $target) { Start-Sleep -Milliseconds 500 }
 }
 if (-not $target) { Write-Result "NO_EDIT"; exit 3 }
+Write-Stage "LOCATED"
 
 try { $target.SetFocus() } catch { }
 Start-Sleep -Milliseconds 300
@@ -104,6 +118,7 @@ try {
   $landed = $true
 }
 if (-not $landed) { Write-Result "PASTE_EMPTY"; exit 5 }
+Write-Stage "WRITTEN"
 
 if ($NoSend) { Write-Result "UIA_FILLED"; exit 0 }
 
@@ -113,4 +128,15 @@ try {
   Write-Result "SEND_FAIL"
   exit 6
 }
-Write-Result "UIA_OK"
+Write-Stage "SENT"
+
+# 回车后输入框被清空，说明这条消息已经被提交，作为「已确认接收」的唯一
+# 本机证据；读不到值就当作未确认，绝不显示成派单成功。
+Start-Sleep -Milliseconds 500
+$cleared = $false
+try {
+  $after = $target.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+  $cleared = -not $after -or $after.Trim().Length -eq 0
+} catch { }
+if ($cleared) { Write-Result "UIA_CONFIRMED"; exit 0 }
+Write-Result "UIA_SENT"

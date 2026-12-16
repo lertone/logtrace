@@ -131,6 +131,42 @@ export class CompanionApi {
     );
   }
 
+  /// 逐个探测地址是否可达（不验证签名），用于「测试连接」。
+  /// extra 传入界面上还没保存的地址，避免测试结果是旧配置。
+  async probe(extra?: string[]): Promise<{ url: string; ok: boolean; ms: number; detail: string }[]> {
+    const targets = [...(extra ?? []), ...this.candidates()].filter(
+      (value, index, list) => Boolean(value) && list.indexOf(value) === index,
+    );
+    const out: { url: string; ok: boolean; ms: number; detail: string }[] = [];
+    for (const base of targets) {
+      const started = Date.now();
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12_000);
+        const response = await fetch(`${base}/companion/v1/status`, {
+          headers: { 'x-lt-device': this.deviceId },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        out.push({
+          url: base,
+          // 401/403 也说明网络通了，只是没带签名头。
+          ok: response.status < 500,
+          ms: Date.now() - started,
+          detail: `HTTP ${response.status}`,
+        });
+      } catch (e) {
+        out.push({
+          url: base,
+          ok: false,
+          ms: Date.now() - started,
+          detail: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+    return out;
+  }
+
   private async request<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
     const method = (init?.method || 'GET').toUpperCase();
     const bodyText = typeof init?.body === 'string' ? init.body : '';
@@ -155,9 +191,11 @@ export class CompanionApi {
     for (let index = 0; index < candidates.length; index += 1) {
       const base = candidates[index];
       const controller = new AbortController();
-      // Give the preferred (usually LAN) address a short window, then move on.
-      // The final candidate keeps the full timeout for slow remote links.
-      const baseTimeout = index < candidates.length - 1 ? 8_000 : 20_000;
+      // 首个地址是最可能可用的那个：公网中继首次请求要等 DNS + TLS + Durable Object
+      // 唤醒，8 秒常常不够，会误判成不可用而切到备用。首尾都给满，中间才用短超时。
+      // 局域网不可达时通常直接报错，不需要等满超时。
+      const baseTimeout =
+        index === 0 || index === candidates.length - 1 ? 20_000 : 8_000;
       const limitMs = timeoutMs ?? baseTimeout;
       const timer = setTimeout(() => controller.abort(), limitMs);
       let response: Response;
@@ -230,9 +268,12 @@ export class CompanionApi {
     }
 
     if (lastError instanceof Error && lastError.name === 'AbortError') {
-      throw new Error('连接超时，请检查服务器或桌面端是否在线');
+      throw new Error('连接超时：检查桌面端是否在线，或这个网络是否屏蔽了中继域名');
     }
-    throw new Error('无法连接桌面端：局域网地址和中转地址都不可用');
+    // 手机在国内常见：workers.dev 被 DNS 污染，局域网又不通，于是全部候选都失败。
+    throw new Error(
+      '无法连接桌面端：局域网和中继地址都不可用。若在异地，公共中继可能被当前网络屏蔽，可换 Wi-Fi/流量，或在桌面「设置 → 手机与配对」把中继换成自定义域名。',
+    );
   }
 
   snapshot() {

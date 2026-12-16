@@ -3,7 +3,7 @@
     "name": "Log Trace",
     "slug": "logtrace",
     "scheme": "logtrace",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -14,7 +14,7 @@
     },
     "android": {
       "package": "com.agentledger.logtrace",
-      "versionCode": 1102,
+      "versionCode": 1300,
       "adaptiveIcon": {
         "backgroundColor": "#0d0d0d",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -43,12 +43,12 @@
             {
               "name": "LogTraceWidget",
               "label": "Log Trace 工作台",
-              "description": "速记与待办：分段切换、垂直列表、勾选完成、一键执行",
+              "description": "速记与待办：可自由拉高，显示全部速记，勾选完成",
               "minWidth": "250dp",
-              "minHeight": "180dp",
+              "minHeight": "120dp",
               "targetCellWidth": 4,
-              "targetCellHeight": 3,
-              "resizeMode": "none",
+              "targetCellHeight": 4,
+              "resizeMode": "horizontal|vertical",
               "updatePeriodMillis": 1800000,
               "widgetCategory": "home_screen"
             }

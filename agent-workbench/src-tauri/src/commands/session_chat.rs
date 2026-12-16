@@ -12,11 +12,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 const CHAT_EVENT: &str = "session-chat";
 
 /// 支持在对话窗口里续聊的 Agent；桌面、手机与 companion 共用这一份白名单。
+/// 目前只保留有稳定流式协议的 Claude Code 与 Codex：两者都能以常驻进程
+/// 连续处理多轮，OpenCode / Copilot 暂时下线，等有等价协议再接回来。
 pub fn is_chattable(agent_id: &str) -> bool {
-    matches!(
-        agent_id,
-        "claude-code" | "codex" | "opencode" | "copilot-cli"
-    )
+    matches!(agent_id, "claude-code" | "codex")
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -46,6 +45,8 @@ struct Running {
     /// 用于快照里的「正在回复」状态，退出对话页后手机仍能看到。
     agent_id: String,
     session_id: String,
+    /// 常驻进程的注册键；有值时停止按钮要连常驻进程一起回收。
+    warm: Option<String>,
 }
 
 /// 静默看门狗：某些 CLI（例如 opencode）在模型服务返回空响应时会不断创建
@@ -264,15 +265,17 @@ pub fn start_chat(
     Ok(run_id)
 }
 
-/// 手机端入口：不接受 Tauri 句柄，只写缓冲区。
+/// 手机端入口：事件仍写缓冲区，同时带上桌面窗口句柄，让电脑端能立刻
+/// 看到「正在思考」和正文（快照本身不写账本，不会触发 ledger-changed）。
 pub fn start_remote_chat(
+    app: Option<tauri::AppHandle>,
     agent_id: &str,
     session_id: &str,
     cwd: &str,
     text: &str,
     read_only: bool,
 ) -> Result<String, String> {
-    begin_remote_chat(agent_id, session_id, cwd, text, read_only)
+    start_chat(app, agent_id, session_id, cwd, text, read_only, true)
 }
 
 /// 手机端列出可续聊的会话；`fresh` 为真时绕过扫描缓存。
@@ -348,22 +351,32 @@ pub fn remote_chat_known(run_id: &str) -> bool {
     remote_buffers().lock().unwrap().contains_key(run_id)
 }
 
-fn begin_remote_chat(
-    agent_id: &str,
-    session_id: &str,
-    cwd: &str,
-    text: &str,
-    read_only: bool,
-) -> Result<String, String> {
-    start_chat(
-        None,
-        agent_id,
-        session_id,
-        cwd,
-        text,
-        read_only,
-        true,
-    )
+/// 桌面端刷新的节流表：手机端发起的对话没有账本写入，必须靠一条轻量事件
+/// 把「正在思考」和正文同步到电脑端，但每个 delta 都推会过度刷新。
+const CHAT_PING_MS: u64 = 700;
+
+fn chat_pings() -> &'static Mutex<HashMap<String, u64>> {
+    static PINGS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    PINGS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn ping_desktop(app: Option<&tauri::AppHandle>, run_id: &str, force: bool) -> bool {
+    let Some(app) = app else { return false };
+    let now = now_millis();
+    {
+        let mut pings = chat_pings().lock().unwrap();
+        if !force {
+            if let Some(last) = pings.get(run_id) {
+                if now.saturating_sub(*last) < CHAT_PING_MS {
+                    return false;
+                }
+            }
+        }
+        pings.insert(run_id.to_string(), now);
+    }
+    use tauri::Emitter;
+    let _ = app.emit("chat-activity", serde_json::json!({ "runId": run_id }));
+    true
 }
 
 fn emit(
@@ -403,6 +416,12 @@ fn emit(
     if let Some(app) = app {
         use tauri::Emitter;
         let _ = app.emit(CHAT_EVENT, payload);
+        // 工具和收尾事件立即刷新，正文增量按 700ms 节流。
+        let pinged = ping_desktop(Some(app), run_id, matches!(kind, "tool" | "final" | "done" | "error"));
+        if pinged {
+            // 手机端的长轮询也靠同一条节流信号拿到最新正文。
+            crate::companion::notify_change();
+        }
     }
 }
 
@@ -417,10 +436,28 @@ fn run_chat(
     fresh: bool,
     remote: bool,
 ) {
+    // Claude / Codex 走常驻进程：同一会话复用进程，省掉每次启动与握手。
+    if matches!(agent_id.as_str(), "claude-code" | "codex")
+        && run_chat_warm(
+            app.clone(),
+            &run_id,
+            &agent_id,
+            &session_id,
+            &cwd,
+            &text,
+            read_only,
+            fresh,
+        )
+    {
+        if remote {
+            remote_done().lock().unwrap().insert(run_id.clone());
+        }
+        return;
+    }
+
     // Copilot 的 token 用量不在 stdout 里，只写进 --usage-output-file；
     // 每段对话一个临时文件，读完即删。
-    let usage_file = if agent_id == "copilot-cli" {
-        let dir = paths::ledger_home().join("scripts");
+    let usage_file = if agent_id == "copilot-cli" {        let dir = paths::ledger_home().join("scripts");
         let _ = fs::create_dir_all(&dir);
         Some(dir.join(format!("copilot-{run_id}.json")))
     } else {
@@ -467,10 +504,13 @@ fn run_chat(
                 child: Arc::clone(&child),
                 agent_id: agent_id.clone(),
                 session_id: session_id.clone(),
+                warm: None,
             },
         );
     // 让手机端立即看到「回复中」状态。
     crate::companion::notify_change();
+    // 电脑端也立刻刷新一次，手机发起的对话不必等到第一个正文。
+    ping_desktop(app.as_ref(), &run_id, true);
 
     // 只看「真正的产出」：正文或工具调用会刷新时间戳，而 opencode 的空转
     // 每一步只发 step_start/step_finish，不会刷新，于是会被看门狗终止。
@@ -620,6 +660,7 @@ fn run_chat(
     let _ = child.lock().unwrap().wait();
     runs().lock().unwrap().remove(&run_id);
     latest_text().lock().unwrap().remove(&run_id);
+    chat_pings().lock().unwrap().remove(&run_id);
     end_run(&agent_id, &session_id);
     // 回复结束也要唤醒手机，把「回复中」状态撤销。
     crate::companion::notify_change();
@@ -686,6 +727,758 @@ fn run_chat(
     }
 }
 
+// ---------------------------------------------------------------------------
+// 常驻会话进程
+//
+// 一次性 `-p` 进程每条消息都要重新启动 CLI、登录、握手、读会话文件，几秒钟
+// 就这么没了。Claude Code 支持 `--input-format stream-json`，Codex 自带
+// `app-server`，两者都能在同一进程里连续跑多轮。这里按「Agent + 会话」维持
+// 一个长期进程，消息直接写进去，正文照旧走 emit 分发到桌面和手机。
+// ---------------------------------------------------------------------------
+
+/// 常驻进程空闲这么久就回收，避免开过的会话一直占内存。
+const WARM_IDLE_SECS: u64 = 15 * 60;
+
+struct WarmTurn {
+    run_id: String,
+    /// begin_run 时用的会话键（新建的 Codex 会话这时还是空串）。
+    lock_session: String,
+    /// 真实会话 id：CLI 可能在第一轮之后才告诉我们。
+    session_out: String,
+    collected: String,
+    saw_delta: bool,
+    usage: Usage,
+    last_activity: u64,
+    done: std::sync::mpsc::Sender<Result<(), String>>,
+}
+
+#[derive(Default)]
+struct WarmState {
+    /// Codex 的 thread id（Claude 用 session id）。
+    thread_id: String,
+    active: Option<WarmTurn>,
+    next_id: u64,
+}
+
+struct WarmSession {
+    agent_id: String,
+    cwd: String,
+    read_only: bool,
+    app: Option<tauri::AppHandle>,
+    child: Arc<Mutex<Child>>,
+    stdin: Mutex<std::process::ChildStdin>,
+    state: Mutex<WarmState>,
+    responses: Mutex<HashMap<u64, std::sync::mpsc::Sender<serde_json::Value>>>,
+    last_used: AtomicU64,
+}
+
+fn warms() -> &'static Mutex<HashMap<String, Arc<WarmSession>>> {
+    static WARMS: OnceLock<Mutex<HashMap<String, Arc<WarmSession>>>> = OnceLock::new();
+    WARMS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn warm_key(agent_id: &str, session_id: &str) -> String {
+    format!("{agent_id}|{session_id}")
+}
+
+fn warm_write(warm: &WarmSession, value: &serde_json::Value) -> Result<(), String> {
+    let mut stdin = warm.stdin.lock().map_err(|_| "常驻进程输入已关闭")?;
+    let mut line = serde_json::to_string(value).map_err(|e| format!("序列化消息失败：{e}"))?;
+    line.push('\n');
+    stdin
+        .write_all(line.as_bytes())
+        .and_then(|_| stdin.flush())
+        .map_err(|e| format!("写入常驻进程失败：{e}"))
+}
+
+fn warm_notify(warm: &WarmSession, method: &str, params: serde_json::Value) -> Result<(), String> {
+    warm_write(
+        warm,
+        &serde_json::json!({"jsonrpc":"2.0","method":method,"params":params}),
+    )
+}
+
+/// 给 Codex 发一条 JSON-RPC 请求并等响应。Claude 不需要这一步。
+fn warm_request(
+    warm: &WarmSession,
+    method: &str,
+    params: serde_json::Value,
+    timeout_ms: u64,
+) -> Result<serde_json::Value, String> {
+    let id = {
+        let mut state = warm.state.lock().map_err(|_| "常驻进程状态损坏")?;
+        state.next_id += 1;
+        state.next_id
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    warm.responses.lock().unwrap().insert(id, tx);
+    warm_write(
+        warm,
+        &serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+    )?;
+    match rx.recv_timeout(std::time::Duration::from_millis(timeout_ms)) {
+        Ok(value) => {
+            if let Some(error) = value.get("error") {
+                let message = error
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("未知错误");
+                return Err(format!("{method} 失败：{message}"));
+            }
+            Ok(value.get("result").cloned().unwrap_or_default())
+        }
+        Err(_) => {
+            warm.responses.lock().unwrap().remove(&id);
+            Err(format!("{method} 超时"))
+        }
+    }
+}
+
+fn warm_spawn(
+    app: Option<tauri::AppHandle>,
+    agent_id: &str,
+    session_id: &str,
+    cwd: &str,
+    read_only: bool,
+    fresh: bool,
+) -> Result<Arc<WarmSession>, String> {
+    let (mut cmd, _name) = cli_command(agent_id)?;
+    match agent_id {
+        "claude-code" => {
+            cmd.arg("-p")
+                .arg("--input-format")
+                .arg("stream-json")
+                .arg("--output-format")
+                .arg("stream-json")
+                .arg("--verbose")
+                .arg("--include-partial-messages")
+                .arg("--permission-mode")
+                .arg(if read_only { "plan" } else { "acceptEdits" });
+            if !session_id.trim().is_empty() {
+                cmd.arg(if fresh { "--session-id" } else { "--resume" })
+                    .arg(session_id);
+            }
+        }
+        _ => {
+            cmd.arg("app-server");
+        }
+    }
+    if Path::new(cwd).is_dir() {
+        cmd.current_dir(cwd);
+    }
+    if agent_id == "codex" && std::env::var_os("OPENAI_API_KEY").is_none() {
+        if let Some(secret) = codex_key_from_auth() {
+            cmd.env("OPENAI_API_KEY", secret);
+        }
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动常驻会话失败：{e}"))?;
+    let stdin = child.stdin.take().ok_or("常驻进程没有 stdin")?;
+    let stdout = child.stdout.take().ok_or("常驻进程没有 stdout")?;
+    let stderr = child.stderr.take();
+    let child = Arc::new(Mutex::new(child));
+    let warm = Arc::new(WarmSession {
+        agent_id: agent_id.to_string(),
+        cwd: cwd.to_string(),
+        read_only,
+        app,
+        child,
+        stdin: Mutex::new(stdin),
+        state: Mutex::new(WarmState {
+            thread_id: session_id.to_string(),
+            active: None,
+            next_id: 0,
+        }),
+        responses: Mutex::new(HashMap::new()),
+        last_used: AtomicU64::new(now_millis()),
+    });
+
+    if let Some(pipe) = stderr {
+        std::thread::spawn(move || {
+            // 常驻进程的 stderr 只用来兜底排错，读走避免管道写满。
+            for _ in BufReader::new(pipe).lines().map_while(Result::ok) {}
+        });
+    }
+
+    let reader = Arc::clone(&warm);
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                continue;
+            };
+            warm_handle(reader.as_ref(), value);
+        }
+        warm_exit(&reader);
+    });
+
+    // Codex 的 app-server 必须先握手；失败就当常驻不可用，让调用方回退一次性进程。
+    if agent_id == "codex" {
+        let init = warm_request(
+            &warm,
+            "initialize",
+            serde_json::json!({
+                "clientInfo": {
+                    "name": "logtrace",
+                    "version": env!("CARGO_PKG_VERSION"),
+                }
+            }),
+            20_000,
+        );
+        if let Err(error) = init {
+            let _ = warm.child.lock().map(|mut c| c.kill());
+            return Err(error);
+        }
+        let _ = warm_notify(&warm, "initialized", serde_json::json!({}));
+    }
+
+    warms()
+        .lock()
+        .unwrap()
+        .insert(warm_key(agent_id, session_id), Arc::clone(&warm));
+
+    // 空闲回收线程：没有正在跑的回合就关掉，下次消息再按需拉起。
+    let reaper = Arc::clone(&warm);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let idle = now_millis().saturating_sub(reaper.last_used.load(Ordering::SeqCst));
+        let busy = reaper
+            .state
+            .lock()
+            .map(|state| state.active.is_some())
+            .unwrap_or(true);
+        if busy {
+            continue;
+        }
+        if idle > WARM_IDLE_SECS * 1000 {
+            let key = warm_key(&reaper.agent_id, &reaper.state.lock().unwrap().thread_id);
+            warms()
+                .lock()
+                .unwrap()
+                .retain(|_, item| !Arc::ptr_eq(item, &reaper));
+            let _ = reaper.child.lock().map(|mut c| c.kill());
+            let _ = key;
+            break;
+        }
+    });
+
+    Ok(warm)
+}
+
+fn warm_get_or_spawn(
+    app: Option<tauri::AppHandle>,
+    agent_id: &str,
+    session_id: &str,
+    cwd: &str,
+    read_only: bool,
+    fresh: bool,
+) -> Result<Arc<WarmSession>, String> {
+    let key = warm_key(agent_id, session_id);
+    let existing = warms().lock().unwrap().get(&key).cloned();
+    if let Some(warm) = existing {
+        let alive = matches!(warm.child.lock().unwrap().try_wait(), Ok(None));
+        if alive {
+            return Ok(warm);
+        }
+        warms().lock().unwrap().remove(&key);
+    }
+    warm_spawn(app, agent_id, session_id, cwd, read_only, fresh)
+}
+
+/// 取当前回合并更新活跃时间；返回可供 emit 使用的字段副本。
+fn warm_touch(warm: &WarmSession) -> Option<(String, String, Usage)> {
+    let mut state = warm.state.lock().ok()?;
+    let active = state.active.as_mut()?;
+    active.last_activity = now_millis();
+    Some((
+        active.run_id.clone(),
+        active.session_out.clone(),
+        active.usage,
+    ))
+}
+
+fn warm_delta(warm: &WarmSession, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let Some((run_id, session_out, _)) = warm_touch(warm) else {
+        return;
+    };
+    if let Ok(mut state) = warm.state.lock() {
+        if let Some(active) = state.active.as_mut() {
+            active.saw_delta = true;
+            active.collected.push_str(text);
+        }
+    }
+    emit(
+        warm.app.as_ref(),
+        &run_id,
+        "delta",
+        text,
+        &session_out,
+        Usage::default(),
+    );
+}
+
+fn warm_tool(warm: &WarmSession, label: &str) {
+    let Some((run_id, session_out, _)) = warm_touch(warm) else {
+        return;
+    };
+    emit(
+        warm.app.as_ref(),
+        &run_id,
+        "tool",
+        label,
+        &session_out,
+        Usage::default(),
+    );
+}
+
+fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
+    let mut state = warm.state.lock().ok()?;
+    let active = state.active.take()?;
+    let cancelled = cancelled_runs().lock().unwrap().contains(&active.run_id);
+    if cancelled {
+        // 用户点了停止：保留已经产出的部分，不再补一条「进程退出」的噪音错误。
+        if !active.collected.trim().is_empty() {
+            emit(
+                warm.app.as_ref(),
+                &active.run_id,
+                "final",
+                active.collected.trim_end(),
+                &active.session_out,
+                active.usage,
+            );
+        }
+    } else if let Some(message) = error {
+        emit(
+            warm.app.as_ref(),
+            &active.run_id,
+            "error",
+            &message,
+            &active.session_out,
+            active.usage,
+        );
+    } else if !cancelled && active.collected.trim().is_empty() {
+        emit(
+            warm.app.as_ref(),
+            &active.run_id,
+            "error",
+            "Agent 没有返回任何内容",
+            &active.session_out,
+            active.usage,
+        );
+    } else if !active.collected.trim().is_empty() {
+        emit(
+            warm.app.as_ref(),
+            &active.run_id,
+            "final",
+            active.collected.trim_end(),
+            &active.session_out,
+            active.usage,
+        );
+    }
+    emit(
+        warm.app.as_ref(),
+        &active.run_id,
+        "done",
+        "",
+        &active.session_out,
+        active.usage,
+    );
+    drop(state);
+    runs().lock().unwrap().remove(&active.run_id);
+    latest_text().lock().unwrap().remove(&active.run_id);
+    chat_pings().lock().unwrap().remove(&active.run_id);
+    cancelled_runs().lock().unwrap().remove(&active.run_id);
+    end_run(&warm.agent_id, &active.lock_session);
+    crate::companion::notify_change();
+    Some(active)
+}
+
+fn warm_exit(warm: &Arc<WarmSession>) {
+    // 进程退出：正在跑的回合要给出明确失败，而不是让界面永远转圈。
+    if let Some(active) = warm_finish(warm, Some("常驻会话进程已退出，下次发送会自动重启".into())) {
+        let _ = active.done.send(Err("常驻会话进程已退出".into()));
+    }
+    warms()
+        .lock()
+        .unwrap()
+        .retain(|_, item| !Arc::ptr_eq(item, warm));
+}
+
+/// Codex 工具条目的中文标签，尽量短，只用于抽屉里的过程提示。
+fn codex_item_label(item: &serde_json::Value) -> String {
+    let typ = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    match typ {
+        "commandExecution" => {
+            let command = item.get("command").and_then(|c| c.as_str()).unwrap_or("命令");
+            format!("运行 {}", command.chars().take(60).collect::<String>())
+        }
+        "fileChange" => "修改文件".into(),
+        "mcpToolCall" => {
+            let name = item
+                .get("tool")
+                .and_then(|t| t.as_str())
+                .or_else(|| item.get("name").and_then(|t| t.as_str()))
+                .unwrap_or("MCP 工具");
+            format!("调用 {name}")
+        }
+        "webSearch" => "联网检索".into(),
+        "imageView" => "查看图片".into(),
+        "reasoning" => return String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn warm_handle(warm: &WarmSession, value: serde_json::Value) {
+    let method = value
+        .get("method")
+        .and_then(|m| m.as_str())
+        .unwrap_or("")
+        .to_string();
+    if !method.is_empty() {
+        // 服务端主动请求（审批之类）：桌面端没有可交互的审批 UI，统一拒绝，
+        // 避免回合卡死。只读模式本身就很少触发。
+        if let Some(id) = value.get("id").cloned() {
+            let reply = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {"decision": "decline"},
+            });
+            let _ = warm_write(warm, &reply);
+            return;
+        }
+        let params = value.get("params").cloned().unwrap_or_default();
+        match method.as_str() {
+            "item/agentMessage/delta" => {
+                if let Some(delta) = params.get("delta").and_then(|d| d.as_str()) {
+                    warm_delta(warm, delta);
+                }
+            }
+            "item/started" => {
+                if let Some(item) = params.get("item") {
+                    let label = codex_item_label(item);
+                    if !label.is_empty() {
+                        warm_tool(warm, &label);
+                    }
+                }
+            }
+            "turn/completed" => {
+                let turn = params.get("turn").cloned().unwrap_or_default();
+                // 结束时把 turn 里的最终文本补进 collected，避免增量丢字。
+                if let Ok(mut state) = warm.state.lock() {
+                    if let Some(active) = state.active.as_mut() {
+                        if let Some(items) = turn.get("items").and_then(|i| i.as_array()) {
+                            let mut texts = String::new();
+                            for item in items {
+                                if item.get("type").and_then(|t| t.as_str())
+                                    == Some("agentMessage")
+                                {
+                                    if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
+                                        texts.push_str(text);
+                                    }
+                                }
+                            }
+                            if !texts.trim().is_empty() {
+                                active.collected = texts;
+                            }
+                        }
+                        if let Some(id) = turn.get("id").and_then(|i| i.as_str()) {
+                            let _ = id;
+                        }
+                    }
+                }
+                let error = turn
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                    .map(|m| m.to_string());
+                warm_finish(warm, error);
+            }
+            "error" => {
+                let message = params
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("Agent 返回了错误");
+                warm_finish(warm, Some(message.to_string()));
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    // JSON-RPC 响应：交给等待中的请求。
+    if let Some(id) = value.get("id").and_then(|v| v.as_u64()) {
+        if let Some(tx) = warm.responses.lock().unwrap().remove(&id) {
+            let _ = tx.send(value);
+        }
+        return;
+    }
+
+    // Claude Code 的事件流与一次性进程完全一致，直接复用同一个解析器。
+    if warm.agent_id != "claude-code" {
+        return;
+    }
+    let typ = value
+        .get("type")
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut finished = false;
+    {
+        let Ok(mut state) = warm.state.lock() else {
+            return;
+        };
+        let Some(active) = state.active.as_mut() else {
+            // 会话空闲时的事件（例如 init）只更新会话 id。
+            if let Some(id) = value.get("session_id").and_then(|i| i.as_str()) {
+                if !id.is_empty() {
+                    state.thread_id = id.to_string();
+                }
+            }
+            return;
+        };
+        let run_id = active.run_id.clone();
+        handle_claude(
+            warm.app.as_ref(),
+            &run_id,
+            &value,
+            &mut active.collected,
+            &mut active.saw_delta,
+            &mut active.session_out,
+            &mut active.usage,
+        );
+        active.last_activity = now_millis();
+        finished = typ == "result";
+        if finished && !active.session_out.trim().is_empty() {
+            state.thread_id = active.session_out.clone();
+        }
+    }
+    if finished {
+        warm_finish(warm, None);
+    }
+}
+
+/// 把一条消息送进常驻进程。返回 false 表示常驻不可用，调用方应回退一次性进程。
+fn run_chat_warm(
+    app: Option<tauri::AppHandle>,
+    run_id: &str,
+    agent_id: &str,
+    session_id: &str,
+    cwd: &str,
+    text: &str,
+    read_only: bool,
+    fresh: bool,
+) -> bool {
+    let warm = match warm_get_or_spawn(app.clone(), agent_id, session_id, cwd, read_only, fresh) {
+        Ok(warm) => warm,
+        Err(_) => return false,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    {
+        let Ok(mut state) = warm.state.lock() else {
+            return false;
+        };
+        if state.active.is_some() {
+            return false;
+        }
+        state.active = Some(WarmTurn {
+            run_id: run_id.to_string(),
+            lock_session: session_id.to_string(),
+            session_out: if session_id.trim().is_empty() {
+                state.thread_id.clone()
+            } else {
+                session_id.to_string()
+            },
+            collected: String::new(),
+            saw_delta: false,
+            usage: Usage::default(),
+            last_activity: now_millis(),
+            done: tx,
+        });
+    }
+    runs().lock().unwrap().insert(
+        run_id.to_string(),
+        Running {
+            child: Arc::clone(&warm.child),
+            agent_id: agent_id.to_string(),
+            session_id: session_id.to_string(),
+            warm: Some(warm_key(agent_id, session_id)),
+        },
+    );
+    crate::companion::notify_change();
+    ping_desktop(app.as_ref(), run_id, true);
+
+    let send = if agent_id == "claude-code" {
+        warm_write(
+            &warm,
+            &serde_json::json!({
+                "type": "user",
+                "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+            }),
+        )
+    } else {
+        (|| -> Result<(), String> {
+            // 第一次用某个会话时先建/恢复 thread，再发这一轮。
+            let mut thread_id = {
+                let state = warm.state.lock().map_err(|_| "常驻状态损坏")?;
+                state.thread_id.clone()
+            };
+            // 已有会话先尝试恢复；app-server 的 thread id 与 CLI 会话 id
+            // 不是同一种东西时恢复会失败，这时退回新建，至少能继续对话。
+            if !thread_id.trim().is_empty() && !session_id.trim().is_empty() {
+                if warm_request(
+                    &warm,
+                    "thread/resume",
+                    serde_json::json!({"threadId": thread_id}),
+                    60_000,
+                )
+                .is_err()
+                {
+                    thread_id.clear();
+                }
+            }
+            if thread_id.trim().is_empty() {
+                let started = warm_request(
+                    &warm,
+                    "thread/start",
+                    serde_json::json!({
+                        "cwd": cwd,
+                        "approvalPolicy": "never",
+                        "sandbox": if read_only { "read-only" } else { "workspace-write" },
+                    }),
+                    60_000,
+                )?;
+                thread_id = started
+                    .get("thread")
+                    .and_then(|t| t.get("id"))
+                    .and_then(|i| i.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if thread_id.is_empty() {
+                    return Err("Codex 没有返回 thread id".into());
+                }
+            }
+            {
+                let mut state = warm.state.lock().map_err(|_| "常驻状态损坏")?;
+                state.thread_id = thread_id.clone();
+                if let Some(active) = state.active.as_mut() {
+                    active.session_out = thread_id.clone();
+                }
+            }
+            // 新建会话时 warm 是按空 id 注册的；学到真实 thread id 后加个别名，
+            // 下一条消息（前端已经拿到新 id）仍能命中同一个常驻进程。
+            warms()
+                .lock()
+                .unwrap()
+                .entry(warm_key("codex", &thread_id))
+                .or_insert_with(|| Arc::clone(&warm));
+            if !session_id.trim().is_empty() {
+                // 恢复已有会话：失败就按新会话处理，不让用户卡住。
+                let _ = warm_request(
+                    &warm,
+                    "thread/resume",
+                    serde_json::json!({"threadId": thread_id}),
+                    30_000,
+                );
+            }
+            warm_request(
+                &warm,
+                "turn/start",
+                serde_json::json!({
+                    "threadId": thread_id,
+                    "input": [{"type": "text", "text": text}],
+                }),
+                60_000,
+            )?;
+            Ok(())
+        })()
+    };
+
+    if let Err(error) = send {
+        warm.state.lock().unwrap().active = None;
+        runs().lock().unwrap().remove(run_id);
+        end_run(agent_id, session_id);
+        warm_finish_err(&warm, run_id, &error);
+        return true;
+    }
+
+    // 等这一轮结束：顺便做静默看门狗，避免模型无响应时永远挂起。
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(1000)) {
+            Ok(Ok(())) => break,
+            Ok(Err(error)) => {
+                let _ = error;
+                break;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let idle = {
+                    let state = warm.state.lock().unwrap();
+                    state
+                        .active
+                        .as_ref()
+                        .map(|active| now_millis().saturating_sub(active.last_activity))
+                        .unwrap_or(0)
+                };
+                if idle > SILENT_TIMEOUT_SECS * 1000 {
+                    let _ = warm.child.lock().map(|mut child| child.kill());
+                    warm_finish(
+                        &warm,
+                        Some(format!(
+                            "Agent 连续 {} 分钟没有任何输出，已自动终止。",
+                            SILENT_TIMEOUT_SECS / 60
+                        )),
+                    );
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    true
+}
+
+/// 消息没有送进常驻进程时，按一次性进程的失败格式收尾。
+fn warm_finish_err(warm: &WarmSession, run_id: &str, error: &str) {
+    let session_out = warm
+        .state
+        .lock()
+        .ok()
+        .map(|state| state.thread_id.clone())
+        .unwrap_or_default();
+    emit(
+        warm.app.as_ref(),
+        run_id,
+        "error",
+        error,
+        &session_out,
+        Usage::default(),
+    );
+    emit(
+        warm.app.as_ref(),
+        run_id,
+        "done",
+        "",
+        &session_out,
+        Usage::default(),
+    );
+    cancelled_runs().lock().unwrap().remove(run_id);
+    crate::companion::notify_change();
+}
+
 /// 中断一段正在流式输出的对话。
 #[tauri::command]
 pub fn stop_session_chat(run_id: String) -> Result<(), String> {
@@ -693,6 +1486,13 @@ pub fn stop_session_chat(run_id: String) -> Result<(), String> {
     let running = runs().lock().unwrap().remove(&run_id);
     latest_text().lock().unwrap().remove(&run_id);
     if let Some(running) = running {
+        // 常驻进程没有独立的中断协议（Claude 只能杀进程；下次发消息会按
+        // 会话 id 重新拉起并恢复上下文），所以这里统一回收进程。
+        if let Some(key) = running.warm.clone() {
+            if let Some(warm) = warms().lock().unwrap().remove(&key) {
+                let _ = warm.child.lock().unwrap().kill();
+            }
+        }
         let _ = running.child.lock().unwrap().kill();
     }
     crate::companion::notify_change();
@@ -1175,15 +1975,9 @@ fn codex_key_from_auth() -> Option<String> {
     None
 }
 
-fn spawn_cli(
-    agent_id: &str,
-    session_id: &str,
-    cwd: &str,
-    text: &str,
-    read_only: bool,
-    fresh: bool,
-    usage_file: Option<&Path>,
-) -> Result<Child, String> {
+/// 解析 CLI 并拼好启动命令（Node / .cmd / exe 三种形态）。
+/// 一次性进程和常驻进程共用这一份解析，避免两套 PATH 逻辑走偏。
+fn cli_command(agent_id: &str) -> Result<(Command, &'static str), String> {
     let name = match agent_id {
         "claude-code" => "claude",
         "opencode" => "opencode",
@@ -1192,8 +1986,7 @@ fn spawn_cli(
     };
     let (target, kind) = resolve_cli(name)
         .ok_or_else(|| format!("没有找到 {name} 命令，请先确认它已安装并在 PATH 里"))?;
-
-    let mut cmd = match kind {
+    let cmd = match kind {
         CliKind::Node => {
             let node = std::env::var("APPDATA")
                 .ok()
@@ -1211,6 +2004,19 @@ fn spawn_cli(
         }
         CliKind::Exe => Command::new(target),
     };
+    Ok((cmd, name))
+}
+
+fn spawn_cli(
+    agent_id: &str,
+    session_id: &str,
+    cwd: &str,
+    text: &str,
+    read_only: bool,
+    fresh: bool,
+    usage_file: Option<&Path>,
+) -> Result<Child, String> {
+    let (mut cmd, name) = cli_command(agent_id)?;
 
     match agent_id {
         "claude-code" => {

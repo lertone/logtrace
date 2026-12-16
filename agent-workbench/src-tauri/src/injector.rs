@@ -306,6 +306,10 @@ fn skills_section(agent_id: &str) -> String {
             },
             skill.path
         ));
+        // 技能附件（模板、示例、脚本）也要让 Agent 知道路径，否则等于没加。
+        for file in &skill.files {
+            out.push_str(&format!("  - 附件 `{}`：`{}`\n", file.name, file.path));
+        }
     }
     out.push('\n');
     out
@@ -637,6 +641,9 @@ fn skill_index_markdown(agent_id: &str) -> String {
             },
             skill.path
         ));
+        for file in &skill.files {
+            out.push_str(&format!("  - 附件 `{}`：`{}`\n", file.name, file.path));
+        }
     }
     out
 }

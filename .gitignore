@@ -23,3 +23,7 @@ Thumbs.db
 
 # 本机账本同步数据，不入公开仓库
 /ledger/
+
+# 中继 Worker 的本地状态
+relay-worker/.wrangler/
+relay-worker/node_modules/

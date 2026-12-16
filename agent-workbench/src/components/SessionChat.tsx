@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowUp, Copy, FolderOpen, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { AgentSession, ChatMessage, SessionChatEvent } from "../lib/types";
+import type { AgentSession, ChatMessage, ChatRunView, SessionChatEvent } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { extractArtifacts, fileBaseName, fileParent } from "../lib/artifacts";
 import { AgentIcon } from "./AgentIcon";
@@ -11,7 +11,7 @@ import { useAttachmentIntake } from "./Attachments";
 import { Markdown } from "./Markdown";
 
 /** 只有支持“续聊”的 CLI 才能直接在窗口里发消息。 */
-const CHATTABLE = new Set(["claude-code", "codex", "opencode", "copilot-cli"]);
+const CHATTABLE = new Set(["claude-code", "codex"]);
 
 /** token 数只做展示，不做任何价格换算。 */
 function formatTokens(count: number): string {
@@ -90,6 +90,7 @@ export function SessionChat({
   onDone,
   notify,
   inline = false,
+  runs,
 }: {
   session: AgentSession;
   onClose: () => void;
@@ -98,12 +99,17 @@ export function SessionChat({
   notify: (kind: "ok" | "error" | "info", message: string) => void;
   /** 嵌在工作台里时不再使用抽屉遮罩，直接铺满右侧。 */
   inline?: boolean;
+  /** 正在进行的对话（含手机端发起的），用于同步「思考中」。 */
+  runs?: ChatRunView[];
 }) {
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<string[]>([]);
   const [runId, setRunId] = useState<string | null>(null);
+  // 从点发送到后端返回 runId 之间的空窗，也要立刻给出「正在启动」反馈。
+  const [pending, setPending] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const [streamText, setStreamText] = useState("");
   const [tools, setTools] = useState<{ label: string; result?: string }[]>([]);
   const [error, setError] = useState("");
@@ -117,10 +123,26 @@ export function SessionChat({
     session.id.startsWith("draft-") ? "" : session.id,
   );
   const bodyRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  // 是否跟随到底部：用户手动往上翻时暂停跟随，滚回底部附近自动恢复。
+  const pinnedRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const runRef = useRef<string | null>(null);
   const awaitingRef = useRef(false);
   const streamRef = useRef("");
+  // 本轮是否已经报过错：结束时如果一句话都没有，也能区分「失败」和「空回复」。
+  const errorRef = useRef("");
+  // 流式输出按帧合并：CLI 每秒可能推几十个 delta，逐条 setState 会让
+  // Markdown 反复整段重解析，长会话明显掉帧。
+  const flushRef = useRef(false);
+  const scheduleStream = () => {
+    if (flushRef.current) return;
+    flushRef.current = true;
+    requestAnimationFrame(() => {
+      flushRef.current = false;
+      setStreamText(streamRef.current);
+    });
+  };
   const startedRef = useRef(0);
   // Ctrl+滚轮缩放会话正文；每个窗口独立记忆。
   const [fontScale, setFontScale] = useState(() => {
@@ -188,18 +210,47 @@ export function SessionChat({
   }, [session.agentId, session.id, session.source]);
 
   // 打开会话时默认停在最底部，和手机端一致，不用手动往下滚。
+  // 一次性 rAF 会早于字体/代码块的最终排版，所以补几个时间点，并由
+  // ResizeObserver 在内容继续变高时继续贴底。
   const scrolledRef = useRef("");
   useEffect(() => {
     if (loading) return;
-    const key = `${session.agentId}:${session.id}`;
-    if (scrolledRef.current === key) return;
     const body = bodyRef.current;
     if (!body) return;
+    const key = `${session.agentId}:${session.id}`;
+    const fresh = scrolledRef.current !== key;
     scrolledRef.current = key;
-    requestAnimationFrame(() => {
-      body.scrollTop = body.scrollHeight;
+    if (!fresh && !pinnedRef.current) return;
+    pinnedRef.current = true;
+    const stick = () => {
+      if (pinnedRef.current) body.scrollTop = body.scrollHeight;
+    };
+    stick();
+    requestAnimationFrame(stick);
+    const timers = [80, 240, 600].map((ms) => window.setTimeout(stick, ms));
+    return () => timers.forEach((id) => window.clearTimeout(id));
+  }, [loading, session.agentId, session.id, history.length]);
+
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const onScroll = () => {
+      pinnedRef.current = body.scrollHeight - body.scrollTop - body.clientHeight < 48;
+    };
+    body.addEventListener("scroll", onScroll, { passive: true });
+    return () => body.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    const inner = innerRef.current;
+    const body = bodyRef.current;
+    if (!inner || !body) return;
+    const observer = new ResizeObserver(() => {
+      if (pinnedRef.current) body.scrollTop = body.scrollHeight;
     });
-  }, [loading, session.agentId, session.id]);
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -216,7 +267,7 @@ export function SessionChat({
       switch (payload.kind) {
         case "delta":
           streamRef.current += payload.text;
-          setStreamText(streamRef.current);
+          scheduleStream();
           break;
         case "tool":
           setTools((prev) => [...prev, { label: payload.text }]);
@@ -236,12 +287,25 @@ export function SessionChat({
           setStreamText(payload.text);
           break;
         case "error":
+          errorRef.current = payload.text;
           setError(payload.text);
+          setPending(false);
           break;
         case "done": {
           const text = streamRef.current;
+          setPending(false);
           if (text.trim()) {
             setHistory((prev) => [...prev, { role: "assistant", text: text.trim() }]);
+          } else if (!errorRef.current) {
+            // CLI 正常退出但一个字都没产出：不能静默收场，否则用户只看到
+            // 思考气泡消失，不知道到底发生了什么。
+            setHistory((prev) => [
+              ...prev,
+              {
+                role: "assistant",
+                text: "这次 Agent 没有返回任何内容。常见原因：CLI 首次运行需要登录或选择模型、项目目录里没有可读上下文、或者这条消息被上游安全策略拦下。可以换个 Agent 重发，或先在该 CLI 里手动跑一次完成登录。",
+              },
+            ]);
           }
           streamRef.current = "";
           setStreamText("");
@@ -275,35 +339,65 @@ export function SessionChat({
     return () => {
       cancelled = true;
       unlisten?.();
-      // 关闭面板时中断仍在跑的 CLI，避免它在后台继续消耗额度。
-      const current = runRef.current;
-      if (current) {
-        runRef.current = null;
-        void api.stopSessionChat(current).catch(() => {});
-      }
+      // 关闭面板不再中断正在运行的 CLI：回复继续，任务栏与手机端仍显示
+      // 「回复中」，回来还能看到完整结果。需要停止时用「停止」按钮。
     };
   }, []);
-
-  useEffect(() => {
-    const body = bodyRef.current;
-    if (!body) return;
-    body.scrollTop = body.scrollHeight;
-  }, [history.length, streamText, tools.length]);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, [session.id]);
 
-  const busy = runId !== null;
+  const busy = runId !== null || pending;
+  // 手机端发起、电脑端正看着的同一个会话：用同一个气泡同步「思考中」和正文。
+  const remoteRun = (runs ?? []).find(
+    (run) =>
+      run.runId !== runId &&
+      run.agentId === session.agentId &&
+      run.sessionId === sessionId,
+  );
+  const thinking = pending || busy || Boolean(remoteRun);
+
+  useEffect(() => {
+    if (!thinking) {
+      setElapsed(0);
+      return;
+    }
+    const started = Date.now();
+    setElapsed(0);
+    const timer = window.setInterval(() => {
+      setElapsed(Math.round((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [thinking]);
+
+  // 远端回复结束后重新读一次真实会话文件，把流式气泡换成落盘消息。
+  const prevRemote = useRef<string | null>(null);
+  useEffect(() => {
+    const current = remoteRun?.runId ?? null;
+    const previous = prevRemote.current;
+    prevRemote.current = current;
+    if (previous && !current && session.source) {
+      void api
+        .getSessionMessages(session.agentId, session.id, session.source, 400)
+        .then(setHistory)
+        .catch(() => {});
+    }
+  }, [remoteRun?.runId, session.agentId, session.id, session.source]);
 
   // 输入框里 Ctrl+V 粘贴截图/文件，或粘贴本地路径，都直接变成待发送附件。
+  // 同时把整个对话面板注册成拖放区：拖进对话的文件是「待发送附件」，
+  // 不能落到全局拖放处理里被记成项目账本。
   const intake = useAttachmentIntake(
-    (items) => {
-      setAttachments((prev) =>
-        [...new Set([...prev, ...items.map((item) => item.path)])].slice(0, 10),
-      );
+    (items, paths) => {
+      // 拖进对话的文件直接用原路径，不再复制到附件库；文件夹会被过滤掉。
+      const fromDrop = (paths ?? []).filter((path) => /\.[^./\\]{1,12}$/.test(path));
+      const merged = [...items.map((item) => item.path), ...fromDrop];
+      setAttachments((prev) => [...new Set([...prev, ...merged])].slice(0, 10));
     },
     notify,
+    `session-chat-${session.agentId}-${session.id}`,
+    { rawPaths: true },
   );
 
   const pickAttachments = async () => {
@@ -324,6 +418,7 @@ export function SessionChat({
     if ((!text && attachments.length === 0) || !supported || busy) return;
     const files = attachments;
     setError("");
+    errorRef.current = "";
     setTools([]);
     streamRef.current = "";
     setStreamText("");
@@ -334,6 +429,7 @@ export function SessionChat({
     setInput("");
     setAttachments([]);
     awaitingRef.current = true;
+    setPending(true);
     startedRef.current = Date.now();
     try {
       const id = await api.sendSessionMessage({
@@ -350,6 +446,7 @@ export function SessionChat({
       }
     } catch (e) {
       awaitingRef.current = false;
+      setPending(false);
       const message = errText(e);
       setError(message);
       notify("error", message);
@@ -377,9 +474,15 @@ export function SessionChat({
     <>
       {inline ? null : <div className="chat-scrim" onClick={onClose} />}
       <aside
-        className={inline ? "chat-drawer chat-inline" : "chat-drawer"}
+        className={`${inline ? "chat-drawer chat-inline" : "chat-drawer"}${
+          intake.dragging ? " is-drop-target" : ""
+        }`}
         role="dialog"
         aria-modal="true"
+        {...intake.zoneProps}
+        onDragOver={intake.onDragOver}
+        onDragLeave={intake.onDragLeave}
+        onDrop={intake.onDrop}
       >
         <header className="chat-head">
           <AgentIcon id={session.agentId} name={session.agent} size={30} />
@@ -413,6 +516,7 @@ export function SessionChat({
           style={{ fontSize: `${12.5 * fontScale}px` }}
           title="Ctrl + 滚轮可缩放正文"
         >
+          <div className="chat-body-inner" ref={innerRef}>
           {loading ? (
             <div className="chat-empty">
               <Loader2 size={16} className="spin" /> 正在读取会话记录…
@@ -435,9 +539,13 @@ export function SessionChat({
             ))
           )}
 
-          {(streamText || busy) && (
+          {(streamText || thinking) && (
             <div className="chat-msg is-agent is-streaming">
-              <div className="chat-msg-role">{session.agent}</div>
+              <div className="chat-msg-role">
+                {session.agent}
+                {remoteRun && !busy ? " · 手机端回复中" : ""}
+                {!streamText && !remoteRun?.text && elapsed > 0 ? ` · ${elapsed}s` : ""}
+              </div>
               {tools.length > 0 && (
                 <div className="chat-tools">
                   {tools.map((tool, index) =>
@@ -455,7 +563,16 @@ export function SessionChat({
                 </div>
               )}
               <div className="chat-msg-text">
-                {streamText ? <Markdown text={streamText} /> : <span className="chat-typing">正在思考…</span>}
+                {streamText || remoteRun?.text ? (
+                  <Markdown text={streamText || remoteRun?.text || ""} />
+                ) : (
+                  <span className="chat-typing">
+                    正在思考…
+                    {elapsed >= 8
+                      ? "（首次回复要加载上下文，通常 5–15 秒；进度会同步到手机上）"
+                      : ""}
+                  </span>
+                )}
               </div>
               {streamText ? (
                 <div className="chat-artifacts">
@@ -480,6 +597,7 @@ export function SessionChat({
           )}
 
           {error && <div className="chat-error">{error}</div>}
+          </div>
         </div>
 
         <footer className="chat-composer">
@@ -535,9 +653,15 @@ export function SessionChat({
             rows={2}
           />
           {busy ? (
-            <button className="btn danger" onClick={stop} title="中断这次回复">
-              <Square size={12} /> 停止
-            </button>
+            runId ? (
+              <button className="btn danger" onClick={stop} title="中断这次回复">
+                <Square size={12} /> 停止
+              </button>
+            ) : (
+              <span className="chip muted" title="正在启动 Agent 进程">
+                启动中…
+              </span>
+            )
           ) : (
             <button
               className="btn primary"

@@ -67,6 +67,9 @@ export interface TodoView {
   ready?: boolean;
   attempts?: number;
   lastError?: string;
+  dispatchStage?: string;
+  dispatchAgent?: string;
+  dispatchAt?: string;
 }
 
 export interface ProposalView {

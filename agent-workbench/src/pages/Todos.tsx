@@ -487,6 +487,24 @@ export function Todos({
                   <span className={`todo-status ${todo.status}`}>{STATUS_LABEL[todo.status]}</span>
                   {todo.source === "agent" && <span className="chip violet">Agent 更新</span>}
                   {todo.supervised && <span className="chip violet">AI 监督中</span>}
+                  {todo.dispatchStage ? (
+                    <span
+                      className={`chip ${
+                        todo.dispatchStage === "已确认接收" ||
+                        todo.dispatchStage === "已启动（终端）"
+                          ? "ok"
+                          : todo.dispatchStage === "已发送，未确认" ||
+                              todo.dispatchStage === "已写入，未发送"
+                            ? "warn"
+                            : "muted"
+                      }`}
+                      title={`最近一次派单：${todo.dispatchStage}${
+                        todo.dispatchAgent ? ` · ${todo.dispatchAgent}` : ""
+                      }${todo.dispatchAt ? ` · ${fmtDateTime(todo.dispatchAt)}` : ""}`}
+                    >
+                      派单：{todo.dispatchStage}
+                    </span>
+                  ) : null}
                   {todo.blockedBy?.length ? (
                     <span
                       className="chip warn"

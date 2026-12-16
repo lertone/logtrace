@@ -13,6 +13,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { CompanionApi, normalizeBaseUrl, type PairPayload } from './api';
 import {
+  applyPendingToSnapshot,
   readPending,
   writePending,
   type PendingAction,
@@ -96,7 +97,10 @@ interface AppContextValue {
   activeHostId: string;
   switchHost: (id: string) => Promise<void>;
   /// 修改某台电脑的地址或备注（IP 变化后不用重新扫码）。
-  updateHost: (id: string, patch: { baseUrl?: string; name?: string }) => Promise<void>;
+  updateHost: (
+    id: string,
+    patch: { baseUrl?: string; name?: string; altUrls?: string[] },
+  ) => Promise<void>;
   /// 从列表里删除一台电脑；删的是当前电脑时自动切到下一台。
   removeHost: (id: string) => Promise<void>;
   setAppearance: (patch: Partial<Appearance>) => void;
@@ -178,7 +182,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /// Single write path for snapshots: React state, offline cache and the
   /// Android widget all follow the same data.
-  const applySnapshot = useCallback((next: Snapshot) => {
+  const applySnapshot = useCallback((incoming: Snapshot) => {
+    // 服务端快照里没有那些还在队列里的离线速记；先合并再落地，
+    // 否则每次刷新都会把它们从界面上抹掉，看起来就像丢了。
+    const next = applyPendingToSnapshot(incoming, pendingRef.current);
     const previous = snapshotRef.current;
     snapshotRef.current = next;
     if (previous) detectSnapshotEvents(previous, next);
@@ -190,14 +197,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const patchSnapshot = useCallback(
     (update: (current: Snapshot) => Snapshot) => {
-      setSnapshot((current) => {
-        if (!current) return current;
-        const next = update(current);
-        if (Platform.OS !== 'web') {
-          AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(next)).catch(() => {});
-        }
-        return next;
-      });
+      const current = snapshotRef.current;
+      if (!current) return;
+      const next = update(current);
+      snapshotRef.current = next;
+      setSnapshot(next);
+      if (Platform.OS !== 'web') {
+        AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(next)).catch(() => {});
+      }
     },
     [],
   );
@@ -322,6 +329,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
             storage.get(LEGACY_THEME_KEY),
             Platform.OS === 'web' ? Promise.resolve(null) : AsyncStorage.getItem(SNAPSHOT_KEY),
           ]);
+        // 离线队列要先读：合并缓存快照时要用它把没同步的速记补回来。
+        const queued = await readPending();
+        pendingRef.current = queued;
+        setPending(queued);
         // 多台电脑：hosts 是主数据，SESSION_KEY 只保存当前激活的那一台，
         // 兼容旧版本只存一台的格式（首次启动自动迁移）。
         let list: HostProfile[] = [];
@@ -380,15 +391,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (rawSnapshot) {
             try {
               const cached = JSON.parse(rawSnapshot) as Snapshot;
-              if (cached && Array.isArray(cached.projects)) setSnapshot(cached);
+              if (cached && Array.isArray(cached.projects)) {
+                // 缓存里可能没有最近几条离线速记，用队列补齐后再显示。
+                const initial = applyPendingToSnapshot(cached, queued);
+                snapshotRef.current = initial;
+                setSnapshot(initial);
+              }
             } catch {
               // Ignore a corrupt cache.
             }
           }
         }
-        const queued = await readPending();
-        pendingRef.current = queued;
-        setPending(queued);
         // The old global-token session is not accepted by the desktop any more.
         storage.remove(LEGACY_SESSION_KEY).catch(() => {});
         if (storedAppearance) {
@@ -562,7 +575,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const name = existing?.name?.trim() || `电脑 ${hosts.length + 1}`;
     const next: Session = {
       baseUrl: nextApi.baseUrl,
-      altUrls: nextApi.altUrls,
+      // 首个地址失败、备用地址连上时，工作地址会变成备用那一个；
+      // 这里去掉与工作地址重复的备用项，避免列表里出现两条一样的地址。
+      altUrls: nextApi.altUrls.filter(
+        (url) => normalizeBaseUrl(url) !== normalizeBaseUrl(nextApi.baseUrl),
+      ),
       deviceId: payload.deviceId,
       secret: payload.secret,
       name,
@@ -617,11 +634,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /// 修改电脑地址或备注：换网络后不用重新扫码配对。
   const updateHost = useCallback(
-    async (id: string, patch: { baseUrl?: string; name?: string }) => {
+    async (
+      id: string,
+      patch: { baseUrl?: string; name?: string; altUrls?: string[] },
+    ) => {
       const current = hosts.find((host) => host.id === id);
       if (!current) throw new Error('这台电脑已从列表里移除');
       const baseUrl = patch.baseUrl ? normalizeBaseUrl(patch.baseUrl) : current.baseUrl;
-      const next: HostProfile = { ...current, ...patch, baseUrl };
+      const altUrls = patch.altUrls
+        ? patch.altUrls
+            .map((value) => {
+              try {
+                return normalizeBaseUrl(value);
+              } catch {
+                return '';
+              }
+            })
+            .filter((value) => Boolean(value) && value !== baseUrl)
+        : current.altUrls;
+      const next: HostProfile = { ...current, ...patch, baseUrl, altUrls };
       const list = hosts.map((host) => (host.id === id ? next : host));
       setHosts(list);
       await storage.set(HOSTS_KEY, JSON.stringify(list));

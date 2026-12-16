@@ -5,8 +5,11 @@ pub fn add_project(path: String) -> Result<Project, String> {
     crate::permissions::require(crate::permissions::Capability::Manage)?;
     let mut project = projects::add_project(&path)?;
     // 自动把两层检查装进 Git：Agent 执行 git commit 时 pre-commit 钩子会自动扫描，
-    // 不需要 Agent 或用户记得手动点“扫描”。
-    if git_guard::is_git(&project.path) && !projects::is_container_blocked(&project) {
+    // 不需要 Agent 或用户记得手动点“扫描”。用户手动关过守卫的项目保持关闭。
+    if git_guard::is_git(&project.path)
+        && !project.guard_disabled
+        && !projects::is_container_blocked(&project)
+    {
         let _ = security::install_precommit_hook(&project);
     }
     // 新项目默认就带记账契约，省掉用户再点一次「注入」。优先使用项目里已经

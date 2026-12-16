@@ -58,8 +58,7 @@ fn child_project_count(path: &Path) -> usize {
         .count()
 }
 
-pub fn container_project_count(path: &Path) -> usize {
-    // A Git repository is treated as one project even if it is a monorepo.
+pub fn container_project_count(path: &Path) -> usize {    // A Git repository is treated as one project even if it is a monorepo.
     if path.join(".git").exists() {
         return 0;
     }
@@ -105,6 +104,33 @@ pub fn container_project_count(path: &Path) -> usize {
         count = dirs;
     }
     count.min(99)
+}
+
+/// 容器目录探测要逐层 read_dir，是快照构建里最贵的文件系统操作。
+/// 目录结构不会秒级变化，缓存 60 秒；手机轮询时不再反复扫盘。
+pub fn container_project_count_cached(path: &Path) -> usize {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    fn cache() -> &'static Mutex<HashMap<String, (Instant, usize)>> {
+        static CACHE: OnceLock<Mutex<HashMap<String, (Instant, usize)>>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    let key = path.to_string_lossy().to_lowercase();
+    if let Ok(map) = cache().lock() {
+        if let Some((at, count)) = map.get(&key) {
+            if at.elapsed() < Duration::from_secs(60) {
+                return *count;
+            }
+        }
+    }
+    let count = container_project_count(path);
+    if let Ok(mut map) = cache().lock() {
+        map.insert(key, (Instant::now(), count));
+    }
+    count
 }
 
 fn is_ancestor(a: &str, b: &str) -> bool {
@@ -175,6 +201,7 @@ pub fn add_project(raw_path: &str) -> Result<Project, String> {
         alias: String::new(),
         note: String::new(),
         allow_container: false,
+        guard_disabled: false,
     };
     projects.push(project.clone());
     save_projects(&projects)?;
@@ -197,8 +224,20 @@ pub fn set_container_policy(id: &str, allow: bool) -> Result<(), String> {
     }
 }
 
+/// 记住用户对 Git 守卫的显式选择：关闭后启动不再自动重装。
+pub fn set_guard_disabled(id: &str, disabled: bool) -> Result<(), String> {
+    let mut projects = load_projects();
+    if let Some(p) = projects.iter_mut().find(|p| p.id == id) {
+        p.guard_disabled = disabled;
+        save_projects(&projects)
+    } else {
+        Err("项目不存在".into())
+    }
+}
+
 pub fn is_container_blocked(project: &Project) -> bool {
-    container_project_count(std::path::Path::new(&project.path)) >= 3 && !project.allow_container
+    container_project_count_cached(std::path::Path::new(&project.path)) >= 3
+        && !project.allow_container
 }
 
 pub fn get_project(id: &str) -> Option<Project> {
@@ -320,7 +359,7 @@ pub fn project_views(entries: &[LedgerEntry], proposals: &[ProposalView]) -> Vec
             let agent_hints = detection::project_hints(&project.path);
             let remote = git_guard::remote_url(&project.path);
             let brief_exists = paths::project_brief_file(&project.name).exists();
-            let child_projects = container_project_count(std::path::Path::new(&project.path));
+            let child_projects = container_project_count_cached(std::path::Path::new(&project.path));
             let container_blocked = child_projects >= 3 && !project.allow_container;
             let container_warning = if child_projects >= 3 {
                 if project.allow_container {

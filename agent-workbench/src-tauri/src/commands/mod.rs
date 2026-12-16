@@ -774,6 +774,30 @@ pub fn relay_status() -> crate::relay::RelayStatus {
     crate::relay::status()
 }
 
+/// 公共中继的连接状态：地址来自配置，连接状态来自后台线程。
+#[tauri::command]
+pub fn remote_relay_status() -> crate::relay_remote::RemoteRelayStatus {
+    crate::relay_remote::status()
+}
+
+/// 改完中继域名后立即重连，不用重启应用。
+#[tauri::command]
+pub fn remote_relay_restart() -> Result<crate::relay_remote::RemoteRelayStatus, String> {
+    crate::relay_remote::stop();
+    let config = ledger::load_config();
+    let custom = config.relay_remote_base.trim();
+    let base = if custom.is_empty() {
+        crate::DEFAULT_RELAY_BASE.to_string()
+    } else {
+        custom.trim_end_matches('/').to_string()
+    };
+    if config.companion_enabled && !base.is_empty() {
+        let url = crate::relay_remote::ensure_room(&base)?;
+        crate::relay_remote::start(&url)?;
+    }
+    Ok(crate::relay_remote::status())
+}
+
 #[tauri::command]
 pub fn relay_restart(
     window: tauri::WebviewWindow,
@@ -1301,6 +1325,7 @@ fn run_todo_inner(
         // failed so it is visible instead of silently staying "doing".
         copy_text_to_clipboard(&clipboard_text);
         let _ = todos::record_failure(&todo_id, "项目没有可启动的 Agent");
+        let _ = todos::record_dispatch(&todo_id, "", "未派单：没有可启动的 Agent");
         return Ok(RunTodoOutcome {
             message: format!(
                 "项目「{}」没有可启动的 Agent。任务已复制到剪贴板（也保存在 {}）；请先在项目页指定执行 Agent，或把待办放到代码项目。",
@@ -1459,6 +1484,7 @@ fn run_todo_inner(
             return Err(error);
         }
         let _ = todos::update(&todo_id, "doing", None);
+        let _ = todos::record_dispatch(&todo_id, &agent.name, "已启动（终端）");
         return Ok(RunTodoOutcome {
             message: format!(
                 "已在系统终端启动 {}。任务文件：{}；终端里可直接操作，关闭终端即中断。回写 todo done 后待办自动结束。",
@@ -1517,46 +1543,46 @@ fn run_todo_inner(
         content = todo.content,
     );
     let dispatched = if opened {
-        crate::ide_dispatch::dispatch(&agent.id, &ide_text, 6, 1500)
+        // 窗口标题通常带项目名，用它避免多开时把任务发到另一个窗口的会话。
+        crate::ide_dispatch::dispatch(&agent.id, &ide_text, &project.name, 6, 1500)
     } else {
         crate::ide_dispatch::DispatchOutcome::NoWindow
     };
-    let (mode, message) = match dispatched {
-        crate::ide_dispatch::DispatchOutcome::Sent => (
-            "ide",
-            format!(
-                "已把任务直接发到 {} 的对话框；它跑完后按契约回写 todo done 就会结束这条待办。",
-                agent.name
-            ),
+    // 派单阶段落库：界面按真实阶段显示，读不到输入框就明确写「已回退」，
+    // 不会把「按了回车」当成派单成功。
+    let stage = dispatched.stage();
+    let _ = todos::record_dispatch(&todo_id, &agent.name, stage);
+    // 只有「已确认接收」才是 ide 模式；其余都要在文案里点明未确认或已回退。
+    let mode = if dispatched.delivered() { "ide" } else { "gui" };
+    let message = match dispatched {
+        crate::ide_dispatch::DispatchOutcome::Confirmed => format!(
+            "已把任务发到 {} 的对话框并确认输入框已清空（已确认接收）；它跑完后按契约回写 todo done 就会结束这条待办。任务同时留在剪贴板。",
+            agent.name
         ),
-        crate::ide_dispatch::DispatchOutcome::NoEditor if opened => (
-            "gui",
-            format!(
-                "已在 {} 打开项目并把任务复制到剪贴板：这个版本没有可写入的聊天输入框，粘贴发送即可。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
-                agent.name, todo_id
-            ),
+        crate::ide_dispatch::DispatchOutcome::Sent => format!(
+            "已把任务写入 {} 的对话框并回车，但读不到输入框状态，无法确认它是否被接收；如果输入框里还留着任务文字，手动回车即可。任务也在剪贴板。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+            agent.name, todo_id
         ),
-        crate::ide_dispatch::DispatchOutcome::Failed(err) if opened => (
-            "gui",
-            format!(
-                "已在 {} 打开项目，任务在剪贴板（自动派单失败：{}）。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
-                agent.name, err, todo_id
-            ),
+        crate::ide_dispatch::DispatchOutcome::Filled => format!(
+            "已把任务写入 {} 的对话框，但没能发送（可能输入框失焦）。任务也在剪贴板，手动回车或粘贴发送即可。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+            agent.name, todo_id
         ),
-        _ if opened => (
-            "gui",
-            format!(
-                "已在 {} 打开项目并把任务复制到剪贴板；到对话框粘贴发送即可。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
-                agent.name, todo_id
-            ),
+        crate::ide_dispatch::DispatchOutcome::NoEditor if opened => format!(
+            "已在 {} 打开项目并把任务复制到剪贴板：这个版本没有可写入的聊天输入框，粘贴发送即可。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+            agent.name, todo_id
         ),
-        _ => (
-            "gui",
-            format!(
-                "未找到 {} 的启动入口。任务已复制到剪贴板（也保存在 {}）；请手动打开该 Agent 并粘贴，或在项目页改选执行 Agent。",
-                agent.name,
-                prompt_file.to_string_lossy()
-            ),
+        crate::ide_dispatch::DispatchOutcome::Failed(err) if opened => format!(
+            "已在 {} 打开项目，任务在剪贴板（自动派单失败：{}）。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+            agent.name, err, todo_id
+        ),
+        _ if opened => format!(
+            "已在 {} 打开项目并把任务复制到剪贴板；到对话框粘贴发送即可。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+            agent.name, todo_id
+        ),
+        _ => format!(
+            "未找到 {} 的启动入口。任务已复制到剪贴板（也保存在 {}）；请手动打开该 Agent 并粘贴，或在项目页改选执行 Agent。",
+            agent.name,
+            prompt_file.to_string_lossy()
         ),
     };
     Ok(RunTodoOutcome {
@@ -1917,7 +1943,13 @@ pub fn uninstall_guard(
 ) -> Result<GuardResult, String> {
     require_main_window(&window)?;
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
-    security::uninstall_hooks(&project)
+    let result = security::uninstall_hooks(&project)?;
+    // 记下用户的显式选择，否则下次启动会被自动重装覆盖掉。
+    projects::set_guard_disabled(&project_id, true)?;
+    Ok(GuardResult {
+        message: format!("{}（重启后不会再自动安装）", result.message),
+        ..result
+    })
 }
 
 #[tauri::command]
@@ -2909,6 +2941,7 @@ fn manager_execute(
                 content,
                 path: String::new(),
                 updated_at: String::new(),
+                files: Vec::new(),
             };
             let saved = crate::skills::save(skill)?;
             refresh_agents(&saved.agents);
@@ -3133,6 +3166,7 @@ fn manager_execute(
                 content,
                 path: String::new(),
                 updated_at: String::new(),
+                files: Vec::new(),
             };
             let saved = crate::skills::save(skill)?;
             Ok(format!("已安装技能「{}」（{}）", saved.name, saved.id))
@@ -3829,6 +3863,25 @@ pub fn assign_skill_agent(
     Ok(saved)
 }
 
+/// 给技能添加附件（复制进技能目录），并把引用了该技能的 Agent 上下文刷新一遍。
+#[tauri::command]
+pub fn attach_skill_file(id: String, path: String) -> Result<SkillView, String> {
+    let saved = crate::skills::attach_file(&id, &path)?;
+    for agent in &saved.agents {
+        crate::injector::refresh_agent_context_fast(agent);
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn remove_skill_file(id: String, name: String) -> Result<SkillView, String> {
+    let saved = crate::skills::remove_file(&id, &name)?;
+    for agent in &saved.agents {
+        crate::injector::refresh_agent_context_fast(agent);
+    }
+    Ok(saved)
+}
+
 #[tauri::command]
 pub fn get_task_persona(todo_id: String) -> TaskPersona {
     crate::task_personas::get(&todo_id)
@@ -3899,6 +3952,11 @@ pub fn github_use_gh() -> Result<GithubConfigView, String> {
 #[tauri::command]
 pub async fn github_test() -> Result<String, String> {
     github::test_connection().await
+}
+
+#[tauri::command]
+pub async fn github_inspect_sync_repo(repo: String) -> Result<github::SyncRepoInfo, String> {
+    github::inspect_sync_repo(repo).await
 }
 
 #[tauri::command]
@@ -4147,7 +4205,12 @@ pub async fn install_guard(
     tauri::async_runtime::spawn_blocking(move || {
         let project = projects::get_project(&project_id).ok_or("项目不存在")?;
         ensure_project_allowed(&project)?;
-        security::install_precommit_hook(&project)
+        // 用户明确点「安装 / 修复」：本次调用绕过关闭标记，成功后再落盘。
+        let mut project = project;
+        project.guard_disabled = false;
+        let result = security::install_precommit_hook(&project)?;
+        projects::set_guard_disabled(&project_id, false)?;
+        Ok(result)
     })
     .await
     .map_err(|e| e.to_string())?

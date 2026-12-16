@@ -22,6 +22,7 @@ mod personas;
 mod platform;
 mod projects;
 mod relay;
+mod relay_remote;
 mod security;
 mod sessions;
 mod skills;
@@ -35,6 +36,13 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+/// 公共中继地址在构建时注入（`LOGTRACE_RELAY_BASE=https://xxx.workers.dev`）。
+/// 地址不是密钥，写进二进制没有隐私问题；房间口令才是每台机器单独生成的。
+pub(crate) const DEFAULT_RELAY_BASE: &str = match option_env!("LOGTRACE_RELAY_BASE") {
+    Some(value) => value,
+    None => "https://logtrace-relay.logtrace-app.workers.dev",
+};
 
 pub use commands::push_project_cli;
 
@@ -98,6 +106,21 @@ pub fn run() {
             if config.relay_enabled {
                 let _ = relay::start(&config);
             }
+            // 公共中继：地址可以在设置里换成自定义域名（workers.dev 在部分地区被
+            // DNS 污染，手机端解析不到）；没填就用构建时注入的官方地址。
+            let relay_base = {
+                let custom = config.relay_remote_base.trim();
+                if custom.is_empty() {
+                    DEFAULT_RELAY_BASE.to_string()
+                } else {
+                    custom.trim_end_matches('/').to_string()
+                }
+            };
+            if config.companion_enabled && !relay_base.is_empty() {
+                if let Ok(url) = relay_remote::ensure_room(&relay_base) {
+                    let _ = relay_remote::start(&url);
+                }
+            }
             // Some Windows setups report a larger logical monitor than the
             // physical work area (150% scaling), which pushes the bottom of
             // the sidebar off-screen. Fit the main window to 90% of the work
@@ -133,7 +156,12 @@ pub fn run() {
                 // are installed before any Agent commits. Hooks back up and
                 // chain existing hooks, so this is non-destructive.
                 for project in projects::load_projects() {
-                    if git_guard::is_git(&project.path) && !projects::is_container_blocked(&project) {
+                    // 用户手动卸载过守卫的项目不再自动重装，否则「关闭」在
+                    // 重启后会被悄悄推翻。
+                    if git_guard::is_git(&project.path)
+                        && !project.guard_disabled
+                        && !projects::is_container_blocked(&project)
+                    {
                         let _ = security::install_precommit_hook(&project);
                     }
                     if !projects::is_container_blocked(&project) {
@@ -233,6 +261,8 @@ pub fn run() {
             commands::companion_revoke_device,
             commands::companion_rotate_device,
             commands::relay_status,
+            commands::remote_relay_status,
+            commands::remote_relay_restart,
             commands::relay_restart,
             commands::autostart_status,
             commands::autostart_set,
@@ -275,6 +305,8 @@ pub fn run() {
             commands::save_skill,
             commands::delete_skill,
             commands::assign_skill_agent,
+            commands::attach_skill_file,
+            commands::remove_skill_file,
             commands::get_task_persona,
             commands::save_task_persona,
             commands::read_pool_persona,
@@ -285,6 +317,7 @@ pub fn run() {
             commands::github_save,
             commands::github_use_gh,
             commands::github_test,
+            commands::github_inspect_sync_repo,
             commands::github_repo,
             commands::github_sync,
             commands::github_pull,

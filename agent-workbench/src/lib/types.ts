@@ -71,6 +71,8 @@ export interface ProjectView {
   pendingProposals: number;
   guardInstalled: boolean;
   guardState: string;
+  /** 用户手动卸载过守卫：重启后不会再自动安装。 */
+  guardDisabled?: boolean;
   containerWarning: string;
   containerBlocked: boolean;
   agentHints: string[];
@@ -221,6 +223,7 @@ export interface Config {
   relayKey: string;
   relayRemotePort: number;
   relayPublicUrl: string;
+  relayRemoteBase: string;
   meshUrl: string;
   widgetMini: boolean;
 }
@@ -338,6 +341,11 @@ export interface AssistantConversation {
   updatedAt: number;
 }
 
+export interface SkillFile {  name: string;
+  size: number;
+  path: string;
+}
+
 export interface SkillView {
   id: string;
   name: string;
@@ -347,6 +355,8 @@ export interface SkillView {
   content: string;
   path: string;
   updatedAt: string;
+  /// 技能目录里的附件（模板、示例、脚本）。
+  files?: SkillFile[];
 }
 
 export interface TaskPersona {
@@ -389,6 +399,10 @@ export interface TodoView {
   ready?: boolean;
   attempts?: number;
   lastError?: string;
+  /** 最近一次派单阶段（已确认接收 / 已发送，未确认 / 找不到输入框，已回退…）。 */
+  dispatchStage?: string;
+  dispatchAgent?: string;
+  dispatchAt?: string;
 }
 
 export interface PersonaFile {
@@ -415,6 +429,22 @@ export interface GithubConfigView {
   mode: "token" | "gh" | "";
   ghAvailable: boolean;
   ghLogin: string;
+}
+
+/// 同步仓库体检：判断它是不是项目代码仓库，避免账本提交混进代码历史。
+export interface SyncRepoInfo {
+  fullName: string;
+  private: boolean;
+  hasCode: boolean;
+  hasLedger: boolean;
+  hint: string;
+}
+
+/// 公共中继（零配置远程连接）状态。
+export interface RemoteRelayStatus {
+  url: string;
+  connected: boolean;
+  detail: string;
 }
 
 export interface GithubCommit {

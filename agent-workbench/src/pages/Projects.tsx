@@ -1057,6 +1057,10 @@ export function Projects({
                         <>
                           <ShieldX size={11} /> 守卫待补全
                         </>
+                      ) : p.guardDisabled ? (
+                        <>
+                          <ShieldOff size={11} /> 守卫已关闭
+                        </>
                       ) : (
                         <>
                           <ShieldOff size={11} /> 守卫未安装

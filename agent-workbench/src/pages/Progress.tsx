@@ -42,6 +42,8 @@ import { GithubPanel } from "../components/GithubPanel";
 const DAY_MS = 86_400_000;
 
 type TrendMode = "task" | "commits";
+/// 任务折线的纵轴含义：有 diff 行数时画强度，没有时退回记录条数。
+type TrendMetric = "impact" | "count";
 
 type TrendPoint = {
   t: number;
@@ -62,7 +64,7 @@ function parseTs(iso: string): number {
   return new Date(iso).getTime();
 }
 
-function TrendTip({ active, payload, mode }: any) {
+function TrendTip({ active, payload, mode, metric }: any) {
   if (!active || !payload || payload.length === 0) return null;
   const row = payload[0].payload as TrendPoint | undefined;
   if (!row) return null;
@@ -92,7 +94,17 @@ function TrendTip({ active, payload, mode }: any) {
   }
 
   const entry = row.entry;
-  if (!entry) return null;
+  if (!entry) {
+    if (metric === "count") {
+      return (
+        <div className="tooltip-card">
+          <strong>{row.label}</strong>
+          <span>当天 {compact(row.impact ?? 0)} 条记录</span>
+        </div>
+      );
+    }
+    return null;
+  }
   return (
     <div className="tooltip-card">
       <strong>{entry.summary || entry.message || "（无摘要）"}</strong>
@@ -105,8 +117,11 @@ function TrendTip({ active, payload, mode }: any) {
           <span>{entry.versionTag}</span>
         )}
         <span className="tooltip-delta">
-          本次强度 {compact(row.impact ?? 0)} · +{row.lines} 行
-          {row.files > 0 ? ` · ${row.files} 文件` : ""}
+          {metric === "count"
+            ? `当天 ${compact(row.impact ?? 0)} 条记录`
+            : `本次强度 ${compact(row.impact ?? 0)} · +${row.lines} 行${
+                row.files > 0 ? ` · ${row.files} 文件` : ""
+              }`}
         </span>
       </div>
       <div className="tooltip-cum">
@@ -343,6 +358,55 @@ export function Progress({
     });
   }, [commits]);
 
+  // 没有 diff 行数的项目，改动强度只能是 1，折线永远是一条水平线。
+  // 这时按天统计账本记录条数，保留真实的起伏，并如实标注纵轴含义。
+  const recordDaySeries = useMemo<TrendPoint[]>(() => {
+    const byDay = new Map<number, LedgerEntry[]>();
+    for (const entry of projectEntries) {
+      const date = new Date(entry.timestamp);
+      if (Number.isNaN(date.getTime())) continue;
+      const key = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+      const list = byDay.get(key);
+      if (list) list.push(entry);
+      else byDay.set(key, [entry]);
+    }
+    if (byDay.size === 0) return [];
+    const keys = [...byDay.keys()].sort((a, b) => a - b);
+    const first = keys[0];
+    const last = keys[keys.length - 1];
+    const days: number[] = [];
+    if (last - first <= 180 * DAY_MS) {
+      const cursor = new Date(first);
+      while (cursor.getTime() <= last) {
+        days.push(
+          new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate()).getTime(),
+        );
+        cursor.setDate(cursor.getDate() + 1);
+      }
+    } else {
+      days.push(...keys);
+    }
+    let records = 0;
+    return days.map((t) => {
+      const list = byDay.get(t) ?? [];
+      records += list.length;
+      return {
+        t,
+        ts: new Date(t).toISOString(),
+        label: new Date(t).toLocaleDateString("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+        }),
+        impact: list.length,
+        records,
+        versions: 0,
+        files: 0,
+        lines: 0,
+        entry: list[list.length - 1],
+      };
+    });
+  }, [projectEntries]);
+
   const taskQuantityCount = projectEntries.filter(
     (entry) => entry.changeScale != null || (entry.filesTouched?.length ?? 0) > 0,
   ).length;
@@ -353,7 +417,17 @@ export function Progress({
         ? "commits"
         : "empty";
   const mode = viewMode ?? autoMode;
-  const series = mode === "task" ? taskSeries : mode === "commits" ? commitDaySeries : [];
+  // 一条带行数的记录都没有时，强度恒为 1，改成按天记录条数。
+  const taskMetric: TrendMetric =
+    projectEntries.length > 0 && taskQuantityCount === 0 ? "count" : "impact";
+  const series =
+    mode === "task"
+      ? taskMetric === "count"
+        ? recordDaySeries
+        : taskSeries
+      : mode === "commits"
+        ? commitDaySeries
+        : [];
   const total = series.length;
 
   const values = series
@@ -619,8 +693,15 @@ export function Progress({
     return { peak, avg: count > 0 ? sum / count : 0 };
   }, [visibleData]);
 
-  const renderDot = (props: any) => {
-    const { cx, cy, payload } = props;
+  // 记录条数至少留 2 的刻度，避免一条水平线贴在顶部看不清变化。
+  const yMax = useMemo(() => {
+    if (mode === "task" && taskMetric === "count") {
+      return Math.max(2, Math.ceil(visibleStats.peak * 1.2));
+    }
+    return Math.max(1.25, niceMax(visibleStats.peak));
+  }, [mode, taskMetric, visibleStats.peak]);
+
+  const renderDot = (props: any) => {    const { cx, cy, payload } = props;
     if (payload?.impact == null || cx == null || cy == null) return <g />;
     const isPeak = payload.t === peakT && payload.impact > 0;
     if (visibleData.length > 120 && !isPeak) return <g />;
@@ -740,17 +821,27 @@ export function Progress({
               title={
                 mode === "commits"
                   ? "按天统计 Git 提交次数"
-                  : "单次任务改动强度 = 本次新增行数 + 3 × 文件数"
+                  : taskMetric === "count"
+                    ? "按天统计账本记录条数（还没有 diff 行数时使用）"
+                    : "单次任务改动强度 = 本次新增行数 + 3 × 文件数"
               }
             >
-              {mode === "commits" ? "提交节奏" : "改动强度"}
+              {mode === "commits"
+                ? "提交节奏"
+                : taskMetric === "count"
+                  ? "记录密度"
+                  : "改动强度"}
             </h3>
             <span>
               {mode === "commits"
                 ? `${commits.length} 次提交 · 峰值 ${peak}/天 · ${activeDays} 天有提交`
-                : `${projectEntries.length} 次任务 · 峰值 +${compact(peak)}${
-                    avg > 0 ? ` · 均值 +${compact(Math.round(avg))}` : ""
-                  }`}
+                : taskMetric === "count"
+                  ? `${projectEntries.length} 条记录 · 峰值 ${compact(peak)} 条/天${
+                      avg > 0 ? ` · 均值 ${avg.toFixed(1)} 条/天` : ""
+                    }`
+                  : `${projectEntries.length} 次任务 · 峰值 +${compact(peak)}${
+                      avg > 0 ? ` · 均值 +${compact(Math.round(avg))}` : ""
+                    }`}
             </span>
           </div>
           <div className="progress-mode-switch">
@@ -864,7 +955,7 @@ export function Progress({
                 />
                 <YAxis
                   allowDecimals={false}
-                  domain={[0, niceMax(visibleStats.peak)]}
+                  domain={[0, yMax]}
                   tick={{ fill: chartColors.axis, fontSize: 10 }}
                   axisLine={false}
                   tickLine={false}
@@ -872,7 +963,7 @@ export function Progress({
                   tickFormatter={compact}
                 />
                 <Tooltip
-                  content={<TrendTip mode={mode} />}
+                  content={<TrendTip mode={mode} metric={taskMetric} />}
                   cursor={{
                     stroke: chartColors.cursor,
                     strokeWidth: 1,
@@ -903,6 +994,14 @@ export function Progress({
               </span>
             )}
           </div>
+
+          <p className="chart-caption">
+            {mode === "commits"
+              ? "纵轴是每天提交次数，虚线是本窗口均值；空档日按 0 计。"
+              : taskMetric === "count"
+                ? "纵轴是当天账本记录条数。任务还没有 diff 行数时按记录频次绘制，写入改动行数后会自动切换为改动强度。"
+                : "纵轴是单条任务的改动强度：新增行数 + 3 × 文件数；虚线是本窗口均值。"}
+          </p>
 
           {canPan && (
             <div

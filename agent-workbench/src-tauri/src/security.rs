@@ -330,6 +330,16 @@ exit 0
 }
 
 pub fn install_precommit_hook(project: &Project) -> Result<GuardResult, String> {
+    // 用户手动关过守卫：任何「自动安装」都不能覆盖这个选择。显式安装命令会
+    // 先清掉标记再调用，因此这里直接拒绝是安全的。
+    if project.guard_disabled {
+        return Ok(GuardResult {
+            project: project.name.clone(),
+            hook_path: String::new(),
+            action: "disabled".into(),
+            message: "该项目已关闭 Git 守卫，未自动安装".into(),
+        });
+    }
     if !git_guard::is_git(&project.path) {
         return Err("该项目不是 Git 仓库，无法安装 Git 守卫。".into());
     }
@@ -733,5 +743,33 @@ pub fn relax_data_acl() -> Result<String, String> {
     #[cfg(not(windows))]
     {
         Err("非 Windows 平台，未实现 ACL 解除".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(path: &str, guard_disabled: bool) -> Project {
+        Project {
+            id: "test".into(),
+            name: "test".into(),
+            path: path.into(),
+            added_at: String::new(),
+            agents: Vec::new(),
+            executor_agent: String::new(),
+            alias: String::new(),
+            note: String::new(),
+            allow_container: false,
+            guard_disabled,
+        }
+    }
+
+    #[test]
+    fn disabled_guard_is_never_auto_installed() {
+        // 用户关过守卫：任何自动安装路径都必须原样返回，而不是偷偷装回去。
+        let result = install_precommit_hook(&sample("C:/definitely/not/a/repo", true)).unwrap();
+        assert_eq!(result.action, "disabled");
+        assert!(result.message.contains("已关闭"));
     }
 }

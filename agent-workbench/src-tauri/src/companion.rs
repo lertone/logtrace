@@ -437,6 +437,12 @@ fn pairing_urls() -> Vec<String> {
     if config.relay_enabled && !relay.is_empty() && !urls.contains(&relay.to_string()) {
         urls.push(relay.to_string());
     }
+    // 公共中继：手机不在同一局域网时，用这个地址经中继转发。
+    // 请求体已经端到端加密，中继只看到密文。
+    let remote = config.relay_remote_url.trim().trim_end_matches('/');
+    if !remote.is_empty() && !urls.contains(&remote.to_string()) {
+        urls.push(remote.to_string());
+    }
     urls
 }
 
@@ -1287,7 +1293,14 @@ fn dispatch(
                 .or_else(|| value.get("read_only"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            match commands::start_remote_chat(agent_id, session_id, cwd, &text, read_only) {
+            match commands::start_remote_chat(
+                app_slot().get().cloned(),
+                agent_id,
+                session_id,
+                cwd,
+                &text,
+                read_only,
+            ) {
                 Ok(run_id) => {
                     respond_json(request, 200, Some(auth), json!({ "runId": run_id }))
                 }

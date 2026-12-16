@@ -230,14 +230,15 @@ export default function MeScreen() {
             }}
           />
           <Text style={{ color: palette.muted, fontSize: 11.5, lineHeight: 17 }}>
-            换网络后电脑 IP 可能变化，改这里就能重连，不用重新扫码。
+            换网络后电脑 IP 可能变化，改这里就能重连，不用重新扫码。中继 / 组网地址和备用地址在
+            「设置 → 连接」里改。
           </Text>
           <TextInput
             value={address}
             onChangeText={setAddress}
             autoCapitalize="none"
             autoCorrect={false}
-            placeholder="例如 192.168.1.10:8790"
+            placeholder="例如 http://192.168.1.10:8789"
             placeholderTextColor={palette.faint}
             style={{
               marginTop: 8,

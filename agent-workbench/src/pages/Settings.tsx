@@ -36,9 +36,11 @@ import type {
   GatewayHijackStatus,
   PairingInfo,
   RelayStatus,
+  RemoteRelayStatus,
   GatewayStatus,
   GithubConfigView,
   Snapshot,
+  SyncRepoInfo,
 } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
@@ -243,6 +245,7 @@ export function Settings({
   const [gh, setGh] = useState<GithubConfigView | null>(null);
   const [token, setToken] = useState("");
   const [syncRepo, setSyncRepo] = useState("");
+  const [syncRepoInfo, setSyncRepoInfo] = useState<SyncRepoInfo | null>(null);
   const [ghBusy, setGhBusy] = useState("");
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [acl, setAcl] = useState<AclStatus | null>(null);
@@ -262,6 +265,7 @@ export function Settings({
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
   const [pairingBusy, setPairingBusy] = useState(false);
   const [relay, setRelay] = useState<RelayStatus | null>(null);
+  const [remoteRelay, setRemoteRelay] = useState<RemoteRelayStatus | null>(null);
   const [relayBusy, setRelayBusy] = useState(false);
   const [officialRelay, setOfficialRelay] = useState(false);
   const [officialBusy, setOfficialBusy] = useState(false);
@@ -290,6 +294,13 @@ export function Settings({
       const cfg = await api.githubConfig();
       setGh(cfg);
       setSyncRepo(cfg.syncRepo);
+      if (cfg.syncRepo.trim().split("/").length === 2) {
+        // 账本仓库混用项目仓库会污染代码历史，加载时先做一次只读体检。
+        api
+          .githubInspectSyncRepo(cfg.syncRepo)
+          .then(setSyncRepoInfo)
+          .catch(() => setSyncRepoInfo(null));
+      }
     } catch (e) {
       notify("error", errText(e));
     }
@@ -303,6 +314,7 @@ export function Settings({
     api.companionStatus().then(setCompanion).catch(() => {});
     api.companionDevices().then(setDevices).catch(() => {});
     api.relayStatus().then(setRelay).catch(() => {});
+    api.remoteRelayStatus().then(setRemoteRelay).catch(() => {});
     api.officialRelayAvailable().then(setOfficialRelay).catch(() => {});
   };
 
@@ -542,11 +554,15 @@ export function Settings({
     if (host === "127.0.0.1" || host === "localhost") return "USB/本机";
     if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return "局域网";
     if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return "组网";
-    return "公网中转";
+    // 公共中继和自建 SSH 中继是两种不同来源，界面上要分清楚。
+    return url.includes("workers.dev") || url.includes("/v1/room/")
+      ? "公共中继"
+      : "自建中继";
   };
 
-  /// 公网中转地址只用于二维码，界面上不显示，避免截图暴露服务器与端口。
-  const maskUrl = (url: string) => (urlKind(url) === "公网中转" ? "官方中继 · 已加密" : url);
+  /// 中继地址里带着房间口令，列表里只显示类型，复制走单独的按钮。
+  const maskUrl = (url: string) =>
+    urlKind(url).includes("中继") ? "已配置（点「复制中继地址」获取）" : url;
 
   const peerLabel = (peer?: string): string => {
     if (!peer) return "未连接";
@@ -765,6 +781,12 @@ export function Settings({
       setGh(cfg);
       setToken("");
       notify("ok", "GitHub 配置已保存");
+      if (cfg.syncRepo.trim().split("/").length === 2) {
+        api
+          .githubInspectSyncRepo(cfg.syncRepo)
+          .then(setSyncRepoInfo)
+          .catch(() => setSyncRepoInfo(null));
+      }
     } catch (e) {
       notify("error", errText(e));
     } finally {
@@ -850,6 +872,12 @@ export function Settings({
     try {
       const url = await api.githubSync();
       notify("ok", `账本已同步：${url}`);
+      if (syncRepoInfo?.hasCode) {
+        notify(
+          "info",
+          "提醒：这次账本提交进了项目代码仓库，建议换一个独立的私有仓库再继续同步。",
+        );
+      }
     } catch (e) {
       notify("error", errText(e));
     } finally {
@@ -1617,6 +1645,78 @@ export function Settings({
                     手机只是遥控器：能看项目与待办、速记、启动/停止待办；Agent、账本和密钥都留在电脑。
                     <HelpTip text="每台手机有独立密钥，请求经过 HMAC 签名和 AES-256-GCM 加密；中转服务器只转发密文。连接顺序：局域网 → Tailscale/WireGuard 组网地址 → SSH 中转。默认只监听 127.0.0.1；手机要访问必须打开「允许局域网」，并放行 Windows 防火墙。USB 调试可用 adb reverse tcp:8789 tcp:8789，手机地址填 http://127.0.0.1:8789。" />
                   </p>
+                  {/* 三步向导：新用户只需要「生成二维码 → 手机扫 → 自动连」。 */}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+                      gap: 10,
+                      marginBottom: 12,
+                    }}
+                  >
+                    {[
+                      ["1", "生成二维码", "点下面的按钮"],
+                      ["2", "手机扫码", "Log Trace 首页 → 扫描桌面二维码"],
+                      ["3", "自动连上", "在家走局域网，异地走中继"],
+                    ].map(([step, title, hint]) => (
+                      <div
+                        key={step}
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: 10,
+                          background: "var(--surface-2, rgba(255,255,255,0.04))",
+                          display: "flex",
+                          gap: 8,
+                          alignItems: "flex-start",
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 20,
+                            height: 20,
+                            borderRadius: 10,
+                            background: "var(--accent, #5b8def)",
+                            color: "#fff",
+                            fontSize: 11,
+                            fontWeight: 700,
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            flex: "0 0 auto",
+                          }}
+                        >
+                          {step}
+                        </span>
+                        <div>
+                          <strong style={{ fontSize: 12.5 }}>{title}</strong>
+                          <div className="muted small" style={{ marginTop: 2, lineHeight: 1.6 }}>
+                            {hint}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="row" style={{ gap: 10, alignItems: "center", marginBottom: 8 }}>
+                    <button
+                      className="btn primary"
+                      style={{ padding: "10px 18px", fontSize: 13.5 }}
+                      onClick={() => generatePairing()}
+                      disabled={pairingBusy || !companion?.running}
+                    >
+                      {pairingBusy ? "生成中…" : "生成配对二维码"}
+                    </button>
+                    <span className="muted small">
+                      {companion?.running
+                        ? companion.lan
+                          ? "伴侣运行中，局域网已开"
+                          : "伴侣运行中，但只监听本机（在高级设置里打开局域网）"
+                        : "伴侣未运行：先在高级设置里保存并重启"}
+                    </span>
+                  </div>
+                  <details className="pair-advanced" style={{ marginTop: 6 }}>
+                    <summary className="muted small" style={{ cursor: "pointer", padding: "6px 0" }}>
+                      高级设置：端口、局域网、组网地址、防火墙
+                    </summary>
                   <div className="switch-row">
                     <div>
                       <strong style={{ fontSize: 12.5 }}>启用手机伴侣</strong>
@@ -1686,13 +1786,6 @@ export function Settings({
                     >
                       {companionBusy ? "重启中…" : "保存并重启伴侣"}
                     </button>
-                    <button
-                      className="btn ghost sm"
-                      onClick={() => generatePairing()}
-                      disabled={pairingBusy}
-                    >
-                      {pairingBusy ? "生成中…" : "生成配对二维码"}
-                    </button>
                     {draft.companionLan && (
                       <button className="btn ghost sm" onClick={openFirewall}>
                         放行防火墙
@@ -1704,6 +1797,7 @@ export function Settings({
                       当前仅本机可访问。手机要连接，请勾选「允许局域网访问」、保存并重启伴侣，再放行防火墙。
                     </p>
                   )}
+                  </details>
 
                   {pairing ? (
                     <div
@@ -1733,22 +1827,25 @@ export function Settings({
                             dangerouslySetInnerHTML={{ __html: pairing.qrSvg }}
                           />
                           <div style={{ flex: "1 1 240px", minWidth: 220 }}>
-                            <strong style={{ fontSize: 13 }}>用手机 Log Trace 扫码</strong>
+                            <strong style={{ fontSize: 15 }}>用手机 Log Trace 扫码</strong>
                             <p className="muted small" style={{ lineHeight: 1.8, margin: "6px 0" }}>
-                              {new Date(pairing.expiresAt).toLocaleTimeString()} 前有效。扫码成功后这里会自动变成
-                              「已配对」，二维码随即作废。
+                              {new Date(pairing.expiresAt).toLocaleTimeString()}{" "}
+                              前有效，用一次即作废。扫完自动连上，地址和密钥都不用填。
                             </p>
                             <div className="muted small" style={{ lineHeight: 1.8 }}>
-                              地址：
+                              这次二维码包含：
                               {pairing.urls.map((url) => (
                                 <div key={url} className="mono" style={{ wordBreak: "break-all" }}>
                                   [{urlKind(url)}] {maskUrl(url)}
                                 </div>
                               ))}
+                              <div style={{ marginTop: 6 }}>
+                                在家走局域网，异地自动切中继；顺序是 局域网 → 组网 → 中继。
+                              </div>
                             </div>
-                            <div className="row" style={{ gap: 8, marginTop: 8 }}>
-                              <button className="btn ghost sm" onClick={copyPairing}>
-                                复制配对内容
+                            <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                              <button className="btn primary sm" onClick={copyPairing}>
+                                复制配对码（手机手动配对用）
                               </button>
                               <button
                                 className="btn ghost sm"
@@ -1764,6 +1861,30 @@ export function Settings({
                                 收起
                               </button>
                             </div>
+                            <details style={{ marginTop: 8 }}>
+                              <summary className="muted small" style={{ cursor: "pointer" }}>
+                                查看配对码原文（扫码不方便时，复制粘贴到手机）
+                              </summary>
+                              <textarea
+                                readOnly
+                                value={pairing.qrPayload}
+                                onFocus={(event) => event.currentTarget.select()}
+                                style={{
+                                  width: "100%",
+                                  minHeight: 88,
+                                  marginTop: 6,
+                                  padding: 8,
+                                  borderRadius: 8,
+                                  border: "1px solid var(--border)",
+                                  background: "var(--surface-2, rgba(255,255,255,0.04))",
+                                  color: "var(--muted)",
+                                  fontSize: 11,
+                                  lineHeight: 1.6,
+                                  fontFamily: "var(--mono, monospace)",
+                                  resize: "vertical",
+                                }}
+                              />
+                            </details>
                           </div>
                         </>
                       ) : (
@@ -1812,7 +1933,10 @@ export function Settings({
                       <span className="k">手机打开</span>
                       <span className="v mono" style={{ wordBreak: "break-all" }}>
                         {companion.lan
-                          ? (companion.urls[companion.urls.length - 1] ?? "—")
+                          ? // 取第一个真实地址：urls 已按可用性排序，末尾常是 WSL/Hyper-V 虚拟网卡。
+                            (companion.urls.find(
+                              (url) => !url.includes("127.0.0.1") && !url.includes("localhost"),
+                            ) ?? "—")
                           : "仅本机访问；先勾选「允许局域网访问」"}
                       </span>
                     </div>
@@ -1909,8 +2033,15 @@ export function Settings({
                 </div>
                 <div className="panel-body">
                   <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
-                    手机通过共享服务器访问本机 companion；桌面只发起出站 SSH，不开放入站端口。
-                    服务器只做转发，不写请求体。
+                    这是<strong>你自己</strong>的服务器：只给这台电脑和你的手机用，别人装了 Log Trace
+                    也不会连到它。没有私钥的人连不上，没有配对密钥的手机一律 401。
+                  </p>
+                  <details className="pair-advanced">
+                    <summary className="muted small" style={{ cursor: "pointer", padding: "6px 0" }}>
+                      展开配置（已经配好，一般不用动）
+                    </summary>
+                  <p className="muted small" style={{ lineHeight: 1.8, marginBottom: 10 }}>
+                    原理：桌面主动发起出站 SSH，不开放入站端口；服务器只转发密文，不保存请求体。
                   </p>
                   {officialRelay && !relay?.official && (
                     <div className="switch-row" style={{ marginBottom: 10 }}>
@@ -2061,6 +2192,88 @@ export function Settings({
                       {relay.detail}
                     </p>
                   ) : null}
+
+                  <div
+                    className="kv-row"
+                    style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 10 }}
+                  >
+                    <span className="k">公共中继 · 零配置远程</span>
+                    <span className="v">
+                      {remoteRelay?.url
+                        ? remoteRelay.connected
+                          ? "已连接"
+                          : "未连接"
+                        : "当前构建未配置中继地址"}
+                    </span>
+                  </div>
+                  {remoteRelay?.detail ? (
+                    <p className="muted small" style={{ marginTop: 4 }}>
+                      {remoteRelay.detail}
+                    </p>
+                  ) : null}
+                  {remoteRelay?.url ? (
+                    <div className="row" style={{ marginTop: 8 }}>
+                      <button
+                        className="btn ghost sm"
+                        onClick={() =>
+                          copyText(remoteRelay.url).then((ok) =>
+                            notify(
+                              ok ? "ok" : "error",
+                              ok ? "已复制中继地址（手机可作为备用地址粘贴）" : "复制失败",
+                            ),
+                          )
+                        }
+                      >
+                        复制中继地址
+                      </button>
+                      <span className="hint">
+                        扫码会自动带上这个地址；不在同一 Wi-Fi 时经中继转发，内容端到端加密。
+                      </span>
+                    </div>
+                  ) : null}
+                  <div className="field" style={{ marginTop: 10 }}>
+                    <label>中继域名（留空用官方 workers.dev）</label>
+                    <input
+                      className="input"
+                      value={draft.relayRemoteBase}
+                      onChange={(e) =>
+                        setDraft({ ...draft, relayRemoteBase: e.target.value })
+                      }
+                      placeholder="https://relay.example.com"
+                    />
+                    <span className="hint">
+                      workers.dev 在中国大陆经常被 DNS 污染（手机会解析到无效地址，表现成「中继连不上」）。
+                      在 Cloudflare 给 Worker 绑定自定义域名后，把域名填在这里并点「保存中继」，手机重新扫码即可。
+                    </span>
+                  </div>
+                  <div className="row" style={{ marginTop: 8 }}>
+                    <button
+                      className="btn ghost sm"
+                      onClick={async () => {
+                        setRelayBusy(true);
+                        try {
+                          await api.updateConfig(draft);
+                          const next = await api.remoteRelayRestart();
+                          setRemoteRelay(next);
+                          notify(
+                            "ok",
+                            next.url
+                              ? "中继已按新域名重连，请用手机重新扫码"
+                              : "已保存；当前构建没有内置中继地址",
+                          );
+                          await refresh();
+                        } catch (e) {
+                          notify("error", errText(e));
+                        } finally {
+                          setRelayBusy(false);
+                        }
+                      }}
+                      disabled={relayBusy}
+                    >
+                      {relayBusy ? "重连中…" : "保存中继"}
+                    </button>
+                  </div>
+                  </details>
                 </div>
               </section>
             </div>
@@ -2227,6 +2440,14 @@ export function Settings({
                       value={syncRepo}
                       onChange={(e) => setSyncRepo(e.target.value)}
                     />
+                    {syncRepoInfo?.hasCode && (
+                      <p className="hint" style={{ color: "var(--warn, #d8a13a)", marginTop: 6 }}>
+                        ⚠ 这个仓库是项目代码仓库（根目录有源码）。账本会以
+                        ledger/&lt;设备&gt;.jsonl 提交到同一分支，混进代码历史
+                        {syncRepoInfo.private ? "" : "，而且是公开仓库，速记内容会一起公开"}
+                        。建议点上面的「创建私有同步仓库」，换成独立的私有仓库。
+                      </p>
+                    )}
                   </div>
                   <details className="settings-details">
                     <summary>私人仓库 → 邀请合作者 → 成品后转公开</summary>
@@ -2385,7 +2606,8 @@ export function Settings({
                                 </>
                               ) : (
                                 <>
-                                  <ShieldX size={11} /> 未安装
+                                  <ShieldX size={11} />{" "}
+                                  {p.guardDisabled ? "已关闭" : "未安装"}
                                 </>
                               )}
                             </span>
@@ -2395,7 +2617,9 @@ export function Settings({
                               ? "pre-commit + pre-push 已安装"
                               : p.guardState === "partial"
                                 ? "只安装了一部分，建议重装或卸载"
-                                : "未安装守卫"}
+                                : p.guardDisabled
+                                  ? "已手动关闭，重启后不会自动安装"
+                                  : "未安装守卫"}
                             {p.remote ? ` · ${shortPath(p.remote, 40)}` : ""}
                           </p>
                         </div>
