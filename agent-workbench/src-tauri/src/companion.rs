@@ -1596,6 +1596,126 @@ fn dispatch(
                 Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
+        ("POST", "/companion/v1/chat/models") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            let agent_id = value
+                .get("agentId")
+                .or_else(|| value.get("agent_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let session_id = value
+                .get("sessionId")
+                .or_else(|| value.get("session_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let cwd = value.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            match commands::session_model_info(
+                app_slot().get().cloned(),
+                agent_id,
+                session_id,
+                cwd,
+            ) {
+                Ok(info) => respond_json(
+                    request,
+                    200,
+                    Some(auth),
+                    serde_json::to_value(info).unwrap_or_else(|_| json!({})),
+                ),
+                Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/chat/model") => {
+            if !auth.allows("run") {
+                respond_json(
+                    request,
+                    403,
+                    Some(auth),
+                    json!({ "error": "device cannot switch models" }),
+                );
+                return;
+            }
+            let agent_id = value
+                .get("agentId")
+                .or_else(|| value.get("agent_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let session_id = value
+                .get("sessionId")
+                .or_else(|| value.get("session_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let cwd = value.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            let model = value.get("model").and_then(|v| v.as_str()).unwrap_or("");
+            match commands::switch_session_model(
+                app_slot().get().cloned(),
+                agent_id,
+                session_id,
+                cwd,
+                model,
+            ) {
+                Ok(info) => respond_json(
+                    request,
+                    200,
+                    Some(auth),
+                    serde_json::to_value(info).unwrap_or_else(|_| json!({})),
+                ),
+                Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/upload/prepare") => {
+            if !auth.allows("run") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot upload" }));
+                return;
+            }
+            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("file");
+            let size = value.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+            if size > MAX_UPLOAD_BYTES as u64 {
+                respond_json(
+                    request,
+                    413,
+                    Some(auth),
+                    json!({ "error": format!("单个附件最大 {}MB，更大的文件请在电脑端添加", MAX_UPLOAD_BYTES / 1024 / 1024) }),
+                );
+                return;
+            }
+            let safe: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || ".-_ ()".contains(c) {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let stem = if safe.trim().is_empty() { "file" } else { safe.trim() };
+            let file_name = format!(
+                "{}-{}",
+                chrono::Local::now().format("%Y%m%d-%H%M%S"),
+                stem
+            );
+            let target = inbox_dir().join(file_name);
+            let ticket = issue_file_ticket(
+                &auth.device_id,
+                FileTicketKind::Upload {
+                    target: target.clone(),
+                    name: stem.to_string(),
+                },
+            );
+            respond_json(
+                request,
+                200,
+                Some(auth),
+                json!({
+                    "ticket": ticket,
+                    "path": target.to_string_lossy(),
+                    "name": stem,
+                    "directUrls": direct_urls(),
+                }),
+        }
         ("POST", "/companion/v1/upload") => {
             if !auth.allows("run") {
                 respond_json(request, 403, Some(auth), json!({ "error": "device cannot upload" }));
