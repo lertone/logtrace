@@ -609,10 +609,6 @@ export default function OverviewScreen() {
             </View>
           ) : null}
         </View>
-              </View>
-            ))}
-          </Card>
-        )}
 
       </View>
     </Screen>

@@ -67,9 +67,13 @@ export default function MeScreen() {
   return (
     <Screen refreshing={syncing} onRefresh={() => refresh()}>
       <View style={{ paddingTop: insets.top + 14 }}>
-        <ConversationsButton style={[styles.headAction, { top: insets.top + 14 }]} />
-        <Text style={[styles.eyebrow, { color: palette.muted }]}>ACCOUNT</Text>
-        <Text style={[styles.title, { color: palette.text }]}>我的</Text>
+        <View style={styles.titleRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.eyebrow, { color: palette.muted }]}>ACCOUNT</Text>
+            <Text style={[styles.title, { color: palette.text }]}>我的</Text>
+          </View>
+          <ConversationsButton />
+        </View>
         <View style={styles.statusRow}>
           <Chip
             label={online ? '桌面在线' : '离线'}
@@ -171,7 +175,7 @@ export default function MeScreen() {
           <MenuRow
             icon="chatbubbles-outline"
             title="Agent 对话"
-            hint="续聊 Claude Code / Codex 的会话"
+            hint="续聊 Claude Code / Codex / OpenCode / Copilot"
             onPress={() => router.push('/chat')}
           />
           <Divider />
@@ -302,7 +306,7 @@ function DataCell({ label, value }: { label: string; value: string }) {
 }
 
 const styles = StyleSheet.create({
-  headAction: { position: 'absolute', right: 0, top: 0 },
+  titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },

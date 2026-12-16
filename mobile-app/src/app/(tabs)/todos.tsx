@@ -106,24 +106,49 @@ export default function TodosScreen() {
       show('已离线记录，联网后同步', 'ok');
       return;
     }
+    // 先改本地状态让触控立即有反馈，再后台通知电脑；失败时恢复原状态。
+    const optimisticStatus: TodoStatus =
+      action === 'run'
+        ? 'doing'
+        : action === 'stop'
+          ? 'failed'
+          : action === 'done'
+            ? 'done'
+            : 'open';
+    patchSnapshot((current) => ({
+      ...current,
+      todos: current.todos.map((item) =>
+        item.id === todo.id
+          ? { ...item, status: optimisticStatus, updatedAt: new Date().toISOString() }
+          : item,
+      ),
+    }));
     setBusyId(todo.id);
+    show(
+      action === 'run'
+        ? '已在电脑上启动'
+        : action === 'stop'
+          ? '已标记失败'
+          : action === 'done'
+            ? '已完成'
+            : '已重开',
+      'ok',
+    );
     try {
       if (action === 'run') await api.runTodo(todo.id, agent || undefined);
       if (action === 'stop') await api.stopTodo(todo.id);
       if (action === 'done') await api.setTodoStatus(todo.id, 'done');
       if (action === 'open') await api.setTodoStatus(todo.id, 'open');
-      await refresh(true);
-      show(
-        action === 'run'
-          ? '已在电脑上启动'
-          : action === 'stop'
-            ? '已标记失败'
-            : action === 'done'
-              ? '已完成'
-              : '已重开',
-        'ok',
-      );
+      void refresh(true);
     } catch (e) {
+      patchSnapshot((current) => ({
+        ...current,
+        todos: current.todos.map((item) =>
+          item.id === todo.id
+            ? { ...item, status: todo.status, updatedAt: todo.updatedAt }
+            : item,
+        ),
+      }));
       show(e instanceof Error ? e.message : String(e), 'error');
     } finally {
       setBusyId('');
@@ -151,12 +176,16 @@ export default function TodosScreen() {
     <>
       <Screen refreshing={syncing} onRefresh={() => refresh()}>
         <View style={{ paddingTop: insets.top + 14 }}>
-          <ConversationsButton style={[styles.headAction, { top: insets.top + 14 }]} />
-          <Text style={[styles.eyebrow, { color: palette.muted }]}>TODOS</Text>
-          <Text style={[styles.title, { color: palette.text }]}>待办</Text>
-          <Text style={[styles.subtitle, { color: palette.muted }]}>
-            {counts.doing} 进行中 · {counts.open} 未开始 · {counts.done} 已完成
-          </Text>
+          <View style={styles.titleRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.eyebrow, { color: palette.muted }]}>TODOS</Text>
+              <Text style={[styles.title, { color: palette.text }]}>待办</Text>
+              <Text style={[styles.subtitle, { color: palette.muted }]}>
+                {counts.doing} 进行中 · {counts.open} 未开始 · {counts.done} 已完成
+              </Text>
+            </View>
+            <ConversationsButton />
+          </View>
           {pending.length > 0 ? (
             <Text style={{ color: palette.warn, fontSize: 10.5, marginTop: 6 }}>
               离线保存了 {pending.length} 条，联网后自动同步
@@ -294,8 +323,19 @@ export default function TodosScreen() {
                           attachments: todo.attachments ?? [],
                           onSave: async (text) => {
                             if (!api) throw new Error('还没有连接桌面端');
-                            await api.editTodoContent(todo.id, text);
-                            await refresh(true);
+                            patchSnapshot((current) => ({
+                              ...current,
+                              todos: current.todos.map((item) =>
+                                item.id === todo.id ? { ...item, content: text } : item,
+                              ),
+                            }));
+                            try {
+                              await api.editTodoContent(todo.id, text);
+                            } catch (e) {
+                              void refresh(true);
+                              throw e;
+                            }
+                            void refresh(true);
                           },
                         })
                       }
@@ -450,7 +490,7 @@ export default function TodosScreen() {
 }
 
 const styles = StyleSheet.create({
-  headAction: { position: 'absolute', right: 0, top: 0 },
+  titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   attachments: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },

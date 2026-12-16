@@ -85,6 +85,7 @@ function RootNavigator() {
         <Stack.Screen name="personas" options={{ title: '人设与记忆' }} />
         <Stack.Screen name="skills" options={{ title: '技能' }} />
         <Stack.Screen name="ledger" options={{ title: '账本' }} />
+        <Stack.Screen name="inbox" options={{ title: '通知' }} />
         <Stack.Screen name="chat" options={{ title: 'Agent 对话' }} />
         <Stack.Screen name="search" options={{ title: '搜索' }} />
         <Stack.Screen name="settings" options={{ title: '设置' }} />

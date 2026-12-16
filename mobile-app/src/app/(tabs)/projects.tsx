@@ -60,12 +60,16 @@ export default function ProjectsScreen() {
           { backgroundColor: palette.bg, paddingTop: insets.top + 14 },
         ]}
       >
-        <ConversationsButton style={[styles.headAction, { top: insets.top + 14 }]} />
-        <Text style={[styles.eyebrow, { color: palette.muted }]}>PROJECTS</Text>
-        <Text style={[styles.title, { color: palette.text }]}>项目</Text>
-        <Text style={[styles.subtitle, { color: palette.muted }]}>
-          {snapshot.projects.length} 个已登记项目 · 点开看详情与账本
-        </Text>
+        <View style={styles.titleRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.eyebrow, { color: palette.muted }]}>PROJECTS</Text>
+            <Text style={[styles.title, { color: palette.text }]}>项目</Text>
+            <Text style={[styles.subtitle, { color: palette.muted }]}>
+              {snapshot.projects.length} 个已登记项目 · 点开看详情与账本
+            </Text>
+          </View>
+          <ConversationsButton />
+        </View>
 
         <Field
           value={query}
@@ -176,7 +180,7 @@ export default function ProjectsScreen() {
 }
 
 const styles = StyleSheet.create({
-  headAction: { position: 'absolute', right: 0, top: 0 },
+  titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   stickyHead: { paddingBottom: 8 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
