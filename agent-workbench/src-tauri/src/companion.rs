@@ -1715,6 +1715,50 @@ fn dispatch(
                     "name": stem,
                     "directUrls": direct_urls(),
                 }),
+            );
+        }
+        ("POST", "/companion/v1/file/prepare") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            let path = value.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if !allowed_local_path(path) {
+                respond_json(request, 403, Some(auth), json!({ "error": "文件不存在或不在允许目录" }));
+                return;
+            }
+            let size = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            if size > MAX_DOWNLOAD_BYTES {
+                respond_json(
+                    request,
+                    413,
+                    Some(auth),
+                    json!({ "error": "文件超过 15MB，请在电脑端打开" }),
+                );
+                return;
+            }
+            let name = std::path::Path::new(path)
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or("file")
+                .to_string();
+            let ticket = issue_file_ticket(
+                &auth.device_id,
+                FileTicketKind::Download {
+                    path: std::path::PathBuf::from(path),
+                },
+            );
+            respond_json(
+                request,
+                200,
+                Some(auth),
+                json!({
+                    "ticket": ticket,
+                    "name": name,
+                    "size": size,
+                    "directUrls": direct_urls(),
+                }),
+            );
         }
         ("POST", "/companion/v1/upload") => {
             if !auth.allows("run") {

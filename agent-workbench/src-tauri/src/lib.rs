@@ -238,6 +238,8 @@ pub fn run() {
             commands::get_session_messages,
             commands::send_session_message,
             commands::stop_session_chat,
+            commands::get_session_models,
+            commands::set_session_model,
             commands::preview_todo_agent,
             commands::run_todo,
             commands::stop_todo,

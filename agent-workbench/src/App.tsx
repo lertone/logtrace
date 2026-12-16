@@ -183,6 +183,14 @@ export default function App() {
   }, []);
   refreshRef.current = refresh;
 
+  /// 乐观更新：先改界面再等后端；后端失败时由调用方用原快照回滚。
+  const patchSnapshot = useCallback(
+    (update: (current: Snapshot) => Snapshot) => {
+      setSnapshot((current) => (current ? update(current) : current));
+    },
+    [],
+  );
+
   useEffect(() => {
     // 让 Windows 原生标题栏与页面主题保持一致。
     api.setWindowTheme(readTheme()).catch(() => {});
@@ -365,6 +373,13 @@ export default function App() {
         danger: true,
       });
       if (!ok) return;
+      const previous = snapshot?.entries.find((entry) => entry.id === id);
+      const index = snapshot?.entries.findIndex((entry) => entry.id === id) ?? -1;
+      // 先从界面移除，再落盘同步；失败时放回原位。
+      patchSnapshot((current) => ({
+        ...current,
+        entries: current.entries.filter((entry) => entry.id !== id),
+      }));
       try {
         const removed = await api.deleteEntry(id);
         notify(
@@ -374,23 +389,38 @@ export default function App() {
             ? {
                 label: "撤销",
                 onClick: async () => {
+                  patchSnapshot((current) => ({
+                    ...current,
+                    entries: current.entries.some((entry) => entry.id === removed.id)
+                      ? current.entries
+                      : [...current.entries, removed],
+                  }));
                   try {
                     await api.restoreEntry(removed);
                     notify("ok", "已恢复");
-                    await refresh();
+                    void refresh();
                   } catch (e) {
+                    void refresh();
                     notify("error", errText(e));
                   }
                 },
               }
             : undefined,
         );
-        await refresh();
+        void refresh();
       } catch (e) {
+        if (previous) {
+          patchSnapshot((current) => {
+            if (current.entries.some((entry) => entry.id === previous.id)) return current;
+            const next = [...current.entries];
+            next.splice(Math.max(0, Math.min(index, next.length)), 0, previous);
+            return { ...current, entries: next };
+          });
+        }
         notify("error", errText(e));
       }
     },
-    [dialog, notify, refresh],
+    [dialog, notify, refresh, snapshot?.entries, patchSnapshot],
   );
 
   const removeProjectFlow = useCallback(
@@ -403,15 +433,26 @@ export default function App() {
         confirmText: "移除面板",
       });
       if (!ok) return;
+      // 先在界面上移除，再后台清理契约与账本；失败时放回卡片。
+      patchSnapshot((current) => ({
+        ...current,
+        projects: current.projects.filter((item) => item.id !== project.id),
+      }));
+      notify("ok", "已移除项目面板，磁盘文件未改动");
       try {
         await api.removeProject(project.id);
-        notify("ok", "已移除项目面板，磁盘文件未改动");
-        await refresh();
+        void refresh();
       } catch (e) {
+        patchSnapshot((current) => ({
+          ...current,
+          projects: current.projects.some((item) => item.id === project.id)
+            ? current.projects
+            : [project, ...current.projects],
+        }));
         notify("error", errText(e));
       }
     },
-    [dialog, notify, refresh],
+    [dialog, notify, refresh, patchSnapshot],
   );
 
   if (!snapshot) {
@@ -606,6 +647,7 @@ export default function App() {
               onOpenProgress={openProjectProgress}
               onRenameProject={renameProject}
               focusProjectId={focusProjectId}
+              patchSnapshot={patchSnapshot}
             />
           )}
           {page === "settings" && (
@@ -639,7 +681,7 @@ export default function App() {
               setPage("projects");
             }
           }}
-          onOpenTodo={() => {
+          onOpenTodo={(hit) => {
             setSearchOpen(false);
             setPage("todos");
           }}
