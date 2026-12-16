@@ -1,15 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { Text } from '../../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandMark } from '../../components/BrandMark';
 import { ConversationsButton } from '../../components/ConversationsDrawer';
 import {
-  AgentBadge,
   Card,
-  Chip,
   EmptyState,
   Loading,
   Screen,
@@ -18,7 +16,7 @@ import {
   useDetail,
   useToast,
 } from '../../components/ui';
-import { fmtDuration, fmtTokens, shortPath, statusLabel, timeAgo } from '../../lib/format';
+import { fmtDuration, fmtTokens, timeAgo } from '../../lib/format';
 import { countChatUnread, readChatSeen } from '../../lib/chat-seen';
 import { writeSessionCache } from '../../lib/session-cache';
 import { useApp } from '../../lib/store';
@@ -36,7 +34,6 @@ function noteColor(id: string): string {
 }
 
 export default function OverviewScreen() {
-  const router = useRouter();
   const insets = useSafeAreaInsets();
   const {
     api,
@@ -128,9 +125,6 @@ export default function OverviewScreen() {
   const activeTodos = snapshot.todos.filter(
     (item) => item.status === 'open' || item.status === 'doing',
   );
-  const projects = [...snapshot.projects]
-    .sort((a, b) => (b.lastActivity || '').localeCompare(a.lastActivity || ''))
-    .slice(0, 6);
   // 速记不截断：概览页整页可滚动，有多少条就展示多少条。
   const notes = [...snapshot.entries]
     .filter((entry) => entry.kind === 'quick_note')
@@ -173,17 +167,43 @@ export default function OverviewScreen() {
       show('已离线保存，联网后自动同步', 'ok');
       return;
     }
-    setSavingNote(true);
-    try {
-      await api.capture('', text, 'quick_note');
-      setNoteText('');
-      await refresh(true);
-      show('已速记', 'ok');
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
-    } finally {
-      setSavingNote(false);
-    }
+    // 先在本地显示这条速记，再后台同步到电脑；不等网络往返。
+    const optimisticId = `local-${Date.now()}`;
+    const now = new Date().toISOString();
+    patchSnapshot((current) => ({
+      ...current,
+      entries: [
+        {
+          id: optimisticId,
+          kind: 'quick_note',
+          timestamp: now,
+          project: '',
+          agent: '',
+          summary: text,
+          versionTag: '',
+          filesTouched: [],
+          nextStep: '',
+          message: '',
+          content: text,
+          source: 'phone-optimistic',
+        },
+        ...current.entries,
+      ],
+    }));
+    setNoteText('');
+    setSavingNote(false);
+    show('已速记', 'ok');
+    api
+      .capture('', text, 'quick_note')
+      .then(() => refresh(true))
+      .catch((e) => {
+        patchSnapshot((current) => ({
+          ...current,
+          entries: current.entries.filter((entry) => entry.id !== optimisticId),
+        }));
+        setNoteText((current) => current || text);
+        show(e instanceof Error ? e.message : String(e), 'error');
+      });
   };
 
   const toggleNote = async (note: LedgerEntry) => {
@@ -216,14 +236,9 @@ export default function OverviewScreen() {
       show('已离线标记，联网后同步', 'ok');
       return;
     }
-    setNoteBusy(note.id);
-    try {
-      await api.setNoteStatus(note.id, nextDone);
-      await refresh(true);
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
-    } finally {
-      setNoteBusy('');
+    if (note.id.startsWith('local-')) {
+      show('这条速记还在同步，稍后再标记', 'info');
+      return;
     }
   };
 
