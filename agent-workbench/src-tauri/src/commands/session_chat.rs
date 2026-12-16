@@ -1100,6 +1100,126 @@ fn ensure_model_prefs(guard: &mut Option<HashMap<String, String>>) {
 }
 
 fn with_model_prefs<T>(edit: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
+    let mut guard = model_prefs_loaded().lock().unwrap_or_else(|e| e.into_inner());
+    ensure_model_prefs(&mut guard);
+    let map = guard.as_mut().expect("prefs initialized");
+    let out = edit(map);
+    if let Ok(text) = serde_json::to_string_pretty(&*map) {
+        let path = model_prefs_path();
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::write(&path, text);
+    }
+    out
+}
+
+fn model_pref(agent_id: &str, session_id: &str) -> Option<String> {
+    let key = pref_key(agent_id, session_id);
+    let value = {
+        let mut guard = model_prefs_loaded().lock().unwrap_or_else(|e| e.into_inner());
+        ensure_model_prefs(&mut guard);
+        guard.as_ref().and_then(|map| map.get(&key).cloned())
+    };
+    value.filter(|v| !v.trim().is_empty())
+}
+
+/// 启动常驻进程时查偏好：全新会话读草稿键 `agent|`，已有会话按会话 id。
+fn model_pref_for_spawn(agent_id: &str, session_id: &str, fresh: bool) -> Option<String> {
+    if fresh {
+        model_pref(agent_id, "")
+    } else {
+        model_pref(agent_id, session_id)
+    }
+}
+
+fn save_model_pref(agent_id: &str, session_id: &str, model: Option<&str>) {
+    let key = pref_key(agent_id, session_id);
+    with_model_prefs(|map| match model {
+        Some(value) if !value.trim().is_empty() => {
+            map.insert(key, value.trim().to_string());
+        }
+        _ => {
+            map.remove(&key);
+        }
+    });
+}
+
+/// 新建会话第一轮结束后，把草稿键下的模型选择迁到真实会话 id 并清掉草稿键，
+/// 这样下一轮（以及重启后）仍能沿用同一个模型。
+fn move_draft_pref_in_map(map: &mut HashMap<String, String>, agent_id: &str, real_session_id: &str) {
+    let real = normalize_session_id(real_session_id);
+    if real.is_empty() {
+        return;
+    }
+    let draft_key = format!("{agent_id}|");
+    if let Some(value) = map.remove(&draft_key) {
+        map.entry(format!("{agent_id}|{real}")).or_insert(value);
+    }
+}
+
+/// 从 ACP 的 `configOptions` 里取出模型选项。OpenCode 与 Copilot 的返回结构一致。
+fn parse_acp_model_config(result: &serde_json::Value) -> Option<AcpModelConfig> {
+    let model_opt = result
+        .get("configOptions")
+        .and_then(|v| v.as_array())?
+        .iter()
+        .find(|opt| opt.get("id").and_then(|v| v.as_str()) == Some("model"))?;
+    let current = model_opt
+        .get("currentValue")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut options: Vec<ModelOption> = Vec::new();
+    if let Some(items) = model_opt.get("options").and_then(|v| v.as_array()) {
+        for item in items {
+            let value = item
+                .get("value")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if value.is_empty() {
+                continue;
+            }
+            let label = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| value.clone());
+            let description = item
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if let Some(existing) = options.iter_mut().find(|o| o.value == value) {
+                if existing.description.is_empty() && !description.is_empty() {
+                    existing.description = description;
+                }
+                continue;
+            }
+            options.push(ModelOption {
+                value,
+                label,
+                description,
+            });
+        }
+    }
+    Some(AcpModelConfig { current, options })
+}
+
+/// 通过 ACP 的 `session/set_config_option` 切换模型，并同步本地缓存的配置。
+fn acp_set_model(warm: &WarmSession, session_id: &str, model: &str) -> Result<AcpModelConfig, String> {
+    let value = warm_request(
+        warm,
+        "session/set_config_option",
+        serde_json::json!({
+            "sessionId": session_id,
+            "configId": "model",
+            "value": model,
 fn warm_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
