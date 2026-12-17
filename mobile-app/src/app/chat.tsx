@@ -178,7 +178,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
 export default function ChatScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { api, palette, online, snapshot } = useApp();
+  const { api, palette, online, snapshot, markChatRecent, chatRecent } = useApp();
   const { show } = useToast();
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [loading, setLoading] = useState(true);
@@ -229,6 +229,12 @@ export default function ChatScreen() {
   const toolsRef = useRef<string[]>([]);
   const sessionIdRef = useRef('');
   const startedRef = useRef(0);
+  // 当前正在看的会话：异步回调（发送/轮询）回来时如果已经切走，就不要再改界面状态。
+  const activeRef = useRef<AgentSession | null>(null);
+
+  useEffect(() => {
+    activeRef.current = active;
+  }, [active]);
 
   const stopPolling = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -308,6 +314,18 @@ export default function ChatScreen() {
     return () => sub.remove();
   }, [active, stopPolling, router]);
 
+  // 最近聊过的项目排在最前，新建对话默认也选它，不用在长列表里找。
+  const orderedProjects = useMemo(() => {
+    const list = snapshot?.projects ?? [];
+    const score = (project: (typeof list)[number]) =>
+      Math.max(
+        chatRecent[project.name] || 0,
+        chatRecent[project.id] || 0,
+        chatRecent[project.path] || 0,
+      );
+    return [...list].sort((a, b) => score(b) - score(a));
+  }, [snapshot?.projects, chatRecent]);
+
   // 桌面端正在回复的会话（退出对话页后仍显示状态）。
   const running = useMemo(() => {
     const map = new Map<string, ChatRunView>();
@@ -359,18 +377,23 @@ export default function ChatScreen() {
     newParamHandled.current = token;
     stopPolling();
     setActive(null);
-    setNewProject(snapshot.projects[0].id);
+    setNewProject(orderedProjects[0]?.id ?? snapshot.projects[0]?.id ?? '');
     setNewOpen(true);
-  }, [params.new, snapshot?.projects, stopPolling]);
+  }, [params.new, snapshot?.projects, orderedProjects, stopPolling]);
 
   const openSession = async (session: AgentSession) => {
     if (!api) return;
     stopPolling();
+    // 切换会话时把上一个会话的思考状态/流式文本全部清掉，避免串到新会话；
+    // 如果新会话自身有正在跑的回复，下面会按 running 映射重新接上。
+    setBusy(false);
+    setError('');
+    desktopRunId.current = '';
+    activeRef.current = session;
     setActive(session);
     setMessages([]);
     setStreamText('');
     setTools([]);
-    setError('');
     setUsage({ input: 0, output: 0 });
     setBaseTokens(session.tokens ?? 0);
     setRate(0);
@@ -379,6 +402,7 @@ export default function ChatScreen() {
     atBottomRef.current = true;
     setShowJump(false);
     sessionIdRef.current = session.id.startsWith('draft-') ? '' : session.id;
+    markChatRecent([session.project, session.cwd]);
     void markChatSeen([session]);
     if (!session.source) {
       // 新建的草稿会话还没有落盘文件，也没有历史。
@@ -391,6 +415,8 @@ export default function ChatScreen() {
         session.source,
         300,
       );
+      // 历史加载期间已经切到别的会话：不要把旧会话的消息写进当前界面。
+      if (activeRef.current?.id !== session.id) return;
       setMessages(list);
       // 这个会话在桌面还在回复：接回进度（有远程缓冲区就继续拉流）。
       const run = running.get(`${session.agentId}:${session.id}`);
@@ -407,6 +433,7 @@ export default function ChatScreen() {
         }
       }
     } catch (e) {
+      if (activeRef.current?.id !== session.id) return;
       setError(e instanceof Error ? e.message : String(e));
     }
   };
@@ -467,17 +494,21 @@ export default function ChatScreen() {
     };
     // 草稿先进任务栏，发完第一条消息后由 fresh 扫描替换成真实会话。
     setSessions((prev) => [draft, ...prev]);
+    setBusy(false);
+    setError('');
+    desktopRunId.current = '';
+    activeRef.current = draft;
     setActive(draft);
     setMessages([]);
     setStreamText('');
     setTools([]);
-    setError('');
     setUsage({ input: 0, output: 0 });
     setBaseTokens(0);
     setRate(0);
     streamRef.current = '';
     toolsRef.current = [];
     sessionIdRef.current = '';
+    markChatRecent([project?.name ?? '', project?.path ?? '']);
   };
 
   const poll = useCallback(async () => {
@@ -485,6 +516,8 @@ export default function ChatScreen() {
     if (!state || !api) return;
     try {
       const result = await api.chatPoll(state.runId, state.since);
+      // 等待期间用户切到了别的会话/新建对话：这轮进度不再写进当前界面。
+      if (runRef.current !== state) return;
       state.since += result.events.length;
       for (const event of result.events) {
         // 新建会话时，桌面端会在第一个事件里带上真正的 session id。
@@ -529,11 +562,13 @@ export default function ChatScreen() {
         stopPolling();
         // 回复结束立刻重扫，新会话马上出现在任务栏，不用等 30 秒缓存。
         const finishedId = sessionIdRef.current;
+        const finishedDraftId = activeRef.current?.id ?? '';
         void loadSessions(true).then((list) => {
           const real = finishedId
             ? list.find((session) => session.id === finishedId)
             : undefined;
-          if (real) {
+          // 重扫期间用户可能已经切到别的会话/新建了草稿，只替换仍停在原会话的界面。
+          if (real && activeRef.current?.id === finishedDraftId) {
             // 草稿阶段选过的模型标签迁到真实会话 id 下。
             const cached = modelLabelCache.get(`${real.agentId}:`);
             if (cached) modelLabelCache.set(`${real.agentId}:${real.id}`, cached);
@@ -544,6 +579,7 @@ export default function ChatScreen() {
       }
       timerRef.current = setTimeout(() => void poll(), 450);
     } catch (e) {
+      if (runRef.current !== state) return;
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
       stopPolling();
@@ -554,6 +590,8 @@ export default function ChatScreen() {
     const text = input.trim();
     if ((!text && attachments.length === 0) || !api || !active || busy) return;
     const files = attachments;
+    const target = active;
+    const targetSessionId = sessionIdRef.current;
     setError('');
     const echo = files.length
       ? `${text || '（附件）'}\n\n附件：${files.map((item) => item.name).join('、')}`
@@ -567,18 +605,34 @@ export default function ChatScreen() {
     setStreamText('');
     setTools([]);
     startedRef.current = Date.now();
+    markChatRecent([target.project, target.cwd]);
     try {
       const { runId } = await api.chatSend({
-        agentId: active.agentId,
-        sessionId: sessionIdRef.current,
-        cwd: active.cwd,
+        agentId: target.agentId,
+        sessionId: targetSessionId,
+        cwd: target.cwd,
         text: text || '请查看附件',
         readOnly: false,
         attachments: files.length ? files.map((item) => item.path) : undefined,
       });
+      if (activeRef.current?.id !== target.id || sessionIdRef.current !== targetSessionId) {
+        // 发送等待期间已切走：这轮继续在桌面跑，回到原会话时可从快照接回。
+        return;
+      }
       runRef.current = { runId, since: 0 };
       timerRef.current = setTimeout(() => void poll(), 350);
+      // 立刻把这条会话排到最前，退出对话后抽屉/项目列表能一眼找到。
+      const nowIso = new Date().toISOString();
+      setActive((prev) =>
+        prev && prev.id === target.id ? { ...prev, updatedAt: nowIso } : prev,
+      );
+      setSessions((prev) =>
+        prev.map((session) =>
+          session.id === target.id ? { ...session, updatedAt: nowIso } : session,
+        ),
+      );
     } catch (e) {
+      if (activeRef.current?.id !== target.id) return;
       setBusy(false);
       const message = e instanceof Error ? e.message : String(e);
       setError(message);
@@ -819,7 +873,7 @@ export default function ChatScreen() {
                 show('先在电脑端登记一个项目，再新建会话', 'error');
                 return;
               }
-              setNewProject(snapshot.projects[0].id);
+              setNewProject(orderedProjects[0]?.id ?? snapshot.projects[0].id);
               setNewOpen(true);
             }}
           />
@@ -884,7 +938,7 @@ export default function ChatScreen() {
           </Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={styles.pickRow}>
-              {(snapshot?.projects ?? []).map((project) => {
+              {orderedProjects.map((project) => {
                 const activeProject = newProject === project.id;
                 return (
                   <Pressable

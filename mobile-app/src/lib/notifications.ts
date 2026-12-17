@@ -38,12 +38,16 @@ export function ensureNotifications(): Promise<boolean> {
   return permission;
 }
 
-/** 立即弹一条系统通知。失败不影响业务。 */
-export async function pushNotification(title: string, body: string) {
+/** 立即弹一条系统通知；data 里带跳转地址，点通知可直接进入对应页面。失败不影响业务。 */
+export async function pushNotification(
+  title: string,
+  body: string,
+  data?: Record<string, unknown>,
+) {
   try {
     if (!(await ensureNotifications())) return;
     await Notifications.scheduleNotificationAsync({
-      content: { title, body, sound: 'default' },
+      content: { title, body, sound: 'default', data: data ?? {} },
       trigger: null,
     });
   } catch {
@@ -81,7 +85,16 @@ export function detectSnapshotEvents(previous: Snapshot, next: Snapshot) {
   const running = new Set((next.chatRuns ?? []).map((run) => run.runId));
   for (const run of previous.chatRuns ?? []) {
     if (!running.has(run.runId)) {
-      void pushNotification('Agent 对话已结束', run.agentId ? `${run.agentId} 的会话已完成` : '电脑端会话已完成');
+      const url = run.sessionId
+        ? `/chat?sessionId=${encodeURIComponent(run.sessionId)}${
+            run.agentId ? `&agentId=${encodeURIComponent(run.agentId)}` : ''
+          }`
+        : '';
+      void pushNotification(
+        'Agent 对话已结束',
+        run.agentId ? `${run.agentId} 的会话已完成，点开查看结果` : '电脑端会话已完成',
+        url ? { url } : undefined,
+      );
     }
   }
 }

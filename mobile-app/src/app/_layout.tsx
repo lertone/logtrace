@@ -1,7 +1,8 @@
 import { Stack, usePathname, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
-import { useCallback, useMemo } from 'react';
+import * as Notifications from 'expo-notifications';
+import { useCallback, useEffect, useMemo } from 'react';
 import { View } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import { runOnJS } from 'react-native-reanimated';
@@ -52,6 +53,25 @@ function RootNavigator() {
     },
     [pathname, router],
   );
+  // 点通知栏里的「Agent 对话已结束」等提醒时，直接跳到对应对话界面。
+  useEffect(() => {
+    const openFromResponse = (response: Notifications.NotificationResponse | null) => {
+      if (!response) return;
+      const data = response.notification.request.content.data as
+        | { url?: unknown }
+        | undefined;
+      const url = typeof data?.url === 'string' ? data.url : '';
+      if (!url.startsWith('/chat?')) return;
+      router.push(url as never);
+    };
+    const subscription = Notifications.addNotificationResponseReceivedListener(openFromResponse);
+    // 冷启动时从通知点进来的那次响应，注册监听不会重新触发，需要主动取一次。
+    Notifications.getLastNotificationResponseAsync()
+      .then((response) => openFromResponse(response))
+      .catch(() => {});
+    return () => subscription.remove();
+  }, [router]);
+
   const swipe = useMemo(
     () =>
       Gesture.Pan()
