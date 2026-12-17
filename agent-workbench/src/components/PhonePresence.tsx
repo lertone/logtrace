@@ -108,3 +108,113 @@ export function PhonePresence({
     return () => {
       alive = false;
       window.clearInterval(timer);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    // 浮层打开时每秒刷新「最近活跃」的相对时间。
+    const timer = window.setInterval(() => setNow((value) => value + 1), 1000);
+    const onDown = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  if (!device) return null;
+
+  const name = device.name?.trim() || "已配对手机";
+  const scopes = device.scopes?.length
+    ? device.scopes.map((scope) => SCOPE_LABELS[scope] ?? scope).join("、")
+    : "默认权限";
+
+  const disconnect = async () => {
+    if (disconnecting) return;
+    const target = device;
+    const ok = await dialog.confirm({
+      title: "断开手机连接",
+      message: `立即断开「${name}」并吊销它的访问密钥？之后这台手机需要重新扫码配对才能再连接电脑。`,
+      confirmText: "断开连接",
+      danger: true,
+    });
+    if (!ok) return;
+    setDisconnecting(true);
+    try {
+      await api.companionRevokeDevice(target.id);
+      setDevice(null);
+      setOpen(false);
+      onNotify?.("ok", `已断开与「${name}」的连接，需重新扫码才能再连`);
+    } catch (e) {
+      onNotify?.("error", errText(e));
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
+  return (
+    <div className="phone-presence" ref={rootRef}>
+      <div className={`phone-presence-group${open ? " open" : ""}`}>
+        <button
+          type="button"
+          className="phone-presence-pill"
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          title={`手机已连接：${name}（${peerKind(device.lastPeer)}）`}
+        >
+          <span className="phone-presence-dot" aria-hidden />
+          <Smartphone size={13} />
+          <span className="presence-name">{name}</span>
+          <span className="presence-link">{peerKind(device.lastPeer)}</span>
+          <ChevronDown size={12} className={`presence-chevron${open ? " open" : ""}`} />
+        </button>
+        <button
+          type="button"
+          className="phone-presence-power"
+          onClick={() => void disconnect()}
+          disabled={disconnecting}
+          title="断开手机连接（立即吊销这台手机的访问权限）"
+          aria-label="断开手机连接"
+        >
+          <Power size={13} />
+        </button>
+      </div>
+      {open ? (
+        <div className="phone-presence-pop" role="dialog" aria-label="已连接手机信息">
+          <div className="phone-presence-pop-head">
+            <span className="phone-presence-dot" aria-hidden />
+            <strong>{name}</strong>
+            <span className="phone-presence-state">已连接</span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setOpen(false)}
+              aria-label="关闭设备信息"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="phone-presence-rows">
+            <div className="phone-presence-row">
+              <span>连接方式</span>
+              <strong>{peerDetail(device.lastPeer)}</strong>
+            </div>
+            <div className="phone-presence-row">
+              <span>最近活跃</span>
+              <strong>
+                {seenLabel(device.lastSeenAt)} · {clock(device.lastSeenAt)}
+              </strong>
+            </div>
+            <div className="phone-presence-row">
+              <span>设备 ID</span>
