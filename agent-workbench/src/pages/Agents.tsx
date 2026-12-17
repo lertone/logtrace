@@ -18,6 +18,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type { AgentSession, DetectedAgent, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { categoryLabel, fmtDateTime, timeAgo } from "../lib/format";
+import { projectChatTime, readRecentChatProjects } from "../lib/recent-projects";
 import { AgentIcon } from "../components/AgentIcon";
 import { SelectMenu } from "../components/SelectMenu";
 import { SessionChat } from "../components/SessionChat";
@@ -72,6 +73,13 @@ export function Agents({
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newAgent, setNewAgent] = useState("claude-code");
   const [newProject, setNewProject] = useState(snapshot.projects[0]?.id ?? "");
+  // 新建对话的项目选项：刚聊过的项目排最前，默认也选它。
+  const orderedProjects = useMemo(() => {
+    const chats = readRecentChatProjects();
+    return [...snapshot.projects].sort(
+      (a, b) => projectChatTime(b, chats) - projectChatTime(a, chats),
+    );
+  }, [snapshot.projects]);
   const pageRef = useRef<HTMLDivElement>(null);
   const sessionsRef = useRef<HTMLDivElement>(null);
 
@@ -350,7 +358,13 @@ export function Agents({
           >
             <ShieldCheck size={12} /> {installingHooks ? "安装中…" : "Claude 守卫"}
           </button>
-          <button className="btn sm" onClick={() => setNewChatOpen(true)}>
+          <button
+            className="btn sm"
+            onClick={() => {
+              setNewProject(orderedProjects[0]?.id ?? snapshot.projects[0]?.id ?? "");
+              setNewChatOpen(true);
+            }}
+          >
             <Plus size={12} /> 新对话
           </button>
           <button className="btn sm" onClick={rescan} disabled={scanning || loading}>
@@ -713,7 +727,7 @@ export function Agents({
                 <label>项目目录</label>
                 <SelectMenu
                   value={newProject}
-                  options={snapshot.projects.map((project) => ({
+                  options={orderedProjects.map((project) => ({
                     value: project.id,
                     label: project.alias || project.name,
                     title: project.path,

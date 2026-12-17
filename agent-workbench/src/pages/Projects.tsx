@@ -36,7 +36,13 @@ import { ContractModal } from "../components/ContractModal";
 import { AgentIcon } from "../components/AgentIcon";
 import { ProjectSearchBar, type ProjectSortMode } from "../components/ProjectSearchBar";
 import { fmtDuration, fmtTokens, shortPath, timeAgo } from "../lib/format";
-import { readRecentProjects, recentRank } from "../lib/recent-projects";
+import {
+  projectChatTime,
+  readProjectOpenTimes,
+  readRecentChatProjects,
+  readRecentProjects,
+  recentRank,
+} from "../lib/recent-projects";
 
 const UNIVERSAL = "__universal__";
 
@@ -829,9 +835,18 @@ export function Projects({
       return true;
     });
     const recent = readRecentProjects();
+    const chatProjects = readRecentChatProjects();
+    const openTimes = readProjectOpenTimes();
     list = [...list];
     if (sortMode === "default") {
-      list.sort((a, b) => recentRank(a.id, recent) - recentRank(b.id, recent));
+      // 默认排序：刚聊过 Agent 或刚打开过的项目排最前，其次保持手动/最近顺序。
+      const timeOf = (project: ProjectView) =>
+        Math.max(projectChatTime(project, chatProjects), openTimes[project.id] ?? 0);
+      list.sort((a, b) => {
+        const diff = timeOf(b) - timeOf(a);
+        if (diff !== 0) return diff;
+        return recentRank(a.id, recent) - recentRank(b.id, recent);
+      });
     } else if (sortMode === "tokens") {
       list.sort((a, b) => {
         const tokens = (project: ProjectView) => {
