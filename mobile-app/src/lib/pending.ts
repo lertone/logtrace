@@ -14,10 +14,13 @@ export type PendingAction = { id: string; at: number } & (
       projectId: string;
       content: string;
       noteKind: 'todo' | 'quick_note';
-      /// Temporary id shown while offline; used to cancel a queued capture.
+      /// Temporary id shown while offline; used to map later actions after replay.
       localId?: string;
+      /// Desktop inbox paths already uploaded (online quick-capture with files).
+      attachments?: string[];
     }
   | { kind: 'note_status'; noteId: string; done: boolean }
+  | { kind: 'note_edit'; noteId: string; content: string }
   | { kind: 'todo_status'; todoId: string; status: TodoStatus }
   | { kind: 'run'; todoId: string; agentId?: string }
   | { kind: 'stop'; todoId: string }
@@ -34,12 +37,44 @@ type DistributiveOmit<T, K extends keyof any> = T extends unknown ? Omit<T, K> :
 
 export type PendingInput = DistributiveOmit<PendingAction, 'id' | 'at'>;
 
+export function isLocalId(id: string | undefined | null): boolean {
+  return Boolean(id && id.startsWith('local-'));
+}
+
+/**
+ * 丢掉失去依赖的孤儿动作：旧版本可能把「勾选/编辑/删除本地速记」留在队列里，
+ * 但对应的 capture 已经不在（被取消或被回放时永久失败）。这类动作回放时
+ * 永远拿不到真实 id，不清掉会让「待同步」一直挂在界面上。
+ */
+export function sanitizePending(list: PendingAction[]): PendingAction[] {
+  if (!Array.isArray(list)) return [];
+  const localCaptures = new Set<string>();
+  for (const action of list) {
+    if (action && action.kind === 'capture' && action.localId) {
+      localCaptures.add(action.localId);
+    }
+  }
+  return list.filter((action) => {
+    if (!action || typeof action !== 'object' || typeof action.kind !== 'string') return false;
+    if (action.kind === 'note_status' || action.kind === 'note_edit') {
+      return !isLocalId(action.noteId) || localCaptures.has(action.noteId);
+    }
+    if (action.kind === 'todo_status' || action.kind === 'run' || action.kind === 'stop') {
+      return !isLocalId(action.todoId) || localCaptures.has(action.todoId);
+    }
+    if (action.kind === 'delete_entry') {
+      return !isLocalId(action.entryId) || localCaptures.has(action.entryId);
+    }
+    return true;
+  });
+}
+
 export async function readPending(): Promise<PendingAction[]> {
   try {
     const raw = await AsyncStorage.getItem(PENDING_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as PendingAction[];
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? sanitizePending(parsed) : [];
   } catch {
     return [];
   }
@@ -53,12 +88,12 @@ export async function writePending(list: PendingAction[]): Promise<void> {
   }
 }
 
-export async function enqueuePending(input: PendingInput): Promise<PendingAction> {
-  const action = { ...input, id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, at: Date.now() } as PendingAction;
-  const list = await readPending();
-  list.push(action);
-  await writePending(list);
-  return action;
+function stamp(input: PendingInput): PendingAction {
+  return {
+    ...input,
+    id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    at: Date.now(),
+  } as PendingAction;
 }
 
 /**
