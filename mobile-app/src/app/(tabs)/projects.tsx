@@ -25,7 +25,7 @@ type Filter = (typeof FILTERS)[number];
 export default function ProjectsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { snapshot, palette, syncing, refresh } = useApp();
+  const { snapshot, palette, syncing, refresh, chatRecent } = useApp();
   const { open: openDetail } = useDetail();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('全部');
@@ -43,8 +43,19 @@ export default function ProjectsScreen() {
           .toLowerCase()
           .includes(keyword);
       })
-      .sort((a, b) => (b.lastActivity || '').localeCompare(a.lastActivity || ''));
-  }, [snapshot?.projects, query, filter]);
+      .sort((a, b) => {
+        // 刚聊过 Agent 的项目排到最前，其次才按账本最近活动时间。
+        const chatAt = (project: (typeof list)[number]) =>
+          Math.max(
+            chatRecent[project.name] || 0,
+            chatRecent[project.id] || 0,
+            chatRecent[project.path] || 0,
+          );
+        const diff = chatAt(b) - chatAt(a);
+        if (diff !== 0) return diff;
+        return (b.lastActivity || '').localeCompare(a.lastActivity || '');
+      });
+  }, [snapshot?.projects, query, filter, chatRecent]);
 
   if (!snapshot) return <Loading label="正在同步项目…" />;
 

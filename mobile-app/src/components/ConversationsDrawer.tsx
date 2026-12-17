@@ -29,16 +29,21 @@ const HIDDEN_KEY = 'logtrace.chat.hidden.v1';
 export function ConversationsButton({
   style,
   size = 16,
+  badge = 0,
 }: {
   style?: StyleProp<ViewStyle>;
   size?: number;
+  /** 未读消息数：显示在按钮右上角，对话列表才是查看全部未读的地方。 */
+  badge?: number;
 }) {
   const { palette } = useApp();
   return (
     <Pressable
       onPress={() => openChatDrawer()}
       hitSlop={12}
-      accessibilityLabel="打开项目和对话列表"
+      accessibilityLabel={
+        badge > 0 ? `打开项目和对话列表，${badge} 条未读消息` : '打开项目和对话列表'
+      }
       style={({ pressed }) => [
         styles.sideBtn,
         {
@@ -50,6 +55,18 @@ export function ConversationsButton({
       ]}
     >
       <Ionicons name="list-outline" size={size} color={palette.text} />
+      {badge > 0 ? (
+        <View
+          style={[
+            styles.sideBadge,
+            { backgroundColor: palette.accent, borderColor: palette.bg },
+          ]}
+        >
+          <Text style={{ color: palette.accentText, fontSize: 8.5, fontWeight: '800' }}>
+            {badge > 99 ? '99+' : badge}
+          </Text>
+        </View>
+      ) : null}
     </Pressable>
   );
 }
@@ -62,7 +79,7 @@ export function ConversationsDrawer() {
   const router = useRouter();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
-  const { api, palette } = useApp();
+  const { api, palette, chatRecent, markChatRecent } = useApp();
   const { show } = useToast();
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
@@ -108,7 +125,8 @@ export function ConversationsDrawer() {
     try {
       const cached = await readSessionCache();
       if (cached.length) setSessions(cached);
-      const list = await api.sessions(60, false);
+      // 打开抽屉时强制重扫：刚聊完的会话/项目立刻排到最前，不等 30 秒缓存。
+      const list = await api.sessions(60, true);
       void writeSessionCache(list);
       setSessions((prev) => [
         ...prev.filter((session) => session.id.startsWith('draft-')),
@@ -154,16 +172,17 @@ export function ConversationsDrawer() {
       else map.set(key, [session]);
     }
     return [...map.entries()]
-      .map(([name, list]) => ({
-        name,
-        sessions: [...list].sort((a, b) =>
+      .map(([name, list]) => {
+        const ordered = [...list].sort((a, b) =>
           (b.updatedAt || '').localeCompare(a.updatedAt || ''),
-        ),
-      }))
-      .sort((a, b) =>
-        (b.sessions[0]?.updatedAt || '').localeCompare(a.sessions[0]?.updatedAt || ''),
-      );
-  }, [sessions, hidden, alias, query]);
+        );
+        const latestMs = Date.parse(ordered[0]?.updatedAt || '') || 0;
+        // 手机刚聊过的项目用本地时间兜底，即使桌面扫描的 updatedAt 还旧也排在前面。
+        const localChatAt = chatRecent[name] || 0;
+        return { name, sessions: ordered, sortAt: Math.max(latestMs, localChatAt) };
+      })
+      .sort((a, b) => b.sortAt - a.sortAt);
+  }, [sessions, hidden, alias, query, chatRecent]);
 
   const close = () => setOpen(false);
 
@@ -178,6 +197,7 @@ export function ConversationsDrawer() {
 
   const openSession = (session: AgentSession) => {
     close();
+    markChatRecent([session.project]);
     goChat({ sessionId: session.id, agentId: session.agentId });
   };
 
@@ -425,6 +445,18 @@ const styles = StyleSheet.create({
     height: 32,
     borderWidth: 1,
     borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sideBadge: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    minWidth: 15,
+    height: 15,
+    paddingHorizontal: 3,
+    borderRadius: 8,
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
   },
