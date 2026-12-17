@@ -47,7 +47,7 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell am start -n com.agentledger.logtrace/.MainActivity
 ```
 
-## 3. 当前进度（截至 2026-12-16，0.13.5）
+## 3. 当前进度（截至 2026-12-17，0.13.6）
 
 已完成：
 - **P2 手机端**：扫码配对、概览、项目、待办启停、通知、速记、主屏小组件；会话扫描 +
@@ -83,7 +83,8 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
   （协议等价，路径 `/relay/v1/room/<room>/<token>`），桌面端构建时用
   `LOGTRACE_RELAY_BASE` + `LOGTRACE_RELAY_CA_B64` 注入地址与私有 CA；手机端沿用已内置的
   CA/pin。`relay-worker/` 保留为自建备选方案。
-- **离线备忘录（0.13.0）**：未同步的离线速记会合并进快照与桌面组件，联网后按队列回放。
+- **离线备忘录与体验修复（0.13.6）**：手机断网也能新增 / 勾选 / 删除 / 编辑速记与待办、桌面组件离线同步，联网后按队列回放并自动清理孤儿或永久失败动作；通知栏胶囊点击直达对应会话；刚聊过的项目排前；切换会话不再串位；手机 Agent 图标改为官方 Logo（浅色主题自动反色）；顶部未读角标移到对话列表按钮；手机上报系统真实设备名；电脑顶部显示已连接手机胶囊并可一键断开。
+- **官网下载托管（0.13.6）**：`website/index.html` 的 Windows / Android 安装包链接指向本站 `app/…`（服务器 `/opt/1panel/apps/openresty/openresty/www/sites/logtrace/app/`），不再走 GitHub Release 下载；发布时把 exe / msi / apk / `SHA256SUMS.txt` / `mobile-latest.json` 放到该目录。
 - **技能附件（0.13.0）**：技能目录里的文件会列在编辑器和技能索引里。
 
 未完成 / 下一步：

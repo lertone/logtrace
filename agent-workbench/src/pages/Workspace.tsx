@@ -24,6 +24,7 @@ import {
   readWorkspaceHidden,
   readWorkspaceSeen,
 } from "../lib/workspace-prefs";
+import { projectChatTime, readRecentChatProjects } from "../lib/recent-projects";
 
 const AGENTS = [
   { id: "claude-code", label: "Claude Code" },
@@ -151,11 +152,19 @@ export function Workspace({
     }
   }, [open, focusSession, sessions]);
 
+  // 新建会话的项目下拉：刚聊过的项目排最前，并作为默认选项。
+  const orderedProjects = useMemo(() => {
+    const chats = readRecentChatProjects();
+    return [...snapshot.projects].sort(
+      (a, b) => projectChatTime(b, chats) - projectChatTime(a, chats),
+    );
+  }, [snapshot.projects]);
+
   useEffect(() => {
     if (!open) return;
-    const project = snapshot.projects[0]?.path ?? "";
+    const project = orderedProjects[0]?.path ?? snapshot.projects[0]?.path ?? "";
     setNewProject((current) => current || project);
-  }, [open, snapshot.projects]);
+  }, [open, snapshot.projects, orderedProjects]);
 
   const titleOf = (session: AgentSession) => alias[session.id] || prettyTitle(session.title);
   const isUnread = (session: AgentSession) =>
@@ -422,7 +431,7 @@ export function Workspace({
           <div className="workspace-new">
             <strong>新建会话</strong>
             <select value={newProject} onChange={(event) => setNewProject(event.target.value)}>
-              {snapshot.projects.map((project) => (
+              {orderedProjects.map((project) => (
                 <option key={project.id} value={project.path}>
                   {project.name}
                 </option>

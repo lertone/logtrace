@@ -1,6 +1,6 @@
 {
   "name": "mobile-app",
-  "version": "0.13.5",
+  "version": "0.13.6",
   "main": "index.js",
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
