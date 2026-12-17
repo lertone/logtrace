@@ -231,9 +231,13 @@ async function replayPending(
       if (isLocalId(target)) throw new Error('本地待办尚未同步');
       await client.stopTodo(target);
       return;
-    case 'delete_entry':
-      await client.deleteEntry(action.entryId);
+    }
+    case 'delete_entry': {
+      // 旧版队列可能先 capture 再 delete 同一个本地 id：映射到真实 id 后补删。
+      const target = resolve(action.entryId);
+      if (!isLocalId(target)) await client.deleteEntry(target);
       return;
+    }
     case 'persona_assign':
       await client.assignPersona(action.agentId, action.poolId);
       return;
@@ -252,6 +256,20 @@ async function replayPending(
   }
 }
 
+/// 4xx（除未授权/超时/限流）说明这条动作本身已经不可能成功——例如目标项目或
+/// 待办已被删除——继续留在队列里只会让「待同步」永远清不掉，直接丢弃即可。
+function isPermanentReplayError(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return (
+    typeof status === 'number' &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 401 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
 /// Typography lives in its own context so the ~150 Text nodes in the app do
 /// not re-render every time the desktop pushes a new snapshot.
@@ -268,6 +286,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [lastSync, setLastSync] = useState<number | null>(null);
   const [activeUrl, setActiveUrl] = useState('');
   const [pending, setPending] = useState<PendingAction[]>([]);
+  const [chatRecent, setChatRecent] = useState<ChatRecentMap>({});
   const [hosts, setHosts] = useState<HostProfile[]>([]);
   const [activeHostId, setActiveHostId] = useState('');
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
@@ -280,10 +299,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const snapshotRef = useRef<Snapshot | null>(null);
   const pendingRef = useRef<PendingAction[]>([]);
   const flushing = useRef(false);
+  const onlineRef = useRef(false);
+  const [flushTick, setFlushTick] = useState(0);
+
+  useEffect(() => {
+    onlineRef.current = online;
+  }, [online]);
 
   // 通知权限只在启动时申请一次（Android 13+ 需要运行时授权）。
   useEffect(() => {
     void ensureNotifications();
+  }, []);
+
+  // 把手机的真实设备名称告诉桌面端，让电脑上能认出是哪台手机（旧配对也会自动更新）。
+  useEffect(() => {
+    void resolveDeviceName().then(setReportedDeviceName);
   }, []);
 
   // Agent 会话进行中：把状态推到系统状态栏 / 刘海区的常驻通知（Android 16 Live Updates 风格，
@@ -293,21 +323,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const ongoing = (
         NativeModules as unknown as {
-          LogTraceOngoing?: { update?: (count: number, text: string | null) => void };
+          LogTraceOngoing?: {
+            update?: (
+              count: number,
+              text: string | null,
+              sessionId?: string | null,
+              agentId?: string | null,
+            ) => void;
+          };
         }
       ).LogTraceOngoing;
       if (!ongoing?.update) return;
       const runs = snapshot?.chatRuns ?? [];
       if (runs.length === 0) {
-        ongoing.update(0, null);
+        ongoing.update(0, null, null, null);
         return;
       }
-      const latest = runs[0]?.text?.trim().replace(/\s+/g, ' ').slice(0, 60) ?? '';
+      const primary = runs[0];
+      const latest = primary?.text?.trim().replace(/\s+/g, ' ').slice(0, 60) ?? '';
       const fallback =
         runs.length > 1
           ? `${runs.length} 个会话正在回复`
-          : `${runs[0]?.agentId || 'Agent'} 正在回复`;
-      ongoing.update(runs.length, latest || fallback);
+          : `${primary?.agentId || 'Agent'} 正在回复`;
+      // 带上会话 id，点状态栏胶囊直接进入这场对话，而不是只打开 App。
+      ongoing.update(
+        runs.length,
+        latest || fallback,
+        primary?.sessionId ?? '',
+        primary?.agentId ?? '',
+      );
     } catch {
       // 原生模块不可用时忽略（旧安装包或非 Android 环境）。
     }
@@ -343,36 +387,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const queueAction = useCallback((action: PendingInput) => {
-    const existing = pendingRef.current;
-    // A note/todo that only exists on the phone has no server id yet. Deleting
-    // it offline should cancel the queued capture instead of queueing an id the
-    // desktop will never know.
-    if (
-      (action.kind === 'delete_entry' && action.entryId.startsWith('local-')) ||
-      (action.kind === 'note_status' && action.noteId.startsWith('local-')) ||
-      ((action.kind === 'todo_status' || action.kind === 'run' || action.kind === 'stop') &&
-        action.todoId.startsWith('local-todo-'))
-    ) {
-      const target =
-        action.kind === 'delete_entry'
-          ? action.entryId
-          : action.kind === 'note_status'
-            ? action.noteId
-            : action.todoId;
-      const kept = existing.filter(
-        (item) => !(item.kind === 'capture' && item.localId === target),
-      );
-      pendingRef.current = kept;
-      setPending(kept);
-      void writePending(kept);
-      return;
-    }
-    const saved = {
-      ...action,
-      id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      at: Date.now(),
-    } as PendingAction;
-    const next = [...existing, saved];
+    const next = mergePendingActions(pendingRef.current, action);
     pendingRef.current = next;
     setPending(next);
     void writePending(next);
