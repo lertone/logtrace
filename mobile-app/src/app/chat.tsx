@@ -103,6 +103,14 @@ function splitToolNoise(text: string): { visible: string; hidden: number } {
   return { visible: cleaned, hidden };
 }
 
+/** 把底层模型的英文报错翻译成能看懂、能处理的中文提示。 */
+function friendlyChatError(raw: string): string {
+  if (/Exceeded limit on max bytes to request body|BadRequest\.TooLarge|16777216/i.test(raw)) {
+    return '这条会话的上下文太大了（历史消息、图片或工具输出累计超过模型 16MB 的请求体上限），模型服务拒绝了本次请求。请新建对话或切换模型后重试。';
+  }
+  return raw;
+}
+
 const ChatMessageRow = memo(function ChatMessageRow({
   message,
   agent,
@@ -127,50 +135,52 @@ const ChatMessageRow = memo(function ChatMessageRow({
   );
   const shown = raw ? message.text : noise.visible;
   return (
-    <View
-      style={[
-        styles.bubble,
-        isUser
-          ? { backgroundColor: palette.accentSoft, borderColor: palette.accent }
-          : { backgroundColor: palette.surface2, borderColor: palette.border },
-      ]}
-    >
-      <View style={styles.bubbleMeta}>
-        <Text style={{ color: palette.faint, fontSize: 9.5 }}>
-          {isUser ? '我' : agent}
-        </Text>
-        <Pressable onPress={() => onCopy(message.text)} hitSlop={8}>
-          <Ionicons name="copy-outline" size={12} color={palette.faint} />
-        </Pressable>
-      </View>
-      {noise.hidden > 0 ? (
-        <Pressable onPress={() => setRaw((value) => !value)} hitSlop={6}>
-          <Text style={{ color: palette.accent, fontSize: 9.5, marginBottom: 4 }}>
-            {raw ? '收起命令行/工具输出' : `已折叠 ${noise.hidden} 行命令行/工具输出，点此展开`}
+    <View style={[styles.msgRow, isUser ? styles.msgRowUser : styles.msgRowAgent]}>
+      <View
+        style={[
+          styles.bubble,
+          isUser
+            ? { backgroundColor: palette.accentSoft, borderColor: palette.accent }
+            : { backgroundColor: palette.surface2, borderColor: palette.border },
+        ]}
+      >
+        <View style={styles.bubbleMeta}>
+          <Text style={{ color: palette.faint, fontSize: 9.5 }}>
+            {isUser ? '我' : agent}
           </Text>
-        </Pressable>
-      ) : null}
-      {shown ? (
-        <MessageBody text={shown} color={palette.text} />
-      ) : (
-        <Text style={{ color: palette.faint, fontSize: 11.5 }}>（工具执行记录已折叠）</Text>
-      )}
-      {artifacts.length > 0 ? (
-        <View style={styles.artifacts}>
-          {artifacts.map((path) => (
-            <Pressable
-              key={path}
-              onPress={() => onArtifact(fileBaseName(path), path)}
-              style={[styles.artifact, { borderColor: palette.border }]}
-            >
-              <Ionicons name="document-outline" size={12} color={palette.muted} />
-              <Text numberOfLines={1} style={{ color: palette.text, fontSize: 10.5 }}>
-                {fileBaseName(path)}
-              </Text>
-            </Pressable>
-          ))}
+          <Pressable onPress={() => onCopy(message.text)} hitSlop={8}>
+            <Ionicons name="copy-outline" size={12} color={palette.faint} />
+          </Pressable>
         </View>
-      ) : null}
+        {noise.hidden > 0 ? (
+          <Pressable onPress={() => setRaw((value) => !value)} hitSlop={6}>
+            <Text style={{ color: palette.accent, fontSize: 9.5, marginBottom: 4 }}>
+              {raw ? '收起命令行/工具输出' : `已折叠 ${noise.hidden} 行命令行/工具输出，点此展开`}
+            </Text>
+          </Pressable>
+        ) : null}
+        {shown ? (
+          <MessageBody text={shown} color={palette.text} />
+        ) : (
+          <Text style={{ color: palette.faint, fontSize: 11.5 }}>（工具执行记录已折叠）</Text>
+        )}
+        {artifacts.length > 0 ? (
+          <View style={styles.artifacts}>
+            {artifacts.map((path) => (
+              <Pressable
+                key={path}
+                onPress={() => onArtifact(fileBaseName(path), path)}
+                style={[styles.artifact, { borderColor: palette.border }]}
+              >
+                <Ionicons name="document-outline" size={12} color={palette.muted} />
+                <Text numberOfLines={1} style={{ color: palette.text, fontSize: 10.5 }}>
+                  {fileBaseName(path)}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 });
@@ -346,6 +356,7 @@ export default function ChatScreen() {
     desktopRunId.current = next;
     if (next) {
       setBusy(true);
+      setError('');
       if (run?.text && run.text !== streamRef.current) {
         streamRef.current = run.text;
         setStreamText(run.text);
