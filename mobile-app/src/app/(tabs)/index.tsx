@@ -191,61 +191,56 @@ export default function OverviewScreen() {
         },
       ],
     }));
-    api
-      .setNoteStatus(note.id, nextDone)
-      .then(() => refresh(true))
-      .catch((e) => {
-        patchSnapshot((current) => ({
-          ...current,
-          entries: current.entries.filter((entry) => entry.id !== optimisticId),
-        }));
-        show(e instanceof Error ? e.message : String(e), 'error');
-      });
+    queueAction({ kind: 'note_status', noteId: note.id, done: nextDone });
+    show(
+      online ? (nextDone ? '已标记完成' : '已恢复未完成') : '已离线标记，联网后同步',
+      'ok',
+    );
   };
 
-  const removeNote = async (note: LedgerEntry) => {
-    if (!api) return;
-    if (!online) {
-      patchSnapshot((current) => ({
-        ...current,
-        entries: current.entries.filter((entry) => entry.id !== note.id),
-      }));
-      queueAction({ kind: 'delete_entry', entryId: note.id });
-      show('已离线删除，联网后同步', 'ok');
-      return;
-    }
-    // 删除立即生效，后台再同步电脑；失败时放回原位。
-    const index = snapshot.entries.findIndex((entry) => entry.id === note.id);
+  const removeNote = (note: LedgerEntry) => {
     patchSnapshot((current) => ({
       ...current,
-      entries: current.entries.filter((entry) => entry.id !== note.id),
+      entries: current.entries.filter(
+        (entry) =>
+          entry.id !== note.id &&
+          !(entry.id.startsWith('local-status-') && String(entry.todoId) === note.id),
+      ),
     }));
     setDeletedNote(note);
-    show('速记已删除，可撤销', 'ok');
-    api
-      .deleteEntry(note.id)
-      .then(() => refresh(true))
-      .catch((e) => {
-        patchSnapshot((current) => {
-          if (current.entries.some((entry) => entry.id === note.id)) return current;
-          const next = [...current.entries];
-          next.splice(Math.max(0, Math.min(index, next.length)), 0, note);
-          return { ...current, entries: next };
-        });
-        setDeletedNote((current) => (current?.id === note.id ? null : current));
-        show(e instanceof Error ? e.message : String(e), 'error');
-      });
+    queueAction({ kind: 'delete_entry', entryId: note.id });
+    show(online ? '速记已删除，可撤销' : '已离线删除，可撤销', 'ok');
   };
 
   const undoRemoveNote = async () => {
-    if (!api || !deletedNote) return;
+    if (!deletedNote) return;
     const target = deletedNote;
     patchSnapshot((current) => {
       if (current.entries.some((entry) => entry.id === target.id)) return current;
-      return { ...current, entries: [...current.entries, target] };
+      const restored = [...current.entries];
+      const at = restored.findIndex((entry) => (entry.timestamp || '') < (target.timestamp || ''));
+      restored.splice(at < 0 ? restored.length : at, 0, target);
+      return { ...current, entries: restored };
     });
     setDeletedNote(null);
     show('速记已恢复', 'ok');
+    if (target.id.startsWith('local-')) {
+      // 这条还没同步过：原来排队的 capture 被撤销删除了，重新排队即可。
+      queueAction({
+        kind: 'capture',
+        projectId: '',
+        content: target.content || target.summary || target.message || '',
+        noteKind: 'quick_note',
+        localId: target.id,
+      });
+      return;
+    }
+    if (pending.some((action) => action.kind === 'delete_entry' && action.entryId === target.id)) {
+      // 删除还没发出去：直接从队列撤销。
+      discardPending((action) => action.kind === 'delete_entry' && action.entryId === target.id);
+      return;
+    }
+    if (!api) return;
     api
       .restoreEntry(target)
       .then(() => refresh(true))
@@ -275,7 +270,7 @@ export default function OverviewScreen() {
             <Text style={{ color: palette.warn, fontSize: 12 }}>{error}</Text>
           </Card>
         ) : null}
-        {pending.length > 0 ? (
+        {!online && pending.length > 0 ? (
           <Card style={{ marginTop: 10, borderColor: palette.warn }}>
             <Text style={{ color: palette.warn, fontSize: 11.5 }}>
               离线保存了 {pending.length} 条，联网后会自动同步
@@ -317,13 +312,13 @@ export default function OverviewScreen() {
         <View style={styles.statGrid}>
           <Stat
             compact
-            label="网关 Token"
-            value={fmtTokens(gatewayTokens)}
+            label="总 Token"
+            value={fmtTokens(gatewayTokens + nativeTokens)}
             foot={
               nativeTokens > 0
                 ? `网关 ${fmtTokens(gatewayTokens)} + 原生日志 ${fmtTokens(nativeTokens)}`
                 : gatewayTokens > 0
-                  ? '真实经过本机网关的调用'
+                  ? `网关 ${fmtTokens(gatewayTokens)} · 真实经过本机网关`
                   : '还没有经过网关的请求'
             }
             icon="flash-outline"
@@ -374,7 +369,7 @@ export default function OverviewScreen() {
               <Text style={[styles.notesTitle, { color: palette.text }]}>速记备忘录</Text>
               <Text style={[styles.notesSub, { color: palette.muted }]}>
                 Log Trace · 速记 {notes.length}
-                {pending.length > 0 ? ` · ${pending.length} 条待同步` : ''}
+                {!online && pending.length > 0 ? ` · ${pending.length} 条待同步` : ''}
               </Text>
             </View>
             <View style={[styles.notesBadge, { backgroundColor: palette.accentSoft }]}>
@@ -464,7 +459,6 @@ export default function OverviewScreen() {
                           id: note.id,
                           attachments: note.attachments ?? [],
                           onSave: async (text) => {
-                            if (!api) throw new Error('还没有连接桌面端');
                             patchSnapshot((current) => ({
                               ...current,
                               entries: current.entries.map((entry) =>
@@ -473,13 +467,8 @@ export default function OverviewScreen() {
                                   : entry,
                               ),
                             }));
-                            try {
-                              await api.editNote(note.id, text);
-                            } catch (e) {
-                              void refresh(true);
-                              throw e;
-                            }
-                            void refresh(true);
+                            queueAction({ kind: 'note_edit', noteId: note.id, content: text });
+                            show(online ? '已保存' : '已离线保存修改，联网后同步', 'ok');
                           },
                         })
                       }
@@ -512,7 +501,7 @@ export default function OverviewScreen() {
               })}
             </View>
           )}
-          {deletedNote && online ? (
+          {deletedNote ? (
             <View
               style={[
                 styles.noteItem,
@@ -607,15 +596,8 @@ function BrandHeader({
       >
         <Ionicons name="sparkles-outline" size={11} color={palette.text} />
         <Text style={{ color: palette.text, fontSize: 10.5, fontWeight: '700' }}>Agent</Text>
-        {unread > 0 ? (
-          <View style={[styles.agentBadge, { backgroundColor: palette.accent }]}>
-            <Text style={{ color: palette.accentText, fontSize: 8.5, fontWeight: '800' }}>
-              {unread > 99 ? '99+' : unread}
-            </Text>
-          </View>
-        ) : null}
       </Pressable>
-      <ConversationsButton size={15} style={{ width: 30, height: 30 }} />
+      <ConversationsButton size={15} style={{ width: 30, height: 30 }} badge={unread} />
     </View>
   );
 }
