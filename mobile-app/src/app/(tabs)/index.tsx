@@ -606,14 +606,6 @@ const styles = StyleSheet.create({
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
   brandName: { fontSize: 15.5, fontWeight: '700' },
   brandMeta: { fontSize: 10.5, marginTop: 1 },
-  agentBadge: {
-    minWidth: 15,
-    height: 15,
-    paddingHorizontal: 3,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   connPill: {
     flexDirection: 'row',
     alignItems: 'center',

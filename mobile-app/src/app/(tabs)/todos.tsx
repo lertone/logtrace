@@ -82,16 +82,6 @@ export default function TodosScreen() {
         show(isLocal ? '这条待办还没同步，联网后才能执行' : '已记录，联网后自动执行', 'ok');
         return;
       }
-      if (action === 'done' && isLocal) {
-        patchSnapshot((current) => ({
-          ...current,
-          todos: current.todos.filter((item) => item.id !== todo.id),
-        }));
-        // Cancels the queued capture instead of leaving an orphan todo.
-        queueAction({ kind: 'delete_entry', entryId: todo.id });
-        show('已移除未同步的待办', 'ok');
-        return;
-      }
       const status = action === 'stop' ? 'failed' : action === 'done' ? 'done' : 'open';
       patchSnapshot((current) => ({
         ...current,
@@ -99,10 +89,9 @@ export default function TodosScreen() {
           item.id === todo.id ? { ...item, status, updatedAt: new Date().toISOString() } : item,
         ),
       }));
-      if (!isLocal) {
-        if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
-        else queueAction({ kind: 'todo_status', todoId: todo.id, status });
-      }
+      // 本地待办也照样入队：回放 capture 拿到真实 id 后会自动映射这条状态动作。
+      if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
+      else queueAction({ kind: 'todo_status', todoId: todo.id, status });
       show('已离线记录，联网后同步', 'ok');
       return;
     }
@@ -141,15 +130,22 @@ export default function TodosScreen() {
       if (action === 'open') await api.setTodoStatus(todo.id, 'open');
       void refresh(true);
     } catch (e) {
-      patchSnapshot((current) => ({
-        ...current,
-        todos: current.todos.map((item) =>
-          item.id === todo.id
-            ? { ...item, status: todo.status, updatedAt: todo.updatedAt }
-            : item,
-        ),
-      }));
-      show(e instanceof Error ? e.message : String(e), 'error');
+      if (action !== 'run') {
+        // 断网瞬间（online 可能还没翻成 false）：保留本地状态并排队，联网后补发。
+        if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
+        else queueAction({ kind: 'todo_status', todoId: todo.id, status: optimisticStatus });
+        show('网络不稳定，已先记录，联网后自动同步', 'ok');
+      } else {
+        patchSnapshot((current) => ({
+          ...current,
+          todos: current.todos.map((item) =>
+            item.id === todo.id
+              ? { ...item, status: todo.status, updatedAt: todo.updatedAt }
+              : item,
+          ),
+        }));
+        show(e instanceof Error ? e.message : String(e), 'error');
+      }
     } finally {
       setBusyId('');
     }
@@ -186,7 +182,7 @@ export default function TodosScreen() {
             </View>
             <ConversationsButton />
           </View>
-          {pending.length > 0 ? (
+          {!online && pending.length > 0 ? (
             <Text style={{ color: palette.warn, fontSize: 10.5, marginTop: 6 }}>
               离线保存了 {pending.length} 条，联网后自动同步
             </Text>
