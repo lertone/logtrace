@@ -200,6 +200,116 @@ pub struct AppUpdate {
 
 /// 自动更新只允许从自有服务器或本仓库的 Release 下载，避免被拼出任意 URL。
 const UPDATE_PREFIX: &str = "https://github.com/lertone/logtrace/releases/download/";
+const OFFICIAL_SITE_URL: &str = "http://139.196.193.188/logtrace/#download";
+
+/// 构建时注入的公共中继地址与更新服务器同源（例如 https://host:8443/relay → https://host:8443）。
+fn update_server_origin() -> Option<String> {
+    let raw = crate::DEFAULT_RELAY_BASE.trim().trim_end_matches('/');
+    let (scheme, rest) = if let Some(rest) = raw.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = raw.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return None;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// 官方更新服务器使用私有 CA，与公共中继共用构建时注入的证书。
+fn update_ca() -> Option<reqwest::Certificate> {
+    let raw = option_env!("LOGTRACE_RELAY_CA_B64")?.trim();
+    let pem = B64.decode(raw).ok()?;
+    let text = String::from_utf8(pem).ok()?;
+    reqwest::Certificate::from_pem(text.as_bytes()).ok()
+}
+
+fn update_client(timeout: std::time::Duration) -> Result<reqwest::blocking::Client, String> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .user_agent(format!("LogTrace/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(timeout);
+    if let Some(cert) = update_ca() {
+        builder = builder.add_root_certificate(cert);
+    }
+    builder.build().map_err(|e| format!("创建请求失败：{e}"))
+}
+
+fn safe_asset_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 120
+        && name.ends_with("-x64-setup.exe")
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
+fn trusted_installer_url(url: &str) -> bool {
+    if url.starts_with(UPDATE_PREFIX) && url.ends_with(".exe") {
+        return true;
+    }
+    let Some(origin) = update_server_origin() else {
+        return false;
+    };
+    let prefix = format!("{origin}/app/");
+    match url.strip_prefix(&prefix) {
+        Some(name) => {
+            !name.is_empty()
+                && !name.contains('/')
+                && !name.contains('\\')
+                && name.ends_with("-x64-setup.exe")
+        }
+        None => false,
+    }
+}
+
+/// 读取自有服务器上的最新版本清单（最新版配置在网站同目录的 `app/latest.json`）。
+fn fetch_server_update() -> Result<AppUpdate, String> {
+    let origin = update_server_origin().ok_or_else(|| "未配置官方更新服务器".to_string())?;
+    let client = update_client(std::time::Duration::from_secs(12))?;
+    let response = client
+        .get(format!("{origin}/app/latest.json"))
+        .header("Cache-Control", "no-cache")
+        .send()
+        .map_err(|e| format!("连接更新服务器失败：{e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "更新服务器返回 HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    let value: serde_json::Value = response
+        .json()
+        .map_err(|e| format!("解析更新清单失败：{e}"))?;
+    let version = value
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let asset = value
+        .get("asset")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let sha256 = value
+        .get("sha256")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if version.is_empty() || !safe_asset_name(&asset) {
+        return Err("更新清单缺少版本号或安装包名称".to_string());
+    }
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let notes = match value.get("notes") {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
 
 fn version_parts(text: &str) -> Vec<u64> {
     text.trim()
