@@ -71,10 +71,9 @@ fn usage_tokens(value: &Value) -> i64 {
         .or_else(|| value.get("usage"));
     let Some(usage) = usage else { return 0 };
     let pick = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
-    pick("input_tokens")
-        + pick("output_tokens")
-        + pick("cache_creation_input_tokens")
-        + pick("cache_read_input_tokens")
+    // cache_read_input_tokens 是同一段上下文在后续轮次反复命中缓存，不是新消耗；
+    // 计入会话累计会把长对话放大成几百万 token，这里只统计实际新增的输入/输出。
+    pick("input_tokens") + pick("output_tokens") + pick("cache_creation_input_tokens")
 }
 
 fn text_of(value: &Value) -> Option<String> {

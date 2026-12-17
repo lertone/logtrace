@@ -381,10 +381,10 @@ export class CompanionApi {
     });
   }
 
-  chatPoll(runId: string, since: number) {
+  chatPoll(runId: string, since: number, waitMs = 0) {
     return this.request<{ events: ChatEvent[]; done: boolean }>(
       '/companion/v1/chat/poll',
-      { method: 'POST', body: JSON.stringify({ runId, since }) },
+      { method: 'POST', body: JSON.stringify({ runId, since, waitMs }) },
     );
   }
 

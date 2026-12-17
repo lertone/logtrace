@@ -203,6 +203,8 @@ export interface ChatRunView {
   agentId: string;
   sessionId: string;
   text: string;
+  /// 本轮用户消息，电脑端发起回复时手机端先对齐显示用户气泡。
+  prompt?: string;
   /// 是否有远程事件缓冲区，重进对话页可以继续拉取。
   remote?: boolean;
 }

@@ -368,10 +368,17 @@ export default function ChatScreen() {
       streamRef.current = '';
       setStreamText('');
       if (!active.source) return;
-      void api
-        .sessionMessages(active.agentId, active.id, active.source, 300)
-        .then(setMessages)
-        .catch(() => {});
+      const targetId = active.id;
+      // 给 CLI 一点时间把本轮消息和回复落盘，再重读历史，保证两端内容一致。
+      setTimeout(() => {
+        if (activeRef.current?.id !== targetId) return;
+        void api
+          .sessionMessages(active.agentId, active.id, active.source, 300)
+          .then((list) => {
+            if (activeRef.current?.id === targetId) setMessages(list);
+          })
+          .catch(() => {});
+      }, 120);
     }
   }, [running, active, api]);
 
@@ -440,7 +447,7 @@ export default function ChatScreen() {
         }
         setBusy(true);
         if (run.remote) {
-          timerRef.current = setTimeout(() => void poll(), 250);
+          timerRef.current = setTimeout(() => void poll(), 40);
         }
       }
     } catch (e) {
@@ -526,7 +533,8 @@ export default function ChatScreen() {
     const state = runRef.current;
     if (!state || !api) return;
     try {
-      const result = await api.chatPoll(state.runId, state.since);
+      // 长轮询最多等 700ms，有新正文/工具事件时服务端会立刻唤醒返回。
+      const result = await api.chatPoll(state.runId, state.since, 700);
       // 等待期间用户切到了别的会话/新建对话：这轮进度不再写进当前界面。
       if (runRef.current !== state) return;
       state.since += result.events.length;
@@ -546,7 +554,7 @@ export default function ChatScreen() {
           toolsRef.current = [...toolsRef.current, event.text];
           setTools(toolsRef.current);
         } else if (event.kind === 'error') {
-          setError(event.text);
+          setError(friendlyChatError(event.text));
         }
       }
       if (result.done) {
@@ -588,10 +596,10 @@ export default function ChatScreen() {
         });
         return;
       }
-      timerRef.current = setTimeout(() => void poll(), 450);
+      timerRef.current = setTimeout(() => void poll(), 20);
     } catch (e) {
       if (runRef.current !== state) return;
-      setError(e instanceof Error ? e.message : String(e));
+      setError(friendlyChatError(e instanceof Error ? e.message : String(e)));
       setBusy(false);
       stopPolling();
     }
@@ -631,7 +639,7 @@ export default function ChatScreen() {
         return;
       }
       runRef.current = { runId, since: 0 };
-      timerRef.current = setTimeout(() => void poll(), 350);
+      timerRef.current = setTimeout(() => void poll(), 30);
       // 立刻把这条会话排到最前，退出对话后抽屉/项目列表能一眼找到。
       const nowIso = new Date().toISOString();
       setActive((prev) =>
@@ -645,7 +653,7 @@ export default function ChatScreen() {
     } catch (e) {
       if (activeRef.current?.id !== target.id) return;
       setBusy(false);
-      const message = e instanceof Error ? e.message : String(e);
+      const message = friendlyChatError(e instanceof Error ? e.message : String(e));
       setError(message);
       show(message, 'error');
     }
@@ -990,6 +998,15 @@ export default function ChatScreen() {
     );
   }
 
+  // 电脑端发起的回复：历史里还没有这条用户消息时，先用 prompt 对齐显示用户气泡。
+  const activeRun = running.get(`${active.agentId}:${active.id}`);
+  const desktopRun = activeRun && !activeRun.remote ? activeRun : null;
+  const remotePrompt = desktopRun?.prompt?.trim() ?? '';
+  const lastMessage = messages[messages.length - 1];
+  const showRemotePrompt =
+    Boolean(remotePrompt) &&
+    !(lastMessage && lastMessage.role === 'user' && lastMessage.text.trim() === remotePrompt);
+
   return (
     <KeyboardAvoidingView
       style={[styles.flex, { backgroundColor: palette.bg }]}
@@ -1016,7 +1033,7 @@ export default function ChatScreen() {
             {active.agent}
             {active.project ? ` · ${active.project}` : ''}
             {baseTokens + usage.input + usage.output > 0
-              ? ` · 累计 ${formatTokens(baseTokens + usage.input + usage.output)} tok`
+              ? ` · 本对话 ${formatTokens(baseTokens + usage.input + usage.output)} tok`
               : ''}
             {usage.input > 0 || usage.output > 0
               ? `（本次 ${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out）`
@@ -1055,11 +1072,25 @@ export default function ChatScreen() {
         )}
         ListFooterComponent={
           <>
+            {showRemotePrompt ? (
+              <ChatMessageRow
+                message={{ role: 'user', text: remotePrompt }}
+                agent={active.agent}
+                cwd={active.cwd}
+                palette={palette}
+                onCopy={copyText}
+                onArtifact={openArtifact}
+              />
+            ) : null}
             {(streamText || busy) && (
               <View
                 style={[
                   styles.bubble,
-                  { backgroundColor: palette.surface2, borderColor: palette.border },
+                  {
+                    alignSelf: 'flex-start',
+                    backgroundColor: palette.surface2,
+                    borderColor: palette.border,
+                  },
                 ]}
               >
                 {tools.length > 0 && (
@@ -1514,12 +1545,15 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderBottomWidth: 1,
   },
+  msgRow: { width: '100%', alignItems: 'flex-start' },
+  msgRowUser: { alignItems: 'flex-end' },
+  msgRowAgent: { alignItems: 'flex-start' },
   bubble: {
     borderWidth: 1,
     borderRadius: radius.md,
     paddingHorizontal: 12,
     paddingVertical: 9,
-    maxWidth: '100%',
+    maxWidth: '90%',
   },
   tools: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 },
   codeBlock: {

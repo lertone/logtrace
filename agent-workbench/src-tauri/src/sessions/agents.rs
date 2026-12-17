@@ -614,10 +614,12 @@ pub(super) fn scan_opencode_db(
         }
     }
     // OpenCode/ZCode keep per-session token counters. Missing columns in older
-    // schemas simply fall back to 0.
+    // schemas simply fall back to 0. `tokens_cache_read` repeats the same cached
+    // context on every turn, so it is excluded from the session's consumption;
+    // otherwise a long conversation reads as millions of tokens.
     let mut tokens_map: HashMap<String, i64> = HashMap::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT id, COALESCE(tokens_input,0)+COALESCE(tokens_output,0)+COALESCE(tokens_reasoning,0)+COALESCE(tokens_cache_read,0)+COALESCE(tokens_cache_write,0) FROM session",
+        "SELECT id, COALESCE(tokens_input,0)+COALESCE(tokens_output,0)+COALESCE(tokens_reasoning,0)+COALESCE(tokens_cache_write,0) FROM session",
     ) {
         if let Ok(rows) = stmt.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))

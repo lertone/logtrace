@@ -9784,6 +9784,39 @@ body.widget-body::before {
 }
 .island-input-row button:hover { transform: scale(1.04); }
 .island-input-row button:disabled { opacity: 0.35; }
+.island-input-row .island-attach {
+  background: rgba(255, 255, 255, 0.08);
+  color: #c9cecc;
+}
+.island-input-row .island-attach:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+.island-attachments { flex: 0 0 auto; }
+.island-attachments .attachment-chips { margin-top: 0; }
+.island-attachments .attachment-chip {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #cfd3d1;
+}
+.island-attachments .attachment-chip:hover {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.3);
+}
+.island-flash { flex: 0 0 auto; font-size: 10.5px; line-height: 1.45; color: #9aa09d; }
+.island-flash.ok { color: #7ee2a8; }
+.island-flash.error { color: #ff8b7b; }
+.island-detail-time { font-size: 11px; color: var(--text-3); margin-bottom: 8px; }
+.island-detail-attachments .attachment-chips { margin-top: 12px; }
+:root[data-theme="light"] .island-input-row .island-attach {
+  background: rgba(17, 24, 39, 0.06);
+  color: #4b5260;
+}
+:root[data-theme="light"] .island-attachments .attachment-chip {
+  background: rgba(17, 24, 39, 0.05);
+  border-color: rgba(17, 24, 39, 0.1);
+  color: #4b5260;
+}
 .island-list {
   flex: 1;
   min-height: 0;
