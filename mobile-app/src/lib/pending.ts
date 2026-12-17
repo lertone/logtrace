@@ -203,7 +203,7 @@ export function applyPendingToSnapshot(snapshot: Snapshot, pending: PendingActio
     if (action.noteKind === 'quick_note') {
       if (entryIds.has(id)) continue;
       entryIds.add(id);
-      entries.push({
+      localEntries.push({
         id,
         kind: 'quick_note',
         timestamp: at,
@@ -221,7 +221,7 @@ export function applyPendingToSnapshot(snapshot: Snapshot, pending: PendingActio
       if (todoIds.has(id)) continue;
       todoIds.add(id);
       const project = snapshot.projects.find((item) => item.id === action.projectId);
-      todos.push({
+      localTodos.push({
         id,
         project: project?.name ?? '',
         content: action.content,
@@ -230,15 +230,80 @@ export function applyPendingToSnapshot(snapshot: Snapshot, pending: PendingActio
         updatedAt: at,
         source: 'user',
         ready: true,
-        attachments: [],
+        attachments: (action.attachments ?? []).map((path) => ({
+          name: path.split(/[\\/]/).pop() || path,
+          path,
+          mime: '',
+          size: 0,
+          kind: 'file',
+        })),
       });
     }
   }
+  localEntries.reverse();
+  localTodos.reverse();
 
-  if (entries.length === 0 && todos.length === 0) return snapshot;
-  return {
-    ...snapshot,
-    entries: [...entries, ...snapshot.entries],
-    todos: [...todos, ...snapshot.todos],
-  };
+  const editMap = new Map<string, string>();
+  for (const action of pending) {
+    if (action.kind === 'note_edit') editMap.set(action.noteId, action.content);
+  }
+  const mergedEntries = [...localEntries, ...entries].map((entry) => {
+    const text = editMap.get(entry.id);
+    return text === undefined
+      ? entry
+      : { ...entry, summary: text, content: text, message: text };
+  });
+  const statusMap = new Map<string, { done: boolean; at: number }>();
+  for (const action of pending) {
+    if (action.kind === 'note_status') {
+      statusMap.set(action.noteId, { done: action.done, at: action.at });
+    }
+  }
+  for (const [noteId, value] of statusMap) {
+    mergedEntries.push({
+      id: `local-status-${noteId}-${value.at}`,
+      kind: 'note_update',
+      timestamp: new Date(value.at).toISOString(),
+      project: '',
+      agent: '',
+      summary: '',
+      versionTag: '',
+      filesTouched: [],
+      nextStep: '',
+      message: '',
+      content: '',
+      source: 'phone-offline',
+      todoId: noteId,
+      status: value.done ? 'done' : 'open',
+    });
+  }
+
+  const todoStatus = new Map<string, { status: TodoStatus; at: number }>();
+  for (const action of pending) {
+    if (action.kind === 'todo_status') {
+      todoStatus.set(action.todoId, { status: action.status, at: action.at });
+    } else if (action.kind === 'stop') {
+      todoStatus.set(action.todoId, { status: 'failed', at: action.at });
+    } else if (action.kind === 'run') {
+      todoStatus.set(action.todoId, { status: 'doing', at: action.at });
+    }
+  }
+  todos = [...localTodos, ...todos].map((todo) => {
+    const overlay = todoStatus.get(todo.id);
+    return overlay
+      ? { ...todo, status: overlay.status, updatedAt: new Date(overlay.at).toISOString() }
+      : todo;
+  });
+
+  if (
+    localEntries.length === 0 &&
+    localTodos.length === 0 &&
+    editMap.size === 0 &&
+    statusMap.size === 0 &&
+    todoStatus.size === 0 &&
+    deleteIds.size === 0
+  ) {
+    return snapshot;
+  }
+  return { ...snapshot, entries: mergedEntries, todos };
 }
