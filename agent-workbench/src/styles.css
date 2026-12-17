@@ -1005,6 +1005,74 @@ p {
 :root[data-theme="light"] .phone-presence-pop {
   box-shadow: 0 16px 40px rgba(15, 23, 42, 0.14);
 }
+.phone-presence-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-bottom: 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.phone-presence-pop-head strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.phone-presence-state {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.phone-presence-rows {
+  display: flex;
+  flex-direction: column;
+}
+.phone-presence-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  font-size: 11.5px;
+  border-bottom: 1px solid var(--border);
+}
+.phone-presence-row:last-child {
+  border-bottom: none;
+}
+.phone-presence-row span {
+  color: var(--text-3);
+  flex: none;
+}
+.phone-presence-row strong {
+  color: var(--text);
+  font-weight: 600;
+  text-align: right;
+  word-break: break-all;
+}
+.phone-presence-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.phone-presence-manage {
+  flex: 1;
+  justify-content: center;
+}
+.phone-presence-danger {
+  flex: none;
+  justify-content: center;
+  color: var(--danger);
+}
+.phone-presence-danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger-soft);
 }
 
 .content {

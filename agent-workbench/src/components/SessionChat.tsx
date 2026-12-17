@@ -24,6 +24,7 @@ import type {
 } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { copyText } from "../lib/format";
+import { markProjectChatted } from "../lib/recent-projects";
 import { extractArtifacts, fileBaseName, fileParent } from "../lib/artifacts";
 import { AgentIcon } from "./AgentIcon";
 import { useAttachmentIntake } from "./Attachments";
@@ -185,6 +186,7 @@ export function SessionChat({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const runRef = useRef<string | null>(null);
   const awaitingRef = useRef(false);
+  const sessionKeyRef = useRef("");
   const streamRef = useRef("");
   // 本轮是否已经报过错：结束时如果一句话都没有，也能区分「失败」和「空回复」。
   const errorRef = useRef("");
@@ -235,13 +237,23 @@ export function SessionChat({
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    setHistory([]);
+    // 切换会话时清掉上一个会话残留的思考/流式状态，避免前一个项目的回复状态串过来；
+    // 原会话如果仍在后台跑，会通过 runs 快照重新显示为「回复中」。
+    sessionKeyRef.current = `${session.agentId}:${session.id}`;
+    runRef.current = null;
+    awaitingRef.current = false;
+    streamRef.current = "";
+    errorRef.current = "";
+    setRunId(null);
+    setPending(false);
+    setStreamText("");
+    setTools([]);
     setError("");
     setUsage({ input: 0, output: 0, cost: 0 });
     setBaseTokens(session.tokens ?? 0);
     setRate(0);
     setSessionId(session.id.startsWith("draft-") ? "" : session.id);
+    markProjectChatted(session.cwd || session.project);
     if (!session.source) {
       // 新建会话还没有落盘文件，历史为空。
       setLoading(false);
@@ -582,6 +594,7 @@ export function SessionChat({
     const text = input.trim();
     if ((!text && attachments.length === 0) || !supported || busy) return;
     const files = attachments;
+    const sendKey = sessionKeyRef.current;
     setError("");
     errorRef.current = "";
     setTools([]);
@@ -605,11 +618,14 @@ export function SessionChat({
         readOnly,
         attachments: files.length ? files : undefined,
       });
+      // 等待后端返回期间用户切到了别的会话：这轮继续在后台跑，别把状态写进新会话。
+      if (sessionKeyRef.current !== sendKey) return;
       if (!runRef.current && awaitingRef.current) {
         runRef.current = id;
         setRunId(id);
       }
     } catch (e) {
+      if (sessionKeyRef.current !== sendKey) return;
       awaitingRef.current = false;
       setPending(false);
       const message = errText(e);
