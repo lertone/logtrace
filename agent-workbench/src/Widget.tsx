@@ -300,10 +300,44 @@ export function Widget() {
                   : "记一条，可 Ctrl+V 粘贴图片/文件…"
               }
             />
-            <button onClick={() => void submit()} disabled={busy || !text.trim()} title="保存">
+            <button
+              type="button"
+              className="island-attach"
+              onClick={() => void pickFiles()}
+              disabled={busy || intake.importing}
+              title="添加附件（也可以直接 Ctrl+V 粘贴图片、文件路径或拖入）"
+            >
+              <Paperclip size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => void submit()}
+              disabled={
+                busy || intake.importing || (!text.trim() && attachments.length === 0)
+              }
+              title="保存"
+            >
               <Plus size={16} />
             </button>
           </div>
+
+          {attachments.length > 0 ? (
+            <div className="island-attachments">
+              <AttachmentChips
+                items={attachments}
+                onPreview={setPreview}
+                onRemove={(index) =>
+                  setAttachments((list) => list.filter((_, i) => i !== index))
+                }
+              />
+            </div>
+          ) : null}
+
+          {intake.importing ? (
+            <div className="island-flash">正在导入附件…</div>
+          ) : flash ? (
+            <div className={`island-flash ${flash.kind}`}>{flash.message}</div>
+          ) : null}
 
           <div className="island-list island-list-fill">
             {notes.length === 0 ? (
@@ -311,6 +345,7 @@ export function Widget() {
             ) : (
               notes.map((note) => {
                 const done = Boolean(doneState.get(note.id));
+                const count = note.attachments?.length ?? 0;
                 return (
                   <div
                     key={note.id}
@@ -327,15 +362,20 @@ export function Widget() {
                       className="island-note-body"
                       title={noteTitle(note)}
                       onClick={() =>
-                        openDetail(
-                          "速记详情",
-                          `${noteTitle(note)}\n\n${timeAgo(note.timestamp)}`,
-                          note.id,
-                        )
+                        openDetail({
+                          title: "速记详情",
+                          text: noteTitle(note),
+                          time: timeAgo(note.timestamp),
+                          noteId: note.id,
+                          attachments: note.attachments ?? [],
+                        })
                       }
                     >
                       <span>{noteTitle(note)}</span>
-                      <em>{timeAgo(note.timestamp)}</em>
+                      <em>
+                        {timeAgo(note.timestamp)}
+                        {count > 0 ? ` · ${count} 个附件` : ""}
+                      </em>
                     </button>
                   </div>
                 );
@@ -409,6 +449,9 @@ export function Widget() {
             </div>
           }
         >
+          {detail.time && !detailEditing ? (
+            <div className="island-detail-time">{detail.time}</div>
+          ) : null}
           {detailEditing ? (
             <textarea
               className="textarea"
@@ -420,8 +463,15 @@ export function Widget() {
           ) : (
             <div className="island-detail">{detail.text}</div>
           )}
+          {!detailEditing && detail.attachments && detail.attachments.length > 0 ? (
+            <div className="island-detail-attachments">
+              <AttachmentChips items={detail.attachments} onPreview={setPreview} />
+            </div>
+          ) : null}
         </Modal>
       )}
+
+      <AttachmentPreview item={preview} onClose={() => setPreview(null)} />
     </div>
   );
 }
