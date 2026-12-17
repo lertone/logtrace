@@ -25,15 +25,7 @@ type Kind = 'quick_note' | 'todo';
 export default function CaptureScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const {
-    snapshot,
-    palette,
-    api,
-    online,
-    refresh,
-    queueAction,
-    patchSnapshot,
-  } = useApp();
+  const { snapshot, palette, online, queueAction, patchSnapshot } = useApp();
   const { show } = useToast();
   const keyboard = useKeyboardHeight();
   const scrollRef = useRef<ScrollViewInstance | null>(null);
@@ -41,89 +33,32 @@ export default function CaptureScreen() {
   const [projectId, setProjectId] = useState('');
   const [text, setText] = useState('');
   const [files, setFiles] = useState<PickedAttachment[]>([]);
-  const [saving, setSaving] = useState(false);
+  const saving = false;
 
   const project = useMemo(
     () => snapshot?.projects.find((item) => item.id === projectId) ?? snapshot?.projects[0],
     [snapshot?.projects, projectId],
   );
 
-  if (!snapshot || !api) return <Loading label="正在读取本地数据…" />;
+  if (!snapshot) return <Loading label="正在读取本地数据…" />;
 
-  const submit = async () => {
+  // 离线优先：先写入本地快照并入队，联网后由 store 统一回放。
+  const submit = () => {
     const body = text.trim();
     if (!body) return;
     if (kind === 'todo' && !project) return;
-    if (!online) {
-      const now = new Date().toISOString();
-      const localId = kind === 'quick_note' ? `local-${Date.now()}` : `local-todo-${Date.now()}`;
-      if (kind === 'quick_note') {
-        patchSnapshot((current) => ({
-          ...current,
-          entries: [
-            {
-              id: localId,
-              kind: 'quick_note',
-              timestamp: now,
-              project: '',
-              agent: '',
-              summary: body,
-              versionTag: '',
-              filesTouched: [],
-              nextStep: '',
-              message: '',
-              content: body,
-              source: 'phone-offline',
-            },
-            ...current.entries,
-          ],
-        }));
-      } else if (project) {
-        patchSnapshot((current) => ({
-          ...current,
-          todos: [
-            {
-              id: localId,
-              project: project.name,
-              content: body,
-              attachments: files.map((item) => ({
-                name: item.name,
-                path: item.path,
-                mime: '',
-                size: 0,
-                kind: 'file',
-              })),
-              status: 'open',
-              createdAt: now,
-              updatedAt: now,
-              source: 'user',
-              ready: true,
-            },
-            ...current.todos,
-          ],
-        }));
-      }
-      queueAction({
-        kind: 'capture',
-        projectId: kind === 'todo' ? project?.id || '' : '',
-        content: body,
-        noteKind: kind,
-        localId,
-      });
-      show('已离线保存，联网后同步', 'ok');
-      router.back();
-      return;
-    }
-    // 先写入本地快照并立即返回，再在后台同步电脑端。
     const now = new Date().toISOString();
     const localId = kind === 'quick_note' ? `local-${Date.now()}` : `local-todo-${Date.now()}`;
-    const attachmentList = files.map((item) => ({
-      name: item.name,
-      path: item.path,
-      mime: '',
-      size: 0,
-      kind: 'file',
-    }));
+    const canAttach = online && files.length > 0;
+    const attachmentList = canAttach
+      ? files.map((item) => ({
+          name: item.name,
+          path: item.path,
+          mime: '',
+          size: 0,
+          kind: 'file',
+        }))
+      : [];
     if (kind === 'quick_note') {
       patchSnapshot((current) => ({
         ...current,
@@ -140,7 +75,7 @@ export default function CaptureScreen() {
             nextStep: '',
             message: '',
             content: body,
-            source: 'phone-optimistic',
+            source: 'phone-offline',
           },
           ...current.entries,
         ],
