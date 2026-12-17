@@ -604,6 +604,10 @@ export interface ChatRunView {
   agentId: string;
   sessionId: string;
   text: string;
+  /// 本轮用户消息，手机端发起时桌面端也能立刻对齐显示用户气泡。
+  prompt?: string;
+  /// 是否有远程事件缓冲区（手机发起）。
+  remote?: boolean;
 }
 
 export interface GatewayCall {

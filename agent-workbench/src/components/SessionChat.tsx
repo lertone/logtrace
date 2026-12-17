@@ -40,6 +40,14 @@ function formatTokens(count: number): string {
   return `${(count / 1_000_000).toFixed(2)}M`;
 }
 
+/** 把模型/API 的英文报错翻译成中文，至少告诉用户怎么处理。 */
+function friendlyChatError(raw: string): string {
+  if (/Exceeded limit on max bytes to request body|BadRequest\.TooLarge|16777216/i.test(raw)) {
+    return "这条会话的上下文太大了（历史消息、图片或工具输出累计超过模型 16MB 的请求体上限），模型服务拒绝了本次请求。请新建对话或切换模型后重试。";
+  }
+  return raw;
+}
+
 function prettyTitle(title: string): string {
   const match = /^New session - (\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(title);
   if (!match) return title;
@@ -373,8 +381,8 @@ export function SessionChat({
           setStreamText(payload.text);
           break;
         case "error":
-          errorRef.current = payload.text;
-          setError(payload.text);
+          errorRef.current = friendlyChatError(payload.text);
+          setError(errorRef.current);
           setPending(false);
           break;
         case "done": {
@@ -453,6 +461,16 @@ export function SessionChat({
       run.sessionId === sessionId,
   );
   const thinking = pending || busy || Boolean(remoteRun);
+  // 手机端发起时，会话文件里可能还没落盘新消息；用 run.prompt 先把用户气泡对齐。
+  const remotePrompt = remoteRun?.prompt?.trim() ?? "";
+  const lastHistory = history[history.length - 1];
+  const showRemotePrompt =
+    Boolean(remotePrompt) &&
+    !(
+      lastHistory &&
+      lastHistory.role === "user" &&
+      lastHistory.text.trim() === remotePrompt
+    );
 
   // 模型列表按需读取：只有点开选择器时才启动/握手常驻进程，避免翻看历史会话时白起进程。
   const loadModels = async () => {
@@ -554,11 +572,22 @@ export function SessionChat({
     const current = remoteRun?.runId ?? null;
     const previous = prevRemote.current;
     prevRemote.current = current;
+    if (current && current !== previous) {
+      setError("");
+      errorRef.current = "";
+    }
     if (previous && !current && session.source) {
-      void api
-        .getSessionMessages(session.agentId, session.id, session.source, 400)
-        .then(setHistory)
-        .catch(() => {});
+      const key = `${session.agentId}:${session.id}`;
+      // 给 CLI 一点时间把本轮消息与回复落盘，再重读历史，保证电脑与手机一致。
+      window.setTimeout(() => {
+        if (sessionKeyRef.current !== key) return;
+        void api
+          .getSessionMessages(session.agentId, session.id, session.source, 400)
+          .then((list) => {
+            if (sessionKeyRef.current === key) setHistory(list);
+          })
+          .catch(() => {});
+      }, 120);
     }
   }, [remoteRun?.runId, session.agentId, session.id, session.source]);
 
@@ -628,7 +657,7 @@ export function SessionChat({
       if (sessionKeyRef.current !== sendKey) return;
       awaitingRef.current = false;
       setPending(false);
-      const message = errText(e);
+      const message = friendlyChatError(errText(e));
       setError(message);
       notify("error", message);
     }
@@ -673,7 +702,7 @@ export function SessionChat({
               {session.agent}
               {session.project ? ` · ${session.project}` : ""}
               {baseTokens + usage.input + usage.output > 0 &&
-                ` · 累计 ${formatTokens(baseTokens + usage.input + usage.output)} tok`}
+                ` · 本对话 ${formatTokens(baseTokens + usage.input + usage.output)} tok`}
               {(usage.input > 0 || usage.output > 0) &&
                 `（本次 ${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out）`}
               {rate > 0 && ` · ${rate} tok/s`}
@@ -718,6 +747,16 @@ export function SessionChat({
                 notify={notify}
               />
             ))
+          )}
+
+          {showRemotePrompt && (
+            <ChatHistoryRow
+              key={`remote-prompt-${remoteRun?.runId}`}
+              message={{ role: "user", text: remotePrompt }}
+              agent={session.agent}
+              cwd={session.cwd}
+              notify={notify}
+            />
           )}
 
           {(streamText || thinking) && (
