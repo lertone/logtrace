@@ -20,14 +20,14 @@ type Kind = 'quick_note' | 'todo';
 export function QuickCaptureFab() {
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
-  const { snapshot, palette, api, refresh, online, queueAction, patchSnapshot } = useApp();
+  const { snapshot, palette, online, queueAction, patchSnapshot } = useApp();
   const { show } = useToast();
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<Kind>('todo');
   const [projectId, setProjectId] = useState('');
   const [text, setText] = useState('');
   const [files, setFiles] = useState<PickedAttachment[]>([]);
-  const [saving, setSaving] = useState(false);
+  const saving = false;
   const scrollRef = useRef<ScrollViewInstance | null>(null);
 
   const project = useMemo(
@@ -35,7 +35,7 @@ export function QuickCaptureFab() {
     [snapshot?.projects, projectId],
   );
 
-  if (!snapshot || !api || pathname.startsWith('/pair')) return null;
+  if (!snapshot || pathname.startsWith('/pair')) return null;
 
   const start = () => {
     setProjectId(snapshot.projects[0]?.id || '');
@@ -44,80 +44,23 @@ export function QuickCaptureFab() {
     setOpen(true);
   };
 
-  const submit = async () => {
+  // 离线优先：先写入本地快照并排进同步队列，联网后自动回放；失败不会把刚写的内容撤掉。
+  const submit = () => {
     const body = text.trim();
     if (!body) return;
     if (kind === 'todo' && !project) return;
-    if (!online) {
-      const now = new Date().toISOString();
-      const localId = kind === 'quick_note' ? `local-${Date.now()}` : `local-todo-${Date.now()}`;
-      if (kind === 'quick_note') {
-        patchSnapshot((current) => ({
-          ...current,
-          entries: [
-            {
-              id: localId,
-              kind: 'quick_note',
-              timestamp: now,
-              project: '',
-              agent: '',
-              summary: body,
-              versionTag: '',
-              filesTouched: [],
-              nextStep: '',
-              message: '',
-              content: body,
-              source: 'phone-offline',
-            },
-            ...current.entries,
-          ],
-        }));
-      } else if (project) {
-        patchSnapshot((current) => ({
-          ...current,
-          todos: [
-            {
-              id: localId,
-              project: project.name,
-              content: body,
-              attachments: files.map((item) => ({
-                name: item.name,
-                path: item.path,
-                mime: '',
-                size: 0,
-                kind: 'file',
-              })),
-              status: 'open',
-              createdAt: now,
-              updatedAt: now,
-              source: 'user',
-              ready: true,
-            },
-            ...current.todos,
-          ],
-        }));
-      }
-      queueAction({
-        kind: 'capture',
-        projectId: kind === 'todo' ? project?.id || '' : '',
-        content: body,
-        noteKind: kind,
-        localId,
-      });
-      setOpen(false);
-      show(kind === 'todo' ? '已离线保存待办，联网后同步' : '已离线速记，联网后同步', 'ok');
-      return;
-    }
-    // 先写入本地快照立刻反馈，再后台同步到电脑；失败时撤回这一条。
     const now = new Date().toISOString();
     const localId = kind === 'quick_note' ? `local-${Date.now()}` : `local-todo-${Date.now()}`;
-    const attachmentList = files.map((item) => ({
-      name: item.name,
-      path: item.path,
-      mime: '',
-      size: 0,
-      kind: 'file',
-    }));
+    const canAttach = online && files.length > 0;
+    const attachmentList = canAttach
+      ? files.map((item) => ({
+          name: item.name,
+          path: item.path,
+          mime: '',
+          size: 0,
+          kind: 'file',
+        }))
+      : [];
     if (kind === 'quick_note') {
       patchSnapshot((current) => ({
         ...current,
@@ -134,7 +77,7 @@ export function QuickCaptureFab() {
             nextStep: '',
             message: '',
             content: body,
-            source: 'phone-optimistic',
+            source: 'phone-offline',
           },
           ...current.entries,
         ],
