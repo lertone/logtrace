@@ -3,6 +3,7 @@ import * as Clipboard from 'expo-clipboard';
 import {
   ActivityIndicator,
   Dimensions,
+  Image,
   Keyboard,
   Modal,
   PanResponder,
@@ -16,7 +17,9 @@ import {
   type TextInputProps,
   type ViewStyle,
 } from 'react-native';
+import Svg, { Path, Rect } from 'react-native-svg';
 import { Text } from './Text';
+import { findAgentLogo, isLightAgentColor } from './agentLogos';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   createContext,
@@ -512,33 +515,19 @@ export function useToast(): ToastValue {
   return context;
 }
 
-const AGENT_BRANDS: Record<string, { label: string; color: string }> = {
-  'claude-code': { label: 'C', color: '#d97757' },
-  claude: { label: 'C', color: '#d97757' },
-  codex: { label: 'X', color: '#10a37f' },
-  'copilot-cli': { label: 'G', color: '#7c3aed' },
-  copilot: { label: 'G', color: '#7c3aed' },
-  cursor: { label: '⌘', color: '#3b82f6' },
-  'trae-cn': { label: 'T', color: '#2f9e6f' },
-  trae: { label: 'T', color: '#2f9e6f' },
+/// 没有品牌 Logo 的 Agent（如 Log Trace 自身或临时来源）才退回首字母色块。
+const FALLBACK_BRANDS: Record<string, { label: string; color: string }> = {
   'log trace': { label: 'L', color: '#3f3f46' },
   logtrace: { label: 'L', color: '#3f3f46' },
-  qoder: { label: 'Q', color: '#f59e0b' },
-  'qoder-cn': { label: 'Q', color: '#f59e0b' },
-  workbuddy: { label: 'W', color: '#8b5cf6' },
-  opencode: { label: 'O', color: '#ef4444' },
-  'minimax-code': { label: 'M', color: '#e11d48' },
-  minimax: { label: 'M', color: '#e11d48' },
-  doubao: { label: 'D', color: '#2563eb' },
-  gemini: { label: '✦', color: '#4285f4' },
-  'gemini-cli': { label: '✦', color: '#4285f4' },
-  qwen: { label: 'Qw', color: '#615ced' },
-  'qwen-code': { label: 'Qw', color: '#615ced' },
   cine: { label: 'C', color: '#0ea5e9' },
   cindy: { label: 'C', color: '#0ea5e9' },
 };
 
-/** Small branded square so Agent-authored rows are recognisable at a glance. */
+/**
+ * 小尺寸 Agent 品牌 Logo 方块。
+ * 优先使用桌面端同一套真实 Logo（react-native-svg 绘制）；近白色 Logo（OpenCode、
+ * Codex、Copilot 等）在浅色主题下自动换成深色，避免白底上看不清。
+ */
 export function AgentBadge({
   id,
   name,
@@ -548,11 +537,56 @@ export function AgentBadge({
   name?: string;
   size?: number;
 }) {
+  const { palette, mode } = useApp();
   if (!id && !name) return null;
+  const logo = findAgentLogo(id, name);
+  if (logo) {
+    const inner = Math.max(8, Math.round(size * ((logo.scale ?? 64) / 100)));
+    const fill = isLightAgentColor(logo.color) && mode === 'light' ? '#20242b' : logo.color;
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          borderRadius: Math.max(4, Math.round(size * 0.28)),
+          backgroundColor: palette.surface2,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: palette.border,
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+        }}
+      >
+        {logo.image ? (
+          <Image
+            source={logo.image}
+            style={{ width: inner, height: inner, borderRadius: Math.max(2, inner * 0.16) }}
+            resizeMode="contain"
+          />
+        ) : logo.custom === 'zcode' ? (
+          <Svg width={inner} height={inner} viewBox="0 0 24 24">
+            <Rect x={1.5} y={1.5} width={21} height={21} rx={6} fill="#F59E0B" />
+            <Path
+              d="M6.5 7.5h11l-11 9h11"
+              stroke="#fff"
+              strokeWidth={2.1}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              fill="none"
+            />
+          </Svg>
+        ) : (
+          <Svg width={inner} height={inner} viewBox="0 0 24 24">
+            <Path d={logo.path} fill={fill} />
+          </Svg>
+        )}
+      </View>
+    );
+  }
   const key = (id || name || '').toLowerCase();
   const brand =
-    AGENT_BRANDS[key] ||
-    Object.entries(AGENT_BRANDS).find(([nameKey]) => key.includes(nameKey))?.[1] || {
+    FALLBACK_BRANDS[key] ||
+    Object.entries(FALLBACK_BRANDS).find(([nameKey]) => key.includes(nameKey))?.[1] || {
       label: (name || id || '?').trim().charAt(0).toUpperCase() || '?',
       color: '#6b7280',
     };
@@ -731,7 +765,7 @@ export function DetailProvider({ children }: { children: ReactNode }) {
           </>
         ) : (
           <ScrollView style={{ maxHeight: 460, flexGrow: 1 }} contentContainerStyle={{ paddingBottom: 12 }}>
-            <Text style={styles.detailText}>{item?.text}</Text>
+            <Text style={[styles.detailText, { color: palette.text }]}>{item?.text}</Text>
           </ScrollView>
         )}
         {error ? (
