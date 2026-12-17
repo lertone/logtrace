@@ -46,6 +46,7 @@ export default function OverviewScreen() {
     error,
     pending,
     queueAction,
+    discardPending,
     patchSnapshot,
     updateInfo,
     updateInstalling,
@@ -54,7 +55,7 @@ export default function OverviewScreen() {
   const { show } = useToast();
   const { open: openDetail } = useDetail();
   const [noteText, setNoteText] = useState('');
-  const [savingNote, setSavingNote] = useState(false);
+  const savingNote = false;
   const [deletedNote, setDeletedNote] = useState<LedgerEntry | null>(null);
   const [noteBusy, setNoteBusy] = useState('');
   const [chatUnread, setChatUnread] = useState(0);
@@ -134,47 +135,18 @@ export default function OverviewScreen() {
     .filter((entry) => entry.kind === 'note_update' && entry.todoId)
     .forEach((entry) => noteDone.set(String(entry.todoId), entry.status === 'done'));
 
-  const submitNote = async () => {
+  // 离线优先：所有速记操作先改本地快照并入待同步队列，联网后由 store 统一回放。
+  // 不依赖 online 标志做分支——断网瞬间 online 可能还没翻成 false，照样不会丢数据。
+  const submitNote = () => {
     const text = noteText.trim();
-    if (!text) return;
-    if (!api) return;
-    if (!online) {
-      // Offline notepad: show it locally and replay the capture on reconnect.
-      const id = `local-${Date.now()}`;
-      const now = new Date().toISOString();
-      patchSnapshot((current) => ({
-        ...current,
-        entries: [
-          {
-            id,
-            kind: 'quick_note',
-            timestamp: now,
-            project: '',
-            agent: '',
-            summary: text,
-            versionTag: '',
-            filesTouched: [],
-            nextStep: '',
-            message: '',
-            content: text,
-            source: 'phone-offline',
-          },
-          ...current.entries,
-        ],
-      }));
-      queueAction({ kind: 'capture', projectId: '', content: text, noteKind: 'quick_note', localId: id });
-      setNoteText('');
-      show('已离线保存，联网后自动同步', 'ok');
-      return;
-    }
-    // 先在本地显示这条速记，再后台同步到电脑；不等网络往返。
-    const optimisticId = `local-${Date.now()}`;
+    if (!text || !snapshot) return;
+    const id = `local-${Date.now()}`;
     const now = new Date().toISOString();
     patchSnapshot((current) => ({
       ...current,
       entries: [
         {
-          id: optimisticId,
+          id,
           kind: 'quick_note',
           timestamp: now,
           project: '',
@@ -185,69 +157,24 @@ export default function OverviewScreen() {
           nextStep: '',
           message: '',
           content: text,
-          source: 'phone-optimistic',
+          source: 'phone-offline',
         },
         ...current.entries,
       ],
     }));
+    queueAction({ kind: 'capture', projectId: '', content: text, noteKind: 'quick_note', localId: id });
     setNoteText('');
-    setSavingNote(false);
-    show('已速记', 'ok');
-    api
-      .capture('', text, 'quick_note')
-      .then(() => refresh(true))
-      .catch((e) => {
-        patchSnapshot((current) => ({
-          ...current,
-          entries: current.entries.filter((entry) => entry.id !== optimisticId),
-        }));
-        setNoteText((current) => current || text);
-        show(e instanceof Error ? e.message : String(e), 'error');
-      });
+    show(online ? '已速记' : '已离线保存，联网后自动同步', 'ok');
   };
 
-  const toggleNote = async (note: LedgerEntry) => {
-    if (!api) return;
+  const toggleNote = (note: LedgerEntry) => {
     const nextDone = !noteDone.get(note.id);
-    if (!online) {
-      patchSnapshot((current) => ({
-        ...current,
-        entries: [
-          ...current.entries,
-          {
-            id: `local-status-${note.id}-${Date.now()}`,
-            kind: 'note_update',
-            timestamp: new Date().toISOString(),
-            project: '',
-            agent: '',
-            summary: '',
-            versionTag: '',
-            filesTouched: [],
-            nextStep: '',
-            message: '',
-            content: '',
-            source: 'phone-offline',
-            todoId: note.id,
-            status: nextDone ? 'done' : 'open',
-          },
-        ],
-      }));
-      queueAction({ kind: 'note_status', noteId: note.id, done: nextDone });
-      show('已离线标记，联网后同步', 'ok');
-      return;
-    }
-    if (note.id.startsWith('local-')) {
-      show('这条速记还在同步，稍后再标记', 'info');
-      return;
-    }
-    // 勾选立即生效，后台再告诉电脑。
-    const optimisticId = `local-status-${note.id}-${Date.now()}`;
     patchSnapshot((current) => ({
       ...current,
       entries: [
         ...current.entries,
         {
-          id: optimisticId,
+          id: `local-status-${note.id}-${Date.now()}`,
           kind: 'note_update',
           timestamp: new Date().toISOString(),
           project: '',
@@ -258,7 +185,7 @@ export default function OverviewScreen() {
           nextStep: '',
           message: '',
           content: '',
-          source: 'phone-optimistic',
+          source: 'phone-offline',
           todoId: note.id,
           status: nextDone ? 'done' : 'open',
         },
