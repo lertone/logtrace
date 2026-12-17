@@ -1602,7 +1602,12 @@ fn dispatch(
                 return;
             }
             let since = value.get("since").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let (events, done) = commands::poll_remote_chat(run_id, since, 200);
+            let wait_ms = value
+                .get("waitMs")
+                .or_else(|| value.get("wait_ms"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let (events, done) = commands::poll_remote_chat(run_id, since, 200, wait_ms);
             respond_json(
                 request,
                 200,

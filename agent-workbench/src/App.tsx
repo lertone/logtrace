@@ -212,12 +212,12 @@ export default function App() {
         void refresh();
       }, delay);
     };
-    const unlisten = listen("ledger-changed", () => schedule(800));
+    const unlisten = listen("ledger-changed", () => schedule(250));
     // 手机端发起的对话不写账本，靠这条轻量事件把「思考中」和正文同步到
     // 电脑端；节流已在后端做，这里只需要更短的防抖。
-    const unlistenChat = listen("chat-activity", () => schedule(350));
+    const unlistenChat = listen("chat-activity", () => schedule(90));
     // 详情弹窗内编辑速记/待办后，不依赖文件监听，直接刷新一次。
-    const onLocalRefresh = () => schedule(150);
+    const onLocalRefresh = () => schedule(80);
     const onVisible = () => {
       if (dirty && document.visibilityState === "visible") {
         dirty = false;

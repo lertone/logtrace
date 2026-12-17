@@ -889,6 +889,9 @@ pub struct ChatRunView {
     pub session_id: String,
     /// 该会话最近一段回复已经输出的文字（用于状态预览，最多 200 字）。
     pub text: String,
+    /// 本轮用户发出的消息，供另一端在回复过程中就对齐显示用户气泡。
+    #[serde(default)]
+    pub prompt: String,
     /// 远程端是否有事件缓冲区：为 true 时手机重进对话页可以接着拉取。
     pub remote: bool,
 }

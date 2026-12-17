@@ -51,6 +51,8 @@ struct Running {
     /// 用于快照里的「正在回复」状态，退出对话页后手机仍能看到。
     agent_id: String,
     session_id: String,
+    /// 本轮用户消息，供另一端即时对齐显示用户气泡。
+    prompt: String,
     /// 常驻进程的注册键；有值时停止按钮要连常驻进程一起回收。
     warm: Option<String>,
 }
@@ -89,6 +91,7 @@ pub fn running_chats() -> Vec<crate::models::ChatRunView> {
             agent_id: running.agent_id.clone(),
             session_id: running.session_id.clone(),
             text: latest.get(run_id).cloned().unwrap_or_default(),
+            prompt: running.prompt.clone(),
             remote: buffers.contains_key(run_id),
         })
         .collect()
@@ -336,30 +339,66 @@ fn remember_remote_run(run_id: &str) {
     }
 }
 
+/// 对话事件的唤醒信号：手机端长轮询有新事件时立刻返回，不用固定间隔轮询。
+fn chat_signal() -> &'static (Mutex<u64>, std::sync::Condvar) {
+    static SIGNAL: OnceLock<(Mutex<u64>, std::sync::Condvar)> = OnceLock::new();
+    SIGNAL.get_or_init(|| (Mutex::new(0), std::sync::Condvar::new()))
+}
+
+fn notify_chat_waiters() {
+    let (lock, cv) = chat_signal();
+    if let Ok(mut revision) = lock.lock() {
+        *revision = revision.wrapping_add(1);
+        cv.notify_all();
+    }
+}
+
 /// 供 companion 轮询：返回 since 之后的增量事件以及是否已经结束。
-pub fn poll_remote_chat(run_id: &str, since: usize, limit: usize) -> (Vec<SessionChatEvent>, bool) {
-    let buffers = remote_buffers().lock().unwrap();
-    let events = buffers
-        .get(run_id)
-        .map(|list| {
-            list.iter()
-                .skip(since)
-                .take(limit.clamp(1, 400))
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let done = remote_done().lock().unwrap().contains(run_id);
-    (events, done)
+/// `wait_ms > 0` 时在没有新事件时最多等待这么久，新事件一到立刻返回。
+pub fn poll_remote_chat(
+    run_id: &str,
+    since: usize,
+    limit: usize,
+    wait_ms: u64,
+) -> (Vec<SessionChatEvent>, bool) {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(wait_ms.min(2000));
+    loop {
+        let (events, done) = {
+            let buffers = remote_buffers().lock().unwrap();
+            let events = buffers
+                .get(run_id)
+                .map(|list| {
+                    list.iter()
+                        .skip(since)
+                        .take(limit.clamp(1, 400))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let done = remote_done().lock().unwrap().contains(run_id);
+            (events, done)
+        };
+        if !events.is_empty() || done || wait_ms == 0 || std::time::Instant::now() >= deadline {
+            return (events, done);
+        }
+        let (lock, cv) = chat_signal();
+        if let Ok(guard) = lock.lock() {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if !remaining.is_zero() {
+                let _ = cv.wait_timeout(guard, remaining.min(std::time::Duration::from_millis(80)));
+            }
+        }
+    }
 }
 
 pub fn remote_chat_known(run_id: &str) -> bool {
     remote_buffers().lock().unwrap().contains_key(run_id)
 }
 
-/// 桌面端刷新的节流表：手机端发起的对话没有账本写入，必须靠一条轻量事件
-/// 把「正在思考」和正文同步到电脑端，但每个 delta 都推会过度刷新。
-const CHAT_PING_MS: u64 = 700;
+/// 桌面端与手机端刷新的节流表：对话没有账本写入，靠轻量事件同步「正在思考」与正文。
+/// 286ms 既能让两端接近实时，又不会把快照接口打爆。
+const CHAT_PING_MS: u64 = 280;
 
 fn chat_pings() -> &'static Mutex<HashMap<String, u64>> {
     static PINGS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
@@ -422,13 +461,18 @@ fn emit(
     if let Some(app) = app {
         use tauri::Emitter;
         let _ = app.emit(CHAT_EVENT, payload);
-        // 工具和收尾事件立即刷新，正文增量按 700ms 节流。
+        // 对话事件不会写账本，但会改变快照里的 chatRuns；不让缓存失效的话，
+        // 桌面端刷新可能拿到 1.5 秒前的旧正文，看起来就像卡顿。
+        crate::commands::invalidate_snapshot_cache();
+        // 工具和收尾事件立即刷新，正文增量按 CHAT_PING_MS 节流。
         let pinged = ping_desktop(Some(app), run_id, matches!(kind, "tool" | "final" | "done" | "error"));
         if pinged {
             // 手机端的长轮询也靠同一条节流信号拿到最新正文。
             crate::companion::notify_change();
         }
     }
+    // 唤醒正在 /companion/v1/chat/poll 等待的手机端，new delta 立即可取。
+    notify_chat_waiters();
 }
 
 fn run_chat(
@@ -511,6 +555,7 @@ fn run_chat(
                 child: Arc::clone(&child),
                 agent_id: agent_id.clone(),
                 session_id: session_id.clone(),
+                prompt: text.chars().take(4000).collect(),
                 warm: None,
             },
         );
@@ -2694,6 +2739,7 @@ fn run_chat_warm(
             child: Arc::clone(&warm.child),
             agent_id: agent_id.to_string(),
             session_id: session_id.to_string(),
+            prompt: text.chars().take(4000).collect(),
             warm: Some(warm_key(agent_id, session_id)),
         },
     );
