@@ -393,6 +393,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void writePending(next);
   }, []);
 
+  const discardPending = useCallback((match: (action: PendingAction) => boolean) => {
+    const next = pendingRef.current.filter((action) => !match(action));
+    pendingRef.current = next;
+    setPending(next);
+    void writePending(next);
+  }, []);
+
+  const markChatRecent = useCallback((keys: string[]) => {
+    const cleaned = keys.map((key) => key.trim()).filter(Boolean);
+    if (!cleaned.length) return;
+    setChatRecent((current) => {
+      const now = Date.now();
+      const next: ChatRecentMap = { ...current };
+      for (const key of cleaned) next[key] = now;
+      const trimmed = Object.fromEntries(
+        Object.entries(next)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 80),
+      );
+      AsyncStorage.setItem(CHAT_RECENT_KEY, JSON.stringify(trimmed)).catch(() => {});
+      return trimmed;
+    });
+  }, []);
+
   const api = useMemo(
     () =>
       session
@@ -481,6 +505,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const queued = await readPending();
         pendingRef.current = queued;
         setPending(queued);
+        try {
+          const rawRecent = Platform.OS === 'web' ? null : await AsyncStorage.getItem(CHAT_RECENT_KEY);
+          if (rawRecent) {
+            const parsedRecent = JSON.parse(rawRecent) as ChatRecentMap;
+            if (parsedRecent && typeof parsedRecent === 'object') setChatRecent(parsedRecent);
+          }
+        } catch {
+          // 最近对话记录损坏时忽略，不影响数据。
+        }
         // 多台电脑：hosts 是主数据，SESSION_KEY 只保存当前激活的那一台，
         // 兼容旧版本只存一台的格式（首次启动自动迁移）。
         let list: HostProfile[] = [];
@@ -614,6 +647,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } catch (e) {
         if (!mounted.current) return;
         setOnline(false);
+        // 首次离线启动且没有缓存快照时，给一份空白底稿：概览仍能当单机备忘录用。
+        if (!snapshotRef.current) applySnapshot(EMPTY_SNAPSHOT);
         if (!silent) setError(e instanceof Error ? e.message : String(e));
       } finally {
         if (mounted.current) setSyncing(false);
@@ -625,17 +660,76 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Replay offline actions as soon as the desktop becomes reachable.
   useEffect(() => {
     if (!api || !online || pending.length === 0 || flushing.current) return;
-    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | null = null;
     (async () => {
       flushing.current = true;
-      const queue = [...pendingRef.current];
-      const failed: PendingAction[] = [];
-      for (const action of queue) {
-        try {
-          await replayPending(api, action);
-        } catch {
-          failed.push(action);
+      try {
+        // 可能有多轮：回放期间用户又记了新东西，或者上一轮刚拿到本地 id 的真实映射。
+        let rounds = 0;
+        while (mounted.current && pendingRef.current.length > 0 && rounds < 4) {
+          rounds += 1;
+          const queue = [...pendingRef.current];
+          const queueIds = new Set(queue.map((action) => action.id));
+          const localMap = new Map<string, string>();
+          const settled = new Set<string>();
+          let progressed = false;
+          for (const action of queue) {
+            if (!mounted.current) break;
+            try {
+              const createdId = await replayPending(api, action, localMap);
+              if (action.kind === 'capture' && action.localId && createdId) {
+                localMap.set(action.localId, createdId);
+              }
+              settled.add(action.id);
+              progressed = true;
+            } catch (e) {
+              // 永久失败也结算掉；网络抖动等临时错误保留到下一轮重试。
+              if (isPermanentReplayError(e)) settled.add(action.id);
+            }
+          }
+          if (!mounted.current) return;
+          // 按 id 只移除已结算的动作：回放期间新加/合并进来的动作会自然保留；
+          // 本轮 capture 拿到的真实 id 也顺手写回剩余动作的引用里。
+          const rewrite = (action: PendingAction): PendingAction => {
+            if (
+              (action.kind === 'note_status' || action.kind === 'note_edit') &&
+              localMap.has(action.noteId)
+            ) {
+              return { ...action, noteId: localMap.get(action.noteId)! };
+            }
+            if (
+              (action.kind === 'todo_status' || action.kind === 'run' || action.kind === 'stop') &&
+              localMap.has(action.todoId)
+            ) {
+              return { ...action, todoId: localMap.get(action.todoId)! };
+            }
+            if (action.kind === 'delete_entry' && localMap.has(action.entryId)) {
+              return { ...action, entryId: localMap.get(action.entryId)! };
+            }
+            return action;
+          };
+          const hadNew = pendingRef.current.some((action) => !queueIds.has(action.id));
+          const remaining = sanitizePending(
+            pendingRef.current
+              .filter((action) => !settled.has(action.id))
+              .map(rewrite),
+          );
+          const shrank = remaining.length !== pendingRef.current.length;
+          pendingRef.current = remaining;
+          setPending(remaining);
+          void writePending(remaining);
+          if (progressed) {
+            try {
+              const next = await api.snapshot();
+              if (mounted.current) applySnapshot(next);
+            } catch {
+              // Keep the optimistic copy; the next sync will reconcile.
+            }
+          }
+          if (remaining.length === 0 || (!progressed && !hadNew && !shrank)) break;
         }
+      } finally {
+        flushing.current = false;
       }
       if (cancelled) return;
       pendingRef.current = failed;
