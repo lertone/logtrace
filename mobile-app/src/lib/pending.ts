@@ -97,26 +97,108 @@ function stamp(input: PendingInput): PendingAction {
 }
 
 /**
- * 把还没同步成功的离线速记/待办合并回快照。
+ * 把一条新的离线动作并入队列。
+ * - 删除还没同步的本地记录：直接取消对应的 capture，不再追加无意义的 id。
+ * - 修改/勾选还没同步的本地记录：就地更新 capture，或保留状态动作等回放时映射真实 id。
+ * - 同一目标的同类状态动作只保留最后一次，避免来回切换后全量重放。
+ */
+export function mergePendingActions(
+  existing: PendingAction[],
+  input: PendingInput,
+): PendingAction[] {
+  const base = sanitizePending(existing);
+  if (input.kind === 'delete_entry' && isLocalId(input.entryId)) {
+    const target = input.entryId;
+    return sanitizePending(
+      base.filter(
+        (action) =>
+          !(
+            (action.kind === 'capture' && action.localId === target) ||
+            ((action.kind === 'note_status' || action.kind === 'note_edit') &&
+              action.noteId === target) ||
+            ((action.kind === 'todo_status' || action.kind === 'run' || action.kind === 'stop') &&
+              action.todoId === target)
+          ),
+      ),
+    );
+  }
+  if (input.kind === 'note_edit' && isLocalId(input.noteId)) {
+    const index = base.findIndex(
+      (action) =>
+        action.kind === 'capture' &&
+        action.localId === input.noteId &&
+        action.noteKind === 'quick_note',
+    );
+    if (index >= 0) {
+      return sanitizePending(
+        base.map((action, i) =>
+          i === index && action.kind === 'capture'
+            ? ({ ...action, content: input.content } as PendingAction)
+            : action,
+        ),
+      );
+    }
+  }
+  const sameTarget = (action: PendingAction): boolean => {
+    if (input.kind === 'note_status' || input.kind === 'note_edit') {
+      return (
+        action.kind === input.kind &&
+        'noteId' in action &&
+        action.noteId === input.noteId
+      );
+    }
+    if (input.kind === 'todo_status') {
+      return (
+        action.kind === 'todo_status' && action.todoId === input.todoId
+      );
+    }
+    return false;
+  };
+  const kept = base.filter((action) => !sameTarget(action));
+  return sanitizePending([...kept, stamp(input)]);
+}
+
+export async function enqueuePending(input: PendingInput): Promise<PendingAction[]> {
+  const list = mergePendingActions(await readPending(), input);
+  await writePending(list);
+  return list;
+}
+
+/**
+ * 把还没同步成功的离线改动合并回快照。
  *
- * 之前只在本地 patch 一次快照，联网后服务端快照一回来，这些只有手机知道的
- * 记录就被覆盖掉（看起来像丢失）；同步又排在刷新之后，用户永远看不到它们。
- * 现在所有快照写入都先过这一层，只要队列里还有未同步的 capture，就一直在界面上。
+ * 服务端快照里没有这些还在队列里的速记/待办/勾选/删除；所有快照写入都先过
+ * 这一层，保证离线时界面、缓存快照、桌面组件看到的是同一份状态，联网回放
+ * 成功后再自然换成服务端的真实记录。
  */
 export function applyPendingToSnapshot(snapshot: Snapshot, pending: PendingAction[]): Snapshot {
-  const captures = pending.filter(
-    (action): action is Extract<PendingAction, { kind: 'capture' }> =>
-      action.kind === 'capture' && Boolean(action.localId),
+  if (pending.length === 0) return snapshot;
+  const deleteIds = new Set(
+    pending
+      .filter((action): action is Extract<PendingAction, { kind: 'delete_entry' }> =>
+        action.kind === 'delete_entry',
+      )
+      .map((action) => action.entryId),
   );
-  if (captures.length === 0) return snapshot;
 
-  const entryIds = new Set(snapshot.entries.map((entry) => entry.id));
-  const todoIds = new Set(snapshot.todos.map((todo) => todo.id));
-  const entries: LedgerEntry[] = [];
-  const todos: TodoView[] = [];
+  const entries: LedgerEntry[] = snapshot.entries.filter(
+    (entry) =>
+      !isLocalId(entry.id) &&
+      !entry.id.startsWith('local-status-') &&
+      !deleteIds.has(entry.id),
+  );
+  let todos: TodoView[] = snapshot.todos.filter(
+    (todo) => !isLocalId(todo.id) && !deleteIds.has(todo.id),
+  );
 
-  for (const action of captures) {
-    const id = action.localId!;
+  const entryIds = new Set(entries.map((entry) => entry.id));
+  const todoIds = new Set(todos.map((todo) => todo.id));
+  const localEntries: LedgerEntry[] = [];
+  const localTodos: TodoView[] = [];
+
+  for (const action of pending) {
+    if (action.kind !== 'capture' || !action.localId) continue;
+    const id = action.localId;
     const at = new Date(action.at).toISOString();
     if (action.noteKind === 'quick_note') {
       if (entryIds.has(id)) continue;
