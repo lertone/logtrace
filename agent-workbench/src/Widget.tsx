@@ -1,30 +1,47 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUpRight, Check, Plus, X } from "lucide-react";
-import { api } from "./lib/api";
-import type { LedgerEntry, Snapshot } from "./lib/types";
+import { open } from "@tauri-apps/plugin-dialog";
+import { ArrowUpRight, Check, Paperclip, Plus, X } from "lucide-react";
+import { api, errText } from "./lib/api";
+import type { Attachment, LedgerEntry, Snapshot } from "./lib/types";
 import { copyText, timeAgo } from "./lib/format";
 import { Modal } from "./components/Modal";
+import {
+  AttachmentChips,
+  AttachmentPreview,
+  useAttachmentIntake,
+} from "./components/Attachments";
 
 function noteTitle(note: LedgerEntry) {
   return note.summary || note.message || note.content || "速记";
 }
 
+type Flash = { kind: "ok" | "error" | "info"; message: string };
+
+interface DetailView {
+  title: string;
+  /** 只存速记正文：复制时不再把「30 分钟前」这样的时间标签一起带出去。 */
+  text: string;
+  time?: string;
+  noteId?: string;
+  attachments?: Attachment[];
+}
+
 /**
  * 贴附屏幕顶部的细条：收起时只显示一根 200×10 的银白条，不带文字和 Logo；
  * 有未完成速记时整条变成强调色。点击/下拉/滚轮展开为 340×360 记事板。
- * 速记不归属项目；底部拖拽条上滑收起。
+ * 速记不归属项目；支持直接 Ctrl+V 粘贴图片/文件路径，也能点击附件预览；
+ * 底部拖拽条上滑收起。
  */
 export function Widget() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [text, setText] = useState("");
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [preview, setPreview] = useState<Attachment | null>(null);
+  const [flash, setFlash] = useState<Flash | null>(null);
   const [busy, setBusy] = useState(false);
-  const [detail, setDetail] = useState<{
-    title: string;
-    text: string;
-    noteId?: string;
-  } | null>(null);
+  const [detail, setDetail] = useState<DetailView | null>(null);
   const [detailEditing, setDetailEditing] = useState(false);
   const [detailDraft, setDetailDraft] = useState("");
   const [detailCopied, setDetailCopied] = useState(false);
@@ -32,6 +49,15 @@ export function Widget() {
   const dragStart = useRef<number | null>(null);
   const dragged = useRef(false);
   const resizeRef = useRef<{ y: number; height: number; sent: number } | null>(null);
+
+  const notify = (kind: Flash["kind"], message: string) => {
+    setFlash({ kind, message });
+  };
+
+  const intake = useAttachmentIntake(
+    (items) => setAttachments((list) => [...list, ...items]),
+    notify,
+  );
 
   const load = () =>
     api
@@ -47,6 +73,12 @@ export function Widget() {
       un.then((fn) => fn());
     };
   }, []);
+
+  useEffect(() => {
+    if (!flash) return;
+    const timer = window.setTimeout(() => setFlash(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [flash]);
 
   const expand = () => {
     if (expanded) return;
@@ -133,15 +165,42 @@ export function Widget() {
     resizeRef.current = null;
   };
 
+  const pickFiles = async () => {
+    try {
+      const selected = await open({
+        multiple: true,
+        title: "选择图片、视频或任意文件",
+      });
+      const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
+      if (paths.length === 0) return;
+      const items = await api.importAttachments(paths);
+      if (items.length > 0) {
+        setAttachments((list) => [...list, ...items]);
+        notify("ok", `已添加 ${items.length} 个附件`);
+      }
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
   const submit = async () => {
-    if (!text.trim() || busy) return;
+    if (busy || intake.importing) return;
+    const content =
+      text.trim() ||
+      (attachments.length > 0
+        ? attachments.length === 1
+          ? attachments[0].name
+          : `附件：${attachments.map((item) => item.name).join("、")}`
+        : "");
+    if (!content) return;
     setBusy(true);
     try {
-      await api.appendNote("", "quick_note", text.trim());
+      await api.appendNote("", "quick_note", content, attachments);
       setText("");
+      setAttachments([]);
       await load();
-    } catch {
-      // Keep the text so the user can retry.
+    } catch (e) {
+      notify("error", errText(e));
     } finally {
       setBusy(false);
     }
@@ -174,10 +233,11 @@ export function Widget() {
     .slice(0, 30);
   const openCount = notes.length;
 
-  const openDetail = (title: string, text: string, noteId?: string) => {
+  const openDetail = (next: DetailView) => {
     setDetailEditing(false);
-    setDetailDraft(text.split("\n\n")[0] ?? text);
-    setDetail({ title, text, noteId });
+    setDetailDraft(next.text);
+    setDetailCopied(false);
+    setDetail(next);
   };
 
   return (
@@ -224,10 +284,21 @@ export function Widget() {
             <input
               value={text}
               onChange={(e) => setText(e.target.value)}
+              onPaste={intake.onPaste}
+              onDragOver={intake.onDragOver}
+              onDragLeave={intake.onDragLeave}
+              onDrop={intake.onDrop}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void submit();
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void submit();
+                }
               }}
-              placeholder="记一条，不关联项目…"
+              placeholder={
+                attachments.length > 0
+                  ? "补充说明（可选）…"
+                  : "记一条，可 Ctrl+V 粘贴图片/文件…"
+              }
             />
             <button onClick={() => void submit()} disabled={busy || !text.trim()} title="保存">
               <Plus size={16} />
