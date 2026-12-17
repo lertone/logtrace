@@ -262,8 +262,8 @@ cd mobile-app && npx tsc --noEmit    # 手机端类型检查
 
 ### 自动更新
 
-- 设置 → 关于 →「检查应用更新」读取公开 Release；发现新版本后可直接「下载并安装」。
-- 安装包下载到临时目录，先与 Release 附带的 `latest.json` 做 SHA-256 比对，校验通过才执行静默安装。
+- 设置 → 关于 →「检查应用更新」优先读取官网服务器上的 `app/latest.json`（与公共中继同源，国内免梯子），服务器不可达时回退到 GitHub Release；发现新版本后可直接「下载并安装」。
+- 安装包下载到临时目录，先与 `latest.json` 里的 SHA-256 比对，校验通过才执行静默安装。
 - 安装由临时批处理接手：等待主进程退出 → `安装包 /S` → 重新启动 `%LOCALAPPDATA%\Log Trace\Log Trace.exe`。
 - Release 同时上传 `latest.json` 与 `SHA256SUMS.txt`，便于手动核对。
 

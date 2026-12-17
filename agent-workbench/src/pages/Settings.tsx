@@ -3234,7 +3234,7 @@ export function Settings({
                     <span className="muted small">
                       当前版本 {info?.version ?? "—"}
                     </span>
-                    <HelpTip text="「检查应用更新」读取公开仓库 lertone/logtrace 的最新 Release；发现新版本后可直接下载并静默安装，安装包会先做 SHA-256 校验。" />
+                    <HelpTip text="「检查应用更新」优先读取官网服务器的最新清单（国内免梯子），读不到时回退 GitHub Release；发现新版本后可直接下载并静默安装，安装包会先做 SHA-256 校验。" />
                   </div>
                   <div className="row" style={{ marginTop: 12, flexWrap: "wrap" }}>
                     <button

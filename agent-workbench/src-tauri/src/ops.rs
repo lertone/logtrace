@@ -310,6 +310,27 @@ fn fetch_server_update() -> Result<AppUpdate, String> {
         Some(serde_json::Value::Array(items)) => items
             .iter()
             .filter_map(|item| item.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(serde_json::Value::String(text)) => text.clone(),
+        _ => String::new(),
+    };
+    Ok(AppUpdate {
+        has_update: is_newer(&version, &current),
+        latest: format!("v{version}"),
+        current,
+        url: OFFICIAL_SITE_URL.to_string(),
+        notes: notes.chars().take(2000).collect(),
+        published_at: value
+            .get("publishedAt")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        asset_url: format!("{origin}/app/{asset}"),
+        sha256,
+        asset_name: asset,
+    })
+}
 
 fn version_parts(text: &str) -> Vec<u64> {
     text.trim()
@@ -334,11 +355,7 @@ fn is_newer(remote: &str, current: &str) -> bool {
 }
 
 fn fetch_latest_release() -> Result<AppUpdate, String> {
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(format!("LogTrace/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|e| format!("创建请求失败：{e}"))?;
+    let client = update_client(std::time::Duration::from_secs(12))?;
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let response = client
         .get(&url)
@@ -422,21 +439,17 @@ fn fetch_latest_release() -> Result<AppUpdate, String> {
 }
 
 fn download_installer(url: &str, expected: &str) -> Result<std::path::PathBuf, String> {
-    if !url.starts_with(UPDATE_PREFIX) || !url.ends_with(".exe") {
-        return Err("更新地址不在受信任的 Release 范围内".to_string());
+    if !trusted_installer_url(url) {
+        return Err("更新地址不在受信任的下载源范围内".to_string());
     }
     if expected.is_empty() {
-        return Err("该版本没有提供 SHA-256 校验文件，请打开 Release 手动安装".to_string());
+        return Err("该版本没有提供 SHA-256 校验文件，请前往官网手动下载安装".to_string());
     }
     let dir = std::env::temp_dir().join("logtrace-update");
     fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败：{e}"))?;
     let file_name = url.rsplit('/').next().unwrap_or("LogTrace-setup.exe");
     let target = dir.join(file_name);
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(format!("LogTrace/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(600))
-        .build()
-        .map_err(|e| format!("创建下载请求失败：{e}"))?;
+    let client = update_client(std::time::Duration::from_secs(600))?;
     let mut response = client
         .get(url)
         .send()
@@ -507,9 +520,17 @@ pub fn quit_app(app: tauri::AppHandle) {
 /// 也不会访问用户的私有仓库。
 #[tauri::command]
 pub async fn check_app_update() -> Result<AppUpdate, String> {
-    tauri::async_runtime::spawn_blocking(fetch_latest_release)
-        .await
-        .map_err(|e| format!("检查更新失败：{e}"))?
+    tauri::async_runtime::spawn_blocking(|| {
+        // 优先走自有服务器（国内免梯子）；开发构建或服务器暂时不可达时再回退 GitHub Release。
+        match fetch_server_update() {
+            Ok(update) => Ok(update),
+            Err(server_err) => fetch_latest_release().map_err(|github_err| {
+                format!("{server_err}；GitHub 备用源也不可用：{github_err}")
+            }),
+        }
+    })
+    .await
+    .map_err(|e| format!("检查更新失败：{e}"))?
 }
 
 #[cfg(test)]
