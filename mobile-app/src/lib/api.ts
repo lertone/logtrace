@@ -31,6 +31,13 @@ export interface PairPayload {
   expiresAt?: number;
 }
 
+/// 手机在系统设置里的真实设备名称；随请求带给桌面端，电脑上才能区分是哪台手机。
+let reportedDeviceName = '';
+
+export function setReportedDeviceName(name: string) {
+  reportedDeviceName = name.trim().slice(0, 48);
+}
+
 export function normalizeBaseUrl(raw: string): string {
   let value = (raw || '').trim();
   if (!value) throw new Error('请填写服务器地址');
@@ -210,6 +217,9 @@ export class CompanionApi {
             Accept: 'application/json',
             ...(encrypted ? { 'Content-Type': 'text/plain; charset=utf-8' } : {}),
             'x-lt-device': this.deviceId,
+            ...(reportedDeviceName
+              ? { 'x-lt-device-name': encodeURIComponent(reportedDeviceName) }
+              : {}),
             'x-lt-ts': timestamp,
             'x-lt-nonce': nonce,
             'x-lt-sig': signature,
@@ -243,9 +253,13 @@ export class CompanionApi {
         data = payload;
       }
       if (!response.ok) {
-        if (response.status === 401) {
-          lastError = new Error(
-            '配对码已过期（30 分钟）或已在桌面被吊销，请在电脑上重新生成二维码再扫码',
+        const status = response.status;
+        if (status === 401) {
+          lastError = Object.assign(
+            new Error(
+              '配对码已过期（30 分钟）或已在桌面被吊销，请在电脑上重新生成二维码再扫码',
+            ),
+            { status },
           );
           // A relay can point at a different desktop and answer 401 while the
           // LAN address is fine. Try every candidate before giving up.
@@ -255,14 +269,15 @@ export class CompanionApi {
         const message =
           data && typeof data === 'object' && 'error' in data
             ? cleanError(String((data as { error: unknown }).error))
-            : `请求失败（${response.status}）`;
+            : `请求失败（${status}）`;
+        const error = Object.assign(new Error(message), { status });
         // A relay whose SSH tunnel is down answers 502/503/504 while the LAN
         // address still works. Try the next address instead of giving up.
-        if ([502, 503, 504].includes(response.status) && index < candidates.length - 1) {
-          lastError = new Error(message);
+        if ([502, 503, 504].includes(status) && index < candidates.length - 1) {
+          lastError = error;
           continue;
         }
-        throw new Error(message);
+        throw error;
       }
       this.baseUrl = base;
       return data as T;
@@ -444,7 +459,7 @@ export class CompanionApi {
     kind: 'todo' | 'quick_note' = 'todo',
     attachments?: { path: string }[],
   ) {
-    return this.request<{ ok?: boolean; message?: string }>('/companion/v1/capture', {
+    return this.request<{ id?: string; ok?: boolean; message?: string }>('/companion/v1/capture', {
       method: 'POST',
       body: JSON.stringify({
         project_id: projectId,

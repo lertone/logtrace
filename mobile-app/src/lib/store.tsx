@@ -731,24 +731,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } finally {
         flushing.current = false;
       }
-      if (cancelled) return;
-      pendingRef.current = failed;
-      setPending(failed);
-      void writePending(failed);
-      if (failed.length !== queue.length) {
-        try {
-          const next = await api.snapshot();
-          if (!cancelled) applySnapshot(next);
-        } catch {
-          // Keep the optimistic copy; the next sync will reconcile.
-        }
+      // 还有没成功的动作且当前仍在线（短暂抖动等）：过几秒自动重试，避免队列卡住。
+      if (mounted.current && onlineRef.current && pendingRef.current.length > 0) {
+        retry = setTimeout(() => {
+          if (mounted.current && onlineRef.current && pendingRef.current.length > 0) {
+            setFlushTick((value) => value + 1);
+          }
+        }, 4000);
       }
-      flushing.current = false;
     })();
     return () => {
-      cancelled = true;
+      if (retry) clearTimeout(retry);
     };
-  }, [api, online, pending.length, applySnapshot]);
+  }, [api, online, pending.length, applySnapshot, flushTick]);
 
   useEffect(() => {
     if (!api) return;
@@ -791,8 +786,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        revision = 0;
-        refresh(true);
+        // 桌面组件是在无界面任务里改队列的；回到前台先重读队列并叠加到当前快照，
+        // 再刷新服务端数据，备忘录勾选/删除就能立刻和组件保持一致。
+        void (async () => {
+          try {
+            const queued = await readPending();
+            if (closed) return;
+            const changed = JSON.stringify(queued) !== JSON.stringify(pendingRef.current);
+            pendingRef.current = queued;
+            setPending(queued);
+            const current = snapshotRef.current;
+            if (current && changed) {
+              const next = applyPendingToSnapshot(current, queued);
+              snapshotRef.current = next;
+              setSnapshot(next);
+              if (Platform.OS !== 'web') {
+                AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(next)).catch(() => {});
+              }
+            }
+          } catch {
+            // 队列读取失败不影响后面的刷新。
+          }
+          if (!closed) {
+            revision = 0;
+            void refresh(true);
+          }
+        })();
       }
     });
     return () => {
@@ -805,6 +824,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const pair = useCallback(async (payload: PairPayload) => {
     const primary = payload.urls[0];
     if (!primary) throw new Error('配对信息里没有可用地址');
+    setReportedDeviceName(await resolveDeviceName());
     const nextApi = new CompanionApi(
       primary,
       payload.deviceId,
@@ -1102,6 +1122,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     refresh,
     act,
     queueAction,
+    discardPending,
+    chatRecent,
+    markChatRecent,
     patchSnapshot,
     disconnect,
     updateInfo,
