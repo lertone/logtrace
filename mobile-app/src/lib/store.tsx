@@ -11,10 +11,14 @@ import {
 import { AppState, NativeModules, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
-import { CompanionApi, normalizeBaseUrl, type PairPayload } from './api';
+import { CompanionApi, normalizeBaseUrl, setReportedDeviceName, type PairPayload } from './api';
+import { resolveDeviceName } from './device-name';
 import {
   applyPendingToSnapshot,
+  isLocalId,
+  mergePendingActions,
   readPending,
+  sanitizePending,
   writePending,
   type PendingAction,
   type PendingInput,
@@ -42,6 +46,53 @@ const LEGACY_SESSION_KEY = 'logtrace.session.v1';
 const LEGACY_THEME_KEY = 'logtrace.theme.v1';
 const APPEARANCE_KEY = 'logtrace.appearance.v2';
 const PREVIOUS_APPEARANCE_KEY = 'logtrace.appearance.v1';
+const CHAT_RECENT_KEY = 'logtrace.chat.recent.v1';
+
+/** 首次离线启动、本地还没有缓存快照时用的空白底稿，让备忘录照常可用。 */
+const EMPTY_SNAPSHOT: Snapshot = {
+  projects: [],
+  agents: [],
+  entries: [],
+  proposals: [],
+  todos: [],
+  stats: {
+    totalProjects: 0,
+    totalEntries: 0,
+    entriesLast7d: 0,
+    pendingProposals: 0,
+    securityEvents: 0,
+    installedAgents: 0,
+  },
+  config: {
+    autoAllowMaxLines: 0,
+    autoAllowMaxFiles: 0,
+    splitAboveLines: 0,
+    splitAboveFiles: 0,
+    maxCommitsPerHour: 0,
+    blockPush: true,
+    watchWorkspace: false,
+    backupKeep: 0,
+    autoRegisterSessionProjects: false,
+    autoCommit: false,
+    assistantEnabled: false,
+    assistantBaseUrl: '',
+    assistantModel: '',
+    gatewayEnabled: false,
+    gatewayPort: 0,
+    gatewayOpenaiUpstream: '',
+    gatewayAnthropicUpstream: '',
+    companionEnabled: true,
+    companionPort: 0,
+    companionLan: false,
+    widgetMini: false,
+  },
+  ledgerPath: '',
+  chatRuns: [],
+  skills: [],
+};
+
+/** 最近聊过的项目/目录：项目列表、对话抽屉与新建对话选项据此把刚聊过的排前面。 */
+export type ChatRecentMap = Record<string, number>;
 
 /// 旧版 7 套预设 → 新版色系 + 明暗。
 const LEGACY_PRESET_MAP: Record<string, { color: Appearance['color']; mode: ThemeMode }> = {
@@ -99,6 +150,11 @@ interface AppContextValue {
   activeUrl: string;
   /// Actions saved offline and waiting for the next successful sync.
   pending: PendingAction[];
+  /// 从待同步队列里移除符合条件的动作（例如撤销一条还没同步的删除）。
+  discardPending: (match: (action: PendingAction) => boolean) => void;
+  /// 最近聊过的项目名/目录 → 时间戳。
+  chatRecent: ChatRecentMap;
+  markChatRecent: (keys: string[]) => void;
   /// 已配对的电脑列表，支持一人管理多台机器。
   hosts: HostProfile[];
   activeHostId: string;
@@ -129,22 +185,51 @@ interface AppContextValue {
   installUpdate: () => Promise<boolean>;
 }
 
-async function replayPending(client: CompanionApi, action: PendingAction) {
+async function replayPending(
+  client: CompanionApi,
+  action: PendingAction,
+  localMap: Map<string, string>,
+): Promise<string | undefined> {
+  const resolve = (id: string) => localMap.get(id) ?? id;
   switch (action.kind) {
-    case 'capture':
-      await client.capture(action.projectId, action.content, action.noteKind);
+    case 'capture': {
+      const created = await client.capture(
+        action.projectId,
+        action.content,
+        action.noteKind,
+        action.attachments?.map((path) => ({ path })),
+      );
+      return created?.id;
+    }
+    case 'note_status': {
+      const target = resolve(action.noteId);
+      // 依赖的本地记录还没同步成功：留在队列里等下一轮，不能当成已完成丢掉。
+      if (isLocalId(target)) throw new Error('本地速记尚未同步');
+      await client.setNoteStatus(target, action.done);
       return;
-    case 'note_status':
-      await client.setNoteStatus(action.noteId, action.done);
+    }
+    case 'note_edit': {
+      const target = resolve(action.noteId);
+      if (isLocalId(target)) throw new Error('本地速记尚未同步');
+      await client.editNote(target, action.content);
       return;
-    case 'todo_status':
-      await client.setTodoStatus(action.todoId, action.status);
+    }
+    case 'todo_status': {
+      const target = resolve(action.todoId);
+      if (isLocalId(target)) throw new Error('本地待办尚未同步');
+      await client.setTodoStatus(target, action.status);
       return;
-    case 'run':
-      await client.runTodo(action.todoId, action.agentId);
+    }
+    case 'run': {
+      const target = resolve(action.todoId);
+      if (isLocalId(target)) throw new Error('本地待办尚未同步');
+      await client.runTodo(target, action.agentId);
       return;
-    case 'stop':
-      await client.stopTodo(action.todoId);
+    }
+    case 'stop': {
+      const target = resolve(action.todoId);
+      if (isLocalId(target)) throw new Error('本地待办尚未同步');
+      await client.stopTodo(target);
       return;
     case 'delete_entry':
       await client.deleteEntry(action.entryId);
