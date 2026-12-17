@@ -5,6 +5,7 @@
 
 use crate::ledger;
 use crate::paths;
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use std::fs;
 use std::io::Write;
 
@@ -197,7 +198,7 @@ pub struct AppUpdate {
     pub asset_name: String,
 }
 
-/// 自动更新只允许从本仓库的 Release 下载，避免被拼出任意 URL。
+/// 自动更新只允许从自有服务器或本仓库的 Release 下载，避免被拼出任意 URL。
 const UPDATE_PREFIX: &str = "https://github.com/lertone/logtrace/releases/download/";
 
 fn version_parts(text: &str) -> Vec<u64> {
