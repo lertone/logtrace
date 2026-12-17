@@ -990,6 +990,28 @@ fn header(request: &tiny_http::Request, name: &str) -> Option<String> {
         .map(|h| h.value.as_str().to_string())
 }
 
+/// 手机端用 `encodeURIComponent` 把设备名放进请求头（保证纯 ASCII）；
+/// 这里解码回 UTF-8。无法解析的 `%` 序列按原样保留。
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hi = (bytes[index + 1] as char).to_digit(16);
+            let lo = (bytes[index + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                out.push((hi * 16 + lo) as u8);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn add_header<R>(response: &mut tiny_http::Response<R>, name: &str, value: &str)
 where
     R: std::io::Read,
@@ -1140,7 +1162,7 @@ fn nonce_seen(device_id: &str, nonce: &str) -> bool {
     false
 }
 
-fn touch_device(id: &str, peer: &str) {
+fn touch_device(id: &str, peer: &str, reported_name: Option<&str>) {
     let now = now_ms();
     let Ok(_guard) = store_lock().lock() else {
         return;
@@ -1170,7 +1192,18 @@ fn touch_device(id: &str, peer: &str) {
         }
     }
     let device = &mut store.devices[index];
-    if now - device.last_seen_at > 60_000 {
+    // 手机端上报系统里的真实设备名（如「Xiaomi 15 Pro」），电脑上就能认出是哪台手机；
+    // 旧安装包不带这个头时保持原名字不变。
+    if let Some(name) = reported_name {
+        let name = name.trim();
+        if !name.is_empty() && device.name != name {
+            device.name = name.to_string();
+            changed = true;
+        }
+    }
+    // 桌面顶部栏的「已连接手机」提示依赖 last_seen_at 判断在线；10 秒节流既能
+    // 在断连后几十秒内反映出来，又不会每个长轮询请求都写一次磁盘。
+    if now - device.last_seen_at > 10_000 {
         device.last_seen_at = now;
         changed = true;
     }
@@ -1224,7 +1257,12 @@ fn authenticate(
         record_failure(peer);
         return Err(401);
     }
-    touch_device(&device_id, peer);
+    let reported_name = header(request, "x-lt-device-name")
+        .map(|value| percent_decode(value.trim()))
+        .map(|value| value.chars().filter(|ch| !ch.is_control()).collect::<String>())
+        .map(|value| value.trim().chars().take(48).collect::<String>())
+        .filter(|value| !value.is_empty());
+    touch_device(&device_id, peer, reported_name.as_deref());
     clear_failures(peer);
     Ok(Auth {
         secret,

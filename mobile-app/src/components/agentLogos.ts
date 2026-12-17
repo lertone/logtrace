@@ -108,3 +108,10 @@ export function findAgentLogo(id?: string | null, name?: string | null): AgentLo
 
 /** 接近白色的 Logo 在浅色主题下需要换成深色，否则看不清（如 OpenCode / Codex / Copilot）。 */
 export function isLightAgentColor(hex: string): boolean {
+  const value = hex.replace('#', '');
+  if (value.length !== 6) return false;
+  const r = parseInt(value.slice(0, 2), 16);
+  const g = parseInt(value.slice(2, 4), 16);
+  const b = parseInt(value.slice(4, 6), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.72;
+}
