@@ -533,6 +533,7 @@ export default function App() {
           onToggleSidebar={toggleSidebar}
           onOpenSearch={() => setSearchOpen(true)}
           onOpenPhoneConnect={() => setPhoneConnectOpen(true)}
+          onNotify={notify}
         />
         <div
           className={`content${page === "assistant" ? " content-fixed" : ""}${

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { NotebookPen, PanelLeftClose, PanelLeftOpen, QrCode, RefreshCw, Search } from "lucide-react";
+import { PhonePresence } from "./PhonePresence";
 
 export function TopBar({
   title,
@@ -14,6 +15,7 @@ export function TopBar({
   onToggleSidebar,
   onOpenSearch,
   onOpenPhoneConnect,
+  onNotify,
 }: {
   title: string;
   subtitle: ReactNode;
@@ -29,6 +31,8 @@ export function TopBar({
   onOpenSearch?: () => void;
   /** 顶部快捷入口：直接打开连接手机二维码（局域网 / 公共中继切换）。 */
   onOpenPhoneConnect?: () => void;
+  /** 顶部提示：例如断开手机连接后的结果反馈。 */
+  onNotify?: (kind: "ok" | "error" | "info", message: string) => void;
 }) {
   return (
     <header className="topbar">
@@ -47,6 +51,7 @@ export function TopBar({
         <div className="topbar-subtitle">{subtitle}</div>
       </div>
       <div className="topbar-actions">
+        <PhonePresence onOpenPhoneConnect={onOpenPhoneConnect} onNotify={onNotify} />
         {onOpenPhoneConnect ? (
           <button
             className="btn ghost icon"

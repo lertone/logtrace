@@ -218,3 +218,49 @@ export function PhonePresence({
             </div>
             <div className="phone-presence-row">
               <span>设备 ID</span>
+              <strong className="mono" title={device.id}>
+                {device.id
+                  ? `${device.id.slice(0, 10)}${device.id.length > 10 ? "…" : ""}`
+                  : "—"}
+              </strong>
+            </div>
+            <div className="phone-presence-row">
+              <span>设备权限</span>
+              <strong>{scopes}</strong>
+            </div>
+            <div className="phone-presence-row">
+              <span>配对时间</span>
+              <strong>{clock(device.createdAt)}</strong>
+            </div>
+            <div className="phone-presence-row">
+              <span>租约到期</span>
+              <strong>{clock(device.expiresAt)}</strong>
+            </div>
+          </div>
+          <div className="phone-presence-actions">
+            {onOpenPhoneConnect ? (
+              <button
+                type="button"
+                className="btn ghost sm phone-presence-manage"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenPhoneConnect();
+                }}
+              >
+                打开连接手机
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn ghost sm phone-presence-danger"
+              onClick={() => void disconnect()}
+              disabled={disconnecting}
+            >
+              <Power size={12} /> {disconnecting ? "断开中…" : "断开连接"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
