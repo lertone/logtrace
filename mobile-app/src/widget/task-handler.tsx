@@ -6,6 +6,7 @@ import {
   refreshWidgetData,
   runTodoFromWidget,
 } from './actions';
+import { readPending } from '../lib/pending';
 import {
   readWidgetData,
   readWidgetTab,
@@ -60,6 +61,12 @@ export async function widgetTaskHandler(props: WidgetTaskHandlerProps) {
         paint(data);
         const fresh = await syncAfter(completeNoteFromWidget(noteId), tab);
         if (fresh) data = fresh;
+        else if (data) {
+          // 离线：动作进了待同步队列，刷新角标数量，保持和 App 一致。
+          data = { ...data, pending: (await readPending()).length };
+          await writeWidgetData(data);
+          paint(data);
+        }
       }
     } else if (clickAction === 'RUN_TODO') {
       const todoId = String(clickActionData?.todoId || '');
@@ -81,7 +88,26 @@ export async function widgetTaskHandler(props: WidgetTaskHandlerProps) {
     widgetAction === 'WIDGET_RESIZED'
   ) {
     const flushed = await flushQuickCapture();
-    if (flushed) lastFetchAt = 0;
+    if (flushed) {
+      lastFetchAt = 0;
+      if (flushed.status === 'queued' && data) {
+        // 离线快速登记：先把新速记画到组件上，联网后 App 自动回放。
+        if (flushed.kind === 'quick_note') {
+          data = {
+            ...data,
+            pending: (await readPending()).length,
+            notes: [
+              { id: flushed.localId, text: flushed.content },
+              ...data.notes.filter((note) => note.id !== flushed.localId),
+            ],
+          };
+        } else {
+          data = { ...data, pending: (await readPending()).length };
+        }
+        await writeWidgetData(data);
+        paint(data);
+      }
+    }
   }
 
   const stale = !data || Date.now() - (data.updatedAt || 0) > FRESH_MS;

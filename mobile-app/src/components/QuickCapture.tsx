@@ -101,27 +101,31 @@ export function QuickCaptureFab() {
         ],
       }));
     }
+    queueAction({
+      kind: 'capture',
+      projectId: kind === 'todo' ? project?.id || '' : '',
+      content: body,
+      noteKind: kind,
+      localId,
+      attachments: canAttach ? files.map((item) => item.path) : undefined,
+    });
+    if (!online && files.length) {
+      show('已离线保存；附件需要联网后重新添加', 'ok');
+    } else {
+      show(
+        online
+          ? kind === 'todo'
+            ? '已写入待办'
+            : '已速记'
+          : kind === 'todo'
+            ? '已离线保存待办，联网后同步'
+            : '已离线速记，联网后同步',
+        'ok',
+      );
+    }
     setFiles([]);
     setText('');
     setOpen(false);
-    setSaving(false);
-    show(kind === 'todo' ? '已写入待办' : '已速记', 'ok');
-    api
-      .capture(
-        kind === 'todo' ? project?.id || '' : '',
-        body,
-        kind,
-        files.map((item) => ({ path: item.path })),
-      )
-      .then(() => refresh(true))
-      .catch((e) => {
-        patchSnapshot((current) => ({
-          ...current,
-          entries: current.entries.filter((entry) => entry.id !== localId),
-          todos: current.todos.filter((todo) => todo.id !== localId),
-        }));
-        show(e instanceof Error ? e.message : String(e), 'error');
-      });
   };
 
   return (
