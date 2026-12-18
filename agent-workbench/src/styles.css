@@ -5945,7 +5945,7 @@ body.widget-body::before {
   display: grid;
   place-items: center;
   background: var(--accent);
-  color: #071018;
+  color: var(--accent-contrast);
 }
 
 .widget-composer-input button:disabled {
@@ -8207,7 +8207,7 @@ body.widget-body::before {
   place-items: center;
   border-radius: 50%;
   background: var(--text);
-  color: #111;
+  color: var(--bg-elev);
   transition: opacity 0.15s ease, transform 0.15s ease;
 }
 
@@ -9590,7 +9590,7 @@ body.widget-body::before {
 .usage-agent-tabs button.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: var(--accent-text, #0d0d0d);
+  color: var(--accent-contrast);
 }
 
 /* Usage filter bar */
@@ -9621,7 +9621,7 @@ body.widget-body::before {
 
 .usage-range-tabs button.active {
   background: var(--accent);
-  color: var(--accent-text, #0d0d0d);
+  color: var(--accent-contrast);
 }
 
 .usage-filter-bar select {
@@ -10433,7 +10433,7 @@ body.widget-body::before {
   user-select: none;
 }
 .feishu-help summary::-webkit-details-marker { display: none; }
-.feishu-help[open] summary { color: var(--accent-text); border-color: var(--accent); }
+.feishu-help[open] summary { color: var(--accent); border-color: var(--accent); }
 .feishu-help-pop {
   position: absolute;
   top: 24px;
@@ -10530,7 +10530,7 @@ body.widget-body::before {
   transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
 }
 .chat-artifact:hover { border-color: var(--border-strong); background: rgba(255,255,255,0.08); }
-.chat-artifact:active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.chat-artifact:active { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
 .chat-msg-role { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .chat-copy {
   opacity: 0; background: none; border: none; color: var(--text-2); cursor: pointer;
@@ -10560,7 +10560,7 @@ body.widget-body::before {
 }
 .workspace-badge {
   min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
-  background: var(--accent); color: var(--accent-text, #0d0d0d);
+  background: var(--accent); color: var(--accent-contrast);
   font-size: 9.5px; font-weight: 800;
   display: inline-flex; align-items: center; justify-content: center;
 }
@@ -10658,7 +10658,7 @@ body.widget-body::before {
 }
 .md-path:active {
   background: var(--accent);
-  color: var(--accent-text);
+  color: var(--accent-contrast);
 }
 .md-hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
 .md-table-wrap { overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
