@@ -34,6 +34,8 @@
 - **手机 Agent 图标改用真实品牌 Logo**：待办、Agent 对话、会话抽屉、项目等位置的 Agent 图标从字母色块换成与桌面端一致的官方 Logo（Claude Code / Codex / OpenCode / GitHub Copilot / Gemini / Cursor / Trae / Qwen 等）；OpenCode、Codex、Copilot 等近白色 Logo 在浅色主题下自动反色，深色主题保持原色。
 - **Agent 会话 Token 统计不再虚高**：每个对话只统计本会话实际新增的输入 / 输出 / 推理（OpenCode、ZCode、Claude、Qoder 均剔除每轮重复命中的 `cache_read`），标题由「累计」改为「本对话 … tok」；此前 132 轮老会话会把重复缓存读累计成 15.77M，现在约 648K。
 - **模型请求体超限报错可读化**：遇到 `BadRequest.TooLarge` / `Exceeded limit on max bytes to request body` 时转为中文提示，建议新建对话或切换模型后重试。
+- **桌面浅色主题对比度修复**：修复工作台徽标数字、AI 助手发送箭头、桌面组件发送按钮、用量 / 对话筛选激活态、飞书帮助摘要等位置在浅色主题下看不清的问题，统一改用主题对比色变量（`--accent-contrast` / `--bg-elev`）。
+- **AI 助手管理循环健壮性**：单次生成上限由 900 提高到 4096；模型返回的动作 JSON 不完整时自动纠正重试最多 2 次（不重复调用已成功的工具）；循环上限调整为执行 60 轮 / 管理 24 轮 / 只读 12 轮，并统一 10 分钟 / 3 分钟时长保护；仍失败时如实汇总已执行动作，不再吞掉已有的查询结果。
 
 ## [0.13.5] — 2026-12-16
 

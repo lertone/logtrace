@@ -2631,7 +2631,7 @@ fn extract_json_objects(text: &str) -> Vec<serde_json::Value> {
 /// one with actions) or wrap them in prose. Parsing only the outermost braces
 /// used to fail and dump the raw JSON into the chat. Merge every valid object
 /// instead, and never show an unparsed action blob to the user.
-fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>) {
+fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>, bool) {
     let cleaned = text
         .trim()
         .trim_start_matches("```json")
@@ -2677,21 +2677,25 @@ fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>) {
     });
     actions.truncate(24);
     if !values.is_empty() && (!reply.trim().is_empty() || !actions.is_empty()) {
-        return (reply, thinking, actions);
+        return (reply, thinking, actions, false);
     }
     let looks_like_action_json = cleaned.starts_with('{')
         || cleaned.starts_with('[')
         || cleaned.contains("\"thinking\"")
         || cleaned.contains("\"actions\"")
         || cleaned.contains("\"tool\"");
-    if looks_like_action_json {
+    if looks_like_action_json || !values.is_empty() {
+        // 输出像动作 JSON，但没有可用的 reply 或合法 actions：
+        // 通常是 JSON 被截断、格式损坏，或模型只返回了 thinking/空 reply。
+        // 保留已提取的 thinking，由调用方决定纠正重试或安全收尾。
         return (
             "模型返回的动作格式不完整，本轮已安全停止；没有执行任何未识别的操作。请再发一次更明确的指令。".into(),
+            thinking,
             Vec::new(),
-            Vec::new(),
+            true,
         );
     }
-    (cleaned.to_string(), Vec::new(), Vec::new())
+    (cleaned.to_string(), Vec::new(), Vec::new(), false)
 }
 
 fn manager_arg(args: &serde_json::Value, key: &str) -> Option<String> {
@@ -3453,20 +3457,52 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
     let mut actions: Vec<ManagerAction> = Vec::new();
     let mut thinking: Vec<String> = Vec::new();
     let mut reply = String::new();
-    let max_rounds = if mode == "execute" { 60 } else if mode == "manage" { 12 } else { 6 };
+    let max_rounds = if mode == "execute" { 60 } else if mode == "manage" { 24 } else { 12 };
     let max_actions = if mode == "execute" { 10 } else { 6 };
+    let max_parse_retries = 2u32;
+    let mut parse_retries = 0u32;
+    let mut malformed_stop = false;
+    let time_limit_secs: u64 = if mode == "execute" { 600 } else { 180 };
     let started = std::time::Instant::now();
     let mut seen_calls: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     let mut stalled = false;
     for _round in 0..max_rounds {
-        // Ten minutes is enough for directory discovery / builds; a runaway
-        // model is stopped with a resumable message instead of blocking the UI.
-        if mode == "execute" && started.elapsed() > std::time::Duration::from_secs(600) {
-            reply = "执行已超过 10 分钟，先停在这里；可以继续对话让我接着做。".into();
+        // 长任务保留时间上限：超时先停下并给出“继续对话接着做”的出口，
+        // 避免模型或网络卡死时界面一直转圈。
+        if started.elapsed() > std::time::Duration::from_secs(time_limit_secs) {
+            reply = format!(
+                "本轮已运行超过 {} 分钟，先停在这里；可以继续对话让我接着做。",
+                time_limit_secs / 60
+            );
             break;
         }
         let text = crate::assistant::chat_with_system(&working, &config, &system).await?;
-        let (next_reply, next_thinking, planned) = manager_parse(&text);
+        let (next_reply, next_thinking, planned, malformed) = manager_parse(&text);
+        for step in next_thinking {
+            if !thinking.contains(&step) && thinking.len() < 10 {
+                thinking.push(step);
+            }
+        }
+        if malformed {
+            if parse_retries < max_parse_retries {
+                parse_retries += 1;
+                // 模型偶尔会把 JSON 截断或写坏：把失败输出和纠正要求带回对话，
+                // 让它只补一个完整的总结 JSON，不重复已成功的工具调用。
+                working.push(crate::models::AssistantMessage {
+                    role: "assistant".into(),
+                    content: text.chars().take(4000).collect(),
+                    attachments: Vec::new(),
+                });
+                working.push(crate::models::AssistantMessage {
+                    role: "user".into(),
+                    content: "上一条回复不是完整合法的 JSON（可能被截断或格式错误）。请只输出一个严格 JSON 对象，不要 Markdown 代码块，不要重复调用已经成功的工具，直接总结已完成的结果并给出下一步建议：{\"thinking\":[\"最多 2 条简短推理\"],\"reply\":\"中文总结\",\"actions\":[]}".into(),
+                    attachments: Vec::new(),
+                });
+                continue;
+            }
+            malformed_stop = true;
+            break;
+        }
         if !next_reply.trim().is_empty() {
             reply = next_reply;
         }
@@ -3479,11 +3515,6 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
                 content: text.clone(),
                 attachments: Vec::new(),
             });
-        }
-        for step in next_thinking {
-            if !thinking.contains(&step) && thinking.len() < 10 {
-                thinking.push(step);
-            }
         }
         if planned.is_empty() {
             break;
@@ -3546,7 +3577,22 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
             &format!("AI 管理者执行：{short}"),
         );
     }
-    if reply.trim().is_empty() {
+    if malformed_stop {
+        if actions.is_empty() {
+            reply = "模型返回的动作格式不完整，本轮已安全停止；没有执行任何未识别的操作。请再发一次更明确的指令。".into();
+        } else {
+            let done: Vec<String> = actions
+                .iter()
+                .take(6)
+                .map(|a| format!("{}·{}", a.tool, if a.ok { "成功" } else { "失败" }))
+                .collect();
+            reply = format!(
+                "本轮已执行 {} 个动作（{}），但模型在汇总阶段返回的格式仍不完整，已安全停止；没有执行任何未识别的操作。可以继续发消息让我接着总结。",
+                actions.len(),
+                done.join("、")
+            );
+        }
+    } else if reply.trim().is_empty() {
         reply = if actions.is_empty() {
             "我已查看当前状态，没有需要执行的动作。".into()
         } else {
@@ -4551,12 +4597,44 @@ mod tests {
 
     #[test]
     fn malformed_actions_never_leak_raw_json() {
-        let (reply, _, actions) =
+        let (reply, thinking, actions, malformed) =
             manager_parse(r#"{"thinking":["x"],"actions":[{"args":{"path":"C:\\a"}}]}"#);
+        assert!(malformed);
         assert!(actions.is_empty());
+        assert_eq!(thinking, vec!["x".to_string()]);
         assert!(!reply.contains("thinking"));
         assert!(!reply.contains("actions"));
         assert!(reply.contains("安全停止"));
+    }
+
+    #[test]
+    fn plain_text_reply_is_not_malformed() {
+        let (reply, thinking, actions, malformed) =
+            manager_parse("最近 7 天完成 3 个任务，下一步建议先处理两个失败提交。");
+        assert!(!malformed);
+        assert!(thinking.is_empty());
+        assert!(actions.is_empty());
+        assert!(reply.contains("最近 7 天完成 3 个任务"));
+    }
+
+    #[test]
+    fn empty_reply_json_triggers_retry_flag() {
+        let (_, thinking, actions, malformed) =
+            manager_parse(r#"{"thinking":["先查账本"],"reply":"","actions":[]}"#);
+        assert!(malformed);
+        assert!(actions.is_empty());
+        assert_eq!(thinking, vec!["先查账本".to_string()]);
+    }
+
+    #[test]
+    fn valid_manager_json_keeps_reply_and_read_actions() {
+        let (reply, thinking, actions, malformed) = manager_parse(
+            r#"{"thinking":["查项目"],"reply":"我先看一下项目。","actions":[{"tool":"list_projects","args":{}}]}"#,
+        );
+        assert!(!malformed);
+        assert_eq!(reply, "我先看一下项目。");
+        assert_eq!(thinking, vec!["查项目".to_string()]);
+        assert_eq!(actions.len(), 1);
     }
 
     #[test]

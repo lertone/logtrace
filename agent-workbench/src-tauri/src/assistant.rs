@@ -352,7 +352,7 @@ pub async fn chat_with_system(
     let body = serde_json::json!({
         "model": model,
         "temperature": 0.3,
-        "max_tokens": 900,
+        "max_tokens": 4096,
         "messages": payload_messages
     });
     let client = reqwest::Client::builder()
