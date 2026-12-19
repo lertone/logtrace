@@ -352,7 +352,17 @@ export default function App() {
         confirmText: "保存",
         allowEmpty: true,
       });
-      if (note === null) return;
+      if (note === null) {
+        // 备注弹窗被取消时仍保存已输入的显示名称，避免改名丢失
+        try {
+          await api.updateProjectLabel(project.id, alias.trim(), project.note ?? "");
+          notify("ok", "项目显示名称已更新");
+          await refresh();
+        } catch (e) {
+          notify("error", errText(e));
+        }
+        return;
+      }
       try {
         await api.updateProjectLabel(project.id, alias.trim(), note.trim());
         notify("ok", "项目名称/备注已更新");

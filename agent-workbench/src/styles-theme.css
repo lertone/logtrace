@@ -46,6 +46,12 @@
   background: var(--bg-elev);
 }
 
+:root[data-theme="light"] .trash-toast {
+  background: var(--bg-elev);
+  border-color: rgba(160, 102, 11, 0.35);
+  box-shadow: 0 18px 46px rgba(17, 24, 39, 0.18);
+}
+
 :root[data-theme="light"] .settings-details,
 :root[data-theme="light"] .version-detail {
   background: rgba(17, 24, 39, 0.025);
