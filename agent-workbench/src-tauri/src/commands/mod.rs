@@ -2631,6 +2631,79 @@ fn extract_json_objects(text: &str) -> Vec<serde_json::Value> {
 /// one with actions) or wrap them in prose. Parsing only the outermost braces
 /// used to fail and dump the raw JSON into the chat. Merge every valid object
 /// instead, and never show an unparsed action blob to the user.
+fn xml_unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+fn tag_attr(tag: &str, key: &str) -> Option<String> {
+    let mut from = 0usize;
+    while let Some(rel) = tag[from..].find(key) {
+        let start = from + rel;
+        let before_ok = start == 0
+            || !tag.as_bytes()
+                .get(start - 1)
+                .map(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+                .unwrap_or(false);
+        let after = tag[start + key.len()..].trim_start();
+        if before_ok {
+            if let Some(rest) = after.strip_prefix('=') {
+                let rest = rest.trim_start();
+                let quote = rest.chars().next();
+                if quote == Some('"') || quote == Some('\'') {
+                    let q = quote.unwrap();
+                    let value = &rest[q.len_utf8()..];
+                    if let Some(end) = value.find(q) {
+                        return Some(xml_unescape(&value[..end]));
+                    }
+                }
+            }
+        }
+        from = start + key.len();
+    }
+    None
+}
+
+/// 解析 DeepSeek 系模型在 content 中输出的原生 DSML 工具调用块：
+/// <｜DSML｜ calls><｜DSML｜ invoke name="run_shell"><｜DSML｜ parameter ...>...</...>
+/// 统一转换为内部 actions JSON，避免整段工具标记被当成普通回复显示给用户。
+fn dsml_tag_info(inner: &str) -> Option<(bool, &'static str, String)> {
+    let trimmed = inner.trim();
+    if !trimmed.contains("DSML") {
+        return None;
+    }
+    let (closing, rest) = match trimmed.strip_prefix('/') {
+        Some(value) => (true, value.trim()),
+        None => (false, trimmed),
+    };
+    let sep = rest.rfind(|c| c == '|' || c == '｜');
+    let tail = match sep {
+        Some(index) => {
+            let sep_len = rest[index..].chars().next().map(|c| c.len_utf8()).unwrap_or(0);
+            &rest[index + sep_len..]
+        }
+        None => rest,
+    };
+    let tail = tail.trim();
+    if tail.is_empty() {
+        return None;
+    }
+    let kind_end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+    let kind_raw = tail[..kind_end].to_ascii_lowercase();
+    let attrs = tail[kind_end..].to_string();
+    let kind = match kind_raw.as_str() {
+        "calls" | "function_calls" | "tool_calls" => "calls",
+        "invoke" => "invoke",
+        "parameter" | "param" => "parameter",
+        _ => return None,
+    };
+    Some((closing, kind, attrs))
+}
+
 fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>, bool) {
     let cleaned = text
         .trim()
