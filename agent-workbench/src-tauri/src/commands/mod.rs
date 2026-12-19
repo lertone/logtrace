@@ -2704,6 +2704,121 @@ fn dsml_tag_info(inner: &str) -> Option<(bool, &'static str, String)> {
     Some((closing, kind, attrs))
 }
 
+fn parse_dsml_tool_calls(text: &str) -> Option<(String, Vec<serde_json::Value>, bool)> {
+    let mut cursor = 0usize;
+    let mut pos = 0usize;
+    let mut saw_dsml = false;
+    let mut malformed = false;
+    let mut reply_parts: Vec<String> = Vec::new();
+    let mut actions: Vec<serde_json::Value> = Vec::new();
+    let mut current_tool: Option<String> = None;
+    let mut current_args = serde_json::Map::new();
+    let mut current_param: Option<(String, bool)> = None;
+    let mut current_value = String::new();
+
+    while let Some(rel) = text[pos..].find('<') {
+        let start = pos + rel;
+        let Some(end_rel) = text[start..].find('>') else {
+            break;
+        };
+        let end = start + end_rel + 1;
+        let inner = &text[start + 1..end - 1];
+        let Some((closing, kind, attrs)) = dsml_tag_info(inner) else {
+            pos = start + 1;
+            continue;
+        };
+        saw_dsml = true;
+        let chunk = &text[cursor..start];
+        if current_param.is_some() {
+            current_value.push_str(chunk);
+        } else if current_tool.is_none() {
+            reply_parts.push(chunk.to_string());
+        }
+        cursor = end;
+        pos = end;
+
+        match (kind, closing) {
+            ("parameter", false) => {
+                if current_tool.is_none() || current_param.is_some() {
+                    malformed = true;
+                } else if let Some(name) = tag_attr(&attrs, "name") {
+                    let is_string = tag_attr(&attrs, "string")
+                        .map(|value| value != "false")
+                        .unwrap_or(true);
+                    current_param = Some((name, is_string));
+                    current_value.clear();
+                } else {
+                    malformed = true;
+                }
+            }
+            ("parameter", true) => {
+                match current_param.take() {
+                    Some((name, is_string)) if current_tool.is_some() => {
+                        let raw = xml_unescape(current_value.trim());
+                        let value = if is_string {
+                            serde_json::Value::String(raw)
+                        } else {
+                            serde_json::from_str(&raw)
+                                .unwrap_or(serde_json::Value::String(raw))
+                        };
+                        current_args.insert(name, value);
+                        current_value.clear();
+                    }
+                    _ => malformed = true,
+                }
+            }
+            ("invoke", false) => {
+                if current_tool.is_some() || current_param.is_some() {
+                    malformed = true;
+                } else if let Some(name) = tag_attr(&attrs, "name") {
+                    current_tool = Some(name);
+                    current_args = serde_json::Map::new();
+                } else {
+                    malformed = true;
+                }
+            }
+            ("invoke", true) => {
+                if let Some(tool) = current_tool.take() {
+                    if current_param.is_some() {
+                        malformed = true;
+                    }
+                    actions.push(serde_json::json!({
+                        "tool": tool,
+                        "args": serde_json::Value::Object(current_args.clone())
+                    }));
+                    current_args = serde_json::Map::new();
+                } else {
+                    malformed = true;
+                }
+            }
+            ("calls", _) => {}
+            _ => {}
+        }
+    }
+
+    if !saw_dsml {
+        return None;
+    }
+    let tail = &text[cursor..];
+    if current_param.is_some() {
+        malformed = true;
+    } else if current_tool.is_none() {
+        reply_parts.push(tail.to_string());
+    } else {
+        malformed = true;
+    }
+    if current_param.is_some() || current_tool.is_some() {
+        malformed = true;
+    }
+    let reply = reply_parts
+        .join("")
+        .trim()
+        .trim_matches('`')
+        .trim()
+        .to_string();
+    Some((reply, actions, malformed))
+}
+
 fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>, bool) {
     let cleaned = text
         .trim()
@@ -2711,6 +2826,25 @@ fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>, bo
         .trim_start_matches("```")
         .trim_end_matches("```")
         .trim();
+    if let Some((dsml_reply, mut dsml_actions, dsml_bad)) = parse_dsml_tool_calls(cleaned) {
+        dsml_actions.retain(|action| {
+            action
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .map(|tool| !tool.trim().is_empty())
+                .unwrap_or(false)
+        });
+        dsml_actions.truncate(64);
+        if !dsml_bad && !dsml_actions.is_empty() {
+            return (dsml_reply, Vec::new(), dsml_actions, false);
+        }
+        return (
+            "模型返回的动作格式不完整，本轮已安全停止；没有执行任何未识别的操作。请再发一次更明确的指令。".into(),
+            Vec::new(),
+            Vec::new(),
+            true,
+        );
+    }
     let values = if let Ok(value) = serde_json::from_str::<serde_json::Value>(cleaned) {
         vec![value]
     } else {
