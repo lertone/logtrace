@@ -2423,7 +2423,12 @@ fn manager_write_path(raw: &str) -> Result<PathBuf, String> {
     Err("只能写入用户目录或已登记项目".into())
 }
 
-fn run_shell_command(command: &str, cwd: Option<String>) -> Result<String, String> {
+fn run_shell_command(
+    command: &str,
+    cwd: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<String, String> {
+    let limit_secs = timeout_secs.unwrap_or(300).clamp(10, 600);
     let lower = command.to_lowercase();
     for blocked in [
         ".ssh",
@@ -2465,9 +2470,11 @@ fn run_shell_command(command: &str, cwd: Option<String>) -> Result<String, Strin
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
         }
-        if started.elapsed() > std::time::Duration::from_secs(120) {
+        if started.elapsed() > std::time::Duration::from_secs(limit_secs) {
             let _ = child.kill();
-            return Err("命令超时（120 秒）已终止；请拆分命令或加超时参数".into());
+            return Err(format!(
+                "命令超时（{limit_secs} 秒）已终止；请拆分命令、缩小扫描范围，或调大 timeout 后重试"
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     };
@@ -3325,7 +3332,14 @@ fn manager_execute(
         }
         "run_shell" => {
             let command = manager_arg(args, "command").ok_or("缺少 command")?;
-            run_shell_command(&command, manager_arg(args, "cwd"))
+            let timeout = args.get("timeout").and_then(|value| {
+                value.as_u64().or_else(|| {
+                    value
+                        .as_str()
+                        .and_then(|text| text.trim().parse::<u64>().ok())
+                })
+            });
+            run_shell_command(&command, manager_arg(args, "cwd"), timeout)
         }
         "write_file" => {
             let path = manager_arg(args, "path").ok_or("缺少 path")?;
@@ -3630,7 +3644,7 @@ pub async fn assistant_manage(
 - search_project_files {{"query":"文件名关键词"}}（只在已登记项目目录内搜索，用于定位项目文件）
 - list_commits {{"project":"项目名或 id","limit":10}}（读取 Git 提交节点，用于解释进度）
 - read_file {{"path":"绝对路径"}}（只读，拒绝凭据文件）
-- run_shell {{"command":"PowerShell 命令","cwd":"可选目录"}}（执行权限；120 秒超时）
+- run_shell {{"command":"PowerShell 命令","cwd":"可选目录","timeout":可选超时秒数，默认 300，最大 600}}（执行权限；超时自动终止；大范围扫描请分步或缩小目录）
 - write_file {{"path":"绝对路径","content":"文本"}}（执行权限；用户目录或项目内）
 - fetch_url {{"url":"https://..."}}（执行权限；抓取网页/API 文本）
 - install_skill_from_url {{"url":"https://.../SKILL.md","name":"可选","description":"可选","agents":["agent-id"]}}（下载并安装技能）
