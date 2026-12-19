@@ -4845,6 +4845,44 @@ mod tests {
     }
 
     #[test]
+    fn dsml_tool_calls_are_parsed_into_actions() {
+        let sample = r#"抱歉，前两次扫盘命令应该是超时了（递归深度太大），我换成轻量方式分步来。先确认 shell 正常：
+<｜DSML｜ calls>
+<｜DSML｜ invoke name="run_shell">
+<｜DSML｜ parameter name="command" string="true">Get-ChildItem 'C:\Users\HP\Desktop' -Directory -Force | Select-Object -ExpandProperty Name</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+</｜DSML｜ calls>"#;
+        let (reply, thinking, actions, malformed) = manager_parse(sample);
+        assert!(!malformed);
+        assert!(thinking.is_empty());
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0]["tool"], "run_shell");
+        assert_eq!(
+            actions[0]["args"]["command"],
+            r"Get-ChildItem 'C:\Users\HP\Desktop' -Directory -Force | Select-Object -ExpandProperty Name"
+        );
+        assert!(reply.contains("先确认 shell 正常"));
+    }
+
+    #[test]
+    fn dsml_numeric_and_boolean_params_keep_json_types() {
+        let sample = r#"<｜DSML｜ calls><｜DSML｜ invoke name="list_commits"><｜DSML｜ parameter name="project" string="true">Log Trace</｜DSML｜ parameter><｜DSML｜ parameter name="limit" string="false">5</｜DSML｜ parameter></｜DSML｜ invoke></｜DSML｜ calls>"#;
+        let (_, _, actions, malformed) = manager_parse(sample);
+        assert!(!malformed);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0]["args"]["project"], "Log Trace");
+        assert_eq!(actions[0]["args"]["limit"], 5);
+    }
+
+    #[test]
+    fn incomplete_dsml_is_malformed() {
+        let sample = r#"<｜DSML｜ calls><｜DSML｜ invoke name="run_shell"><｜DSML｜ parameter name="command" string="true">Get-ChildItem"#;
+        let (_, _, actions, malformed) = manager_parse(sample);
+        assert!(malformed);
+        assert!(actions.is_empty());
+    }
+
+    #[test]
     fn cli_agents_get_task_pointer_and_ledger_access() {
         let file = "C:/tmp/task.md";
         for agent in ["claude-code", "codex", "opencode", "copilot-cli"] {
