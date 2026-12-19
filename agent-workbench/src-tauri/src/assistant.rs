@@ -340,7 +340,33 @@ pub async fn chat_with_system(
         "role": "system",
         "content": system
     })];
-    for message in messages.iter().rev().take(20).rev() {
+    // 长任务可能累积几十轮工具结果：按字符预算保留最近历史，而不是只看最后 20 条，
+    // 同时固定保留最早的用户消息，避免原始任务被挤出上下文。
+    const HISTORY_CHAR_BUDGET: usize = 60_000;
+    const HISTORY_MAX_MESSAGES: usize = 80;
+    let mut selected: Vec<usize> = Vec::new();
+    let mut used_chars = 0usize;
+    for (index, message) in messages.iter().enumerate().rev() {
+        if message.content.trim().is_empty() && message.attachments.is_empty() {
+            continue;
+        }
+        let cost = message.content.chars().count() + 200;
+        if !selected.is_empty()
+            && (used_chars + cost > HISTORY_CHAR_BUDGET || selected.len() >= HISTORY_MAX_MESSAGES)
+        {
+            break;
+        }
+        selected.push(index);
+        used_chars += cost;
+    }
+    selected.reverse();
+    if let Some(first_user) = messages.iter().position(|m| m.role != "assistant") {
+        if !selected.contains(&first_user) && !messages[first_user].content.trim().is_empty() {
+            selected.insert(0, first_user);
+        }
+    }
+    for index in selected {
+        let message = &messages[index];
         if message.content.trim().is_empty() && message.attachments.is_empty() {
             continue;
         }
