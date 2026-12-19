@@ -2889,7 +2889,7 @@ fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>, bo
             .map(|tool| !tool.trim().is_empty())
             .unwrap_or(false)
     });
-    actions.truncate(24);
+    actions.truncate(64);
     if !values.is_empty() && (!reply.trim().is_empty() || !actions.is_empty()) {
         return (reply, thinking, actions, false);
     }
@@ -3674,18 +3674,71 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
 本地上下文：
 {context}"#
     );
+    // 长任务可能跨越很多轮工具调用：把最近的用户请求固定注入系统提示，
+    // 这样即使历史窗口压缩、用户后面只发「继续」，模型也不会忘记原始目标。
+    let pinned_prompts: Vec<String> = {
+        let mut prompts: Vec<String> = messages
+            .iter()
+            .filter(|m| {
+                m.role != "assistant"
+                    && !m.content.trim().is_empty()
+                    && !m.content.starts_with("工具 ")
+            })
+            .map(|m| {
+                m.content
+                    .trim()
+                    .chars()
+                    .take(2000)
+                    .collect::<String>()
+            })
+            .collect();
+        if prompts.len() > 6 {
+            prompts = prompts.split_off(prompts.len() - 6);
+        }
+        prompts
+    };
+    let system = if pinned_prompts.is_empty() {
+        system
+    } else {
+        let mut extra = String::from(
+            "\n\n最近的用户请求（长循环中始终以这些请求为目标；若已经全部完成再收尾）：",
+        );
+        for (index, prompt) in pinned_prompts.iter().enumerate() {
+            extra.push_str(&format!("\n{}. {}", index + 1, prompt));
+        }
+        format!("{system}{extra}")
+    };
     let mut working = messages;
     let mut actions: Vec<ManagerAction> = Vec::new();
     let mut thinking: Vec<String> = Vec::new();
     let mut reply = String::new();
-    let max_rounds = if mode == "execute" { 60 } else if mode == "manage" { 24 } else { 12 };
-    let max_actions = if mode == "execute" { 10 } else { 6 };
+    let max_rounds = if mode == "execute" {
+        240
+    } else if mode == "manage" {
+        80
+    } else {
+        40
+    };
+    let max_actions = if mode == "execute" {
+        40
+    } else if mode == "manage" {
+        20
+    } else {
+        16
+    };
     let max_parse_retries = 2u32;
     let mut parse_retries = 0u32;
     let mut malformed_stop = false;
-    let time_limit_secs: u64 = if mode == "execute" { 600 } else { 180 };
+    let time_limit_secs: u64 = if mode == "execute" {
+        1800
+    } else if mode == "manage" {
+        900
+    } else {
+        600
+    };
     let started = std::time::Instant::now();
-    let mut seen_calls: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut last_call_key: Option<String> = None;
+    let mut repeat_streak = 0u32;
     let mut stalled = false;
     for _round in 0..max_rounds {
         // 长任务保留时间上限：超时先停下并给出“继续对话接着做”的出口，
@@ -3700,7 +3753,7 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
         let text = crate::assistant::chat_with_system(&working, &config, &system).await?;
         let (next_reply, next_thinking, planned, malformed) = manager_parse(&text);
         for step in next_thinking {
-            if !thinking.contains(&step) && thinking.len() < 10 {
+            if !thinking.contains(&step) && thinking.len() < 24 {
                 thinking.push(step);
             }
         }
@@ -3751,11 +3804,15 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!({}));
             let call_key = format!("{tool}|{args}");
-            let count = seen_calls.entry(call_key).or_insert(0);
-            *count += 1;
-            if *count >= 3 {
+            if last_call_key.as_deref() == Some(call_key.as_str()) {
+                repeat_streak += 1;
+            } else {
+                last_call_key = Some(call_key);
+                repeat_streak = 1;
+            }
+            if repeat_streak >= 3 {
                 reply = format!(
-                    "检测到重复调用 `{tool}` 且没有进展，已停止本轮。请补充更具体的信息，或让我换一种方式。"
+                    "检测到连续重复调用 `{tool}` 且没有进展，已停止本轮。请补充更具体的信息，或让我换一种方式。"
                 );
                 stalled = true;
                 break;
