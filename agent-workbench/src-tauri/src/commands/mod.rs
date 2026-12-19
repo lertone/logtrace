@@ -3822,6 +3822,29 @@ dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任�
                 thinking.push(step);
             }
         }
+        let looks_like_refusal = planned.is_empty()
+            && !malformed
+            && (next_reply.contains("未启用所需工具")
+                || next_reply.contains("未启用工具")
+                || next_reply.contains("无法直接执行该操作")
+                || next_reply.contains("没有可用工具")
+                || next_reply.contains("无法调用工具"));
+        if looks_like_refusal && parse_retries < max_parse_retries {
+            parse_retries += 1;
+            // 某些模型会误以为自己没有工具而直接拒绝；提醒它工具已经启用后重试，
+            // 避免把本可查询的问题误答成「当前对话未启用所需工具」。
+            working.push(crate::models::AssistantMessage {
+                role: "assistant".into(),
+                content: text.chars().take(2000).collect(),
+                attachments: Vec::new(),
+            });
+            working.push(crate::models::AssistantMessage {
+                role: "user".into(),
+                content: "工具已经在本对话启用，不要声称未启用工具或无法执行操作。请直接输出 JSON actions 调用当前权限允许的工具（例如 list_projects / search_projects / list_sessions / search_project_files / search_files / read_file）；如果任务确实需要执行权限，请在 reply 中明确提示用户点击输入框底部切到「执行」，其余查询继续完成。".into(),
+                attachments: Vec::new(),
+            });
+            continue;
+        }
         if malformed {
             if parse_retries < max_parse_retries {
                 parse_retries += 1;
