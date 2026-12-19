@@ -2525,12 +2525,18 @@ fn fetch_url_text(url: &str) -> Result<String, String> {
 fn manager_context() -> String {
     let mut out = String::new();
     let projects_list = projects::load_projects();
-    out.push_str("项目（id | 名称 | 路径 | 执行 Agent | 契约 Agent）：\n");
-    for p in projects_list.iter().take(30) {
+    out.push_str("项目（id | 名称 | 显示名/别名 | 路径 | 执行 Agent | 契约 Agent）：\n");
+    for p in projects_list.iter().take(60) {
+        let display = if p.alias.trim().is_empty() {
+            "-"
+        } else {
+            p.alias.trim()
+        };
         out.push_str(&format!(
-            "- {} | {} | {} | executor={} | contracts={}\n",
+            "- {} | {} | {} | {} | executor={} | contracts={}\n",
             p.id,
             p.name,
+            display,
             p.path,
             if p.executor_agent.is_empty() {
                 "auto"
@@ -2583,9 +2589,13 @@ fn manager_context() -> String {
             s.description
         ));
     }
-    out.push_str("\n最近 Agent 会话（Agent | 项目 | cwd）：\n");
-    for s in sessions::scan().iter().take(15) {
-        out.push_str(&format!("- {} | {} | {}\n", s.agent, s.project, s.cwd));
+    out.push_str("\n最近 Agent 会话（Agent | 项目 | cwd | 标题）：\n");
+    for s in sessions::scan().iter().take(20) {
+        let title: String = s.title.replace('\n', " ").chars().take(50).collect();
+        out.push_str(&format!(
+            "- {} | {} | {} | {}\n",
+            s.agent, s.project, s.cwd, title
+        ));
     }
     out
 }
@@ -2934,6 +2944,7 @@ fn manager_is_read_tool(tool: &str) -> bool {
     matches!(
         tool,
         "list_projects"
+            | "search_projects"
             | "list_todos"
             | "list_agents"
             | "list_personas"
@@ -2946,8 +2957,10 @@ fn manager_is_read_tool(tool: &str) -> bool {
             | "preview_todo_agent"
             | "search_skills"
             | "search_files"
+            | "search_project_files"
             | "read_file"
             | "list_commits"
+            | "usage_report"
     )
 }
 
@@ -2989,10 +3002,16 @@ fn manager_execute(
             Ok(list
                 .iter()
                 .map(|p| {
+                    let display = if p.alias.trim().is_empty() {
+                        "-"
+                    } else {
+                        p.alias.trim()
+                    };
                     format!(
-                        "{} | {} | {} | executor={} | contracts={}",
+                        "{} | {} | 显示名={} | {} | executor={} | contracts={}",
                         p.id,
                         p.name,
+                        display,
                         p.path,
                         if p.executor_agent.is_empty() {
                             "auto"
@@ -3004,6 +3023,48 @@ fn manager_execute(
                 })
                 .collect::<Vec<_>>()
                 .join("\n"))
+        }
+        "search_projects" => {
+            let query = manager_arg(args, "query")
+                .unwrap_or_default()
+                .to_lowercase();
+            let list = projects::load_projects();
+            let lines: Vec<String> = list
+                .iter()
+                .filter(|p| {
+                    query.is_empty()
+                        || p.id.to_lowercase().contains(&query)
+                        || p.name.to_lowercase().contains(&query)
+                        || p.alias.to_lowercase().contains(&query)
+                        || p.path.to_lowercase().contains(&query)
+                })
+                .take(60)
+                .map(|p| {
+                    let display = if p.alias.trim().is_empty() {
+                        "-"
+                    } else {
+                        p.alias.trim()
+                    };
+                    format!(
+                        "{} | {} | 显示名={} | {} | executor={} | contracts={}",
+                        p.id,
+                        p.name,
+                        display,
+                        p.path,
+                        if p.executor_agent.is_empty() {
+                            "auto"
+                        } else {
+                            &p.executor_agent
+                        },
+                        p.agents.join(",")
+                    )
+                })
+                .collect();
+            if lines.is_empty() {
+                Ok("没有匹配的项目；可再用 search_files / search_project_files 按文件名查找".into())
+            } else {
+                Ok(lines.join("\n"))
+            }
         }
         "list_todos" => {
             let list = todos::build(&ledger::load_entries());
@@ -3060,8 +3121,11 @@ fn manager_execute(
             let list = sessions::scan();
             Ok(list
                 .iter()
-                .take(30)
-                .map(|s| format!("{} | {} | {}", s.agent, s.project, s.cwd))
+                .take(40)
+                .map(|s| {
+                    let title: String = s.title.replace('\n', " ").chars().take(50).collect();
+                    format!("{} | {} | {} | {}", s.agent, s.project, s.cwd, title)
+                })
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
@@ -3628,6 +3692,7 @@ pub async fn assistant_manage(
 {{"thinking":["一两句简短推理，最多 4 条"],"reply":"用中文说明你做了什么和下一步","actions":[{{"tool":"工具名","args":{{...}}}}]}}
 可用工具：
 - list_projects / list_todos / list_agents / list_personas / list_sessions / list_skills / list_entries {{}}
+- search_projects {{"query":"可选关键词"}}（按已登记项目的 id、名称、显示名/别名与路径查找）
 - read_skill {{"skill_id":"..."}}
 - create_persona_pool {{"name":"池名"}}
 - rename_persona_pool {{"pool_id":"...","name":"新名字"}}
@@ -3664,7 +3729,7 @@ pub async fn assistant_manage(
 - cleanup_backups {{"keep":5}}
 - dispatch_todo {{"todo_id":"..."}}（后台派发并监督）
 - run_todo {{"todo_id":"...","agent_id":"可选"}}（直接启动项目 Agent）
-规则：需要 ID 时先调用 list_* 查询；不要编造 ID；不需要动作时 actions 为空；不要声称执行了未执行的动作。
+规则：需要 ID 时先调用 list_* 查询；不要编造 ID；不需要动作时 actions 为空；不要声称执行了未执行的动作。查找项目时，本地上下文与 list_projects 已包含项目名称与显示名/别名，project 参数支持项目 id、名称或显示名/别名；找不到时先调用 search_projects，再按文件名调用 search_project_files / search_files，不要臆测某个项目不存在。项目列表由本机 Agent 会话记录的工作目录聚合而来（例如 Qoder 读取 ~/.qoder-cn/projects 下的会话），名称取目录末段，显示名/别名由用户在项目页设置；不要声称自己做了全盘扫描。本对话的工具已经启用，不要回答「当前对话未启用所需工具」或「无法直接执行该操作」之类的话；如果某个工具需要更高权限（只读/管理模式下需要 run_shell、write_file、fetch_url 等执行权限工具），明确提示用户点击输入框底部权限切换到「执行」，其余允许的查询继续完成。大范围扫盘或耗时命令请拆成轻量分步命令，必要时显式传 timeout。
 dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任务在后台运行，你可以继续对话」。
 执行权限下 run_shell 就是你的手：可以用 git clone、npm、python、curl 等完成任务。不要反复向用户确认常规步骤，也不要因为一次命令失败就停下，先读错误再换办法。
 凭据文件（.env、.ssh、id_rsa、token 等）禁止读取或写入；git push 由项目守卫强制人工审批，不要尝试绕过。
