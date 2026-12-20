@@ -364,6 +364,29 @@ pub fn runtime_skill_index(agent_id: &str) -> String {
     redact_secrets(&out)
 }
 
+/// 该 Agent 的常驻人设/技能是否已经落在它默认会读取的文件里：
+/// 全局 instructions、原生技能目录，或同步到项目里的 persona 规则文件。
+/// 已有文件入口时任务提示不再重复塞常驻人设，避免同一份内容在提示词里重复出现。
+pub fn resident_context_on_files(agent_id: &str, project_path: &str) -> bool {
+    let has_persona = !personas::links_for(agent_id).is_empty();
+    let has_skills = !crate::skills::for_agent(agent_id).is_empty();
+    if !has_persona && !has_skills {
+        return true;
+    }
+    if !crate::agent_profiles::global_instruction_paths(agent_id).is_empty() {
+        return true;
+    }
+    let mdc = crate::agent_profiles::rule_format(agent_id) == "mdc";
+    let file_name = format!(
+        "logtrace-persona-{}.{}",
+        paths::safe_name(agent_id),
+        if mdc { "mdc" } else { "md" }
+    );
+    crate::agent_profiles::project_rule_dirs(agent_id)
+        .iter()
+        .any(|rel| Path::new(project_path).join(rel).join(&file_name).is_file())
+}
+
 const MANAGED_SKILL_MARKER: &str = ".logtrace-managed";
 
 fn split_frontmatter(text: &str) -> (Vec<String>, String) {

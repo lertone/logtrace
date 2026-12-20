@@ -1211,12 +1211,6 @@ fn run_todo_inner(
     // The project's declared Agent always wins; a stray recent Claude Code
     // session must never hijack another project.
     let chosen = choose_todo_agent(&project, agent_id, prefer_cli);
-    // GUI agents cannot read files, so they get a short persona and a skill
-    // index. CLI agents may read global instructions, but most only have a
-    // project AGENTS.md and no persona surface at all — omitting the persona
-    // here meant every CLI task ran without the assigned identity. Include the
-    // resident persona and skill index for both modes; the CLI block is small
-    // and points at absolute SKILL.md paths.
     // IDE / desktop / extension agents are always opened through their
     // launcher. Detection may also expose a `cursor`/`trae` shell command, but
     // running it in a terminal just exits immediately and marks the todo
@@ -1225,10 +1219,41 @@ fn run_todo_inner(
         .as_ref()
         .map(|agent| agent.category != "cli")
         .unwrap_or(false);
-    let runtime_persona = chosen
+    // 桌面助手（豆包 / WorkBuddy / Cindy 等）不一定会打开项目目录，读不到项目内
+    // 任务文件，只能走剪贴板/聊天框内联文本；CLI、IDE 与 IDE 扩展可以读项目文件。
+    let project_file_capable = chosen
         .as_ref()
-        .map(|agent| injector::runtime_persona(&agent.id))
-        .unwrap_or_default();
+        .map(|agent| agent.category != "desktop")
+        .unwrap_or(false);
+    let safe_id: String = todo_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let stem = if safe_id.is_empty() { "task" } else { &safe_id };
+
+    // 常驻人设/技能已经由 Log Trace 写进 Agent 会自动读取的全局指令、原生技能目录
+    // 或项目规则文件；只有在目标 Agent 没有任何文件入口（例如桌面助手）时，才把
+    // 常驻人设内联进任务提示，避免同一份人设在提示词里重复出现。
+    let context_on_files = chosen
+        .as_ref()
+        .map(|agent| injector::resident_context_on_files(&agent.id, &project.path))
+        .unwrap_or(false);
+    let runtime_persona = if context_on_files {
+        String::new()
+    } else {
+        chosen
+            .as_ref()
+            .map(|agent| injector::runtime_persona(&agent.id))
+            .unwrap_or_default()
+    };
+    let agent_skills = if context_on_files {
+        String::new()
+    } else {
+        chosen
+            .as_ref()
+            .map(|agent| injector::runtime_skill_index(&agent.id))
+            .unwrap_or_default()
+    };
 
     let mut contract_files: Vec<String> = Vec::new();
     for id in &project.agents {
@@ -1248,23 +1273,56 @@ fn run_todo_inner(
         .map(|brief| format!("\nAI 助理拆解（供参考，不必逐字复述）：\n{brief}\n"))
         .unwrap_or_default();
     let task_persona = crate::task_personas::get(&todo_id);
+    let task_skills = crate::skills::by_ids(&task_persona.skill_ids);
+    // 任务级人设与技能只作用于当前待办，不写进常驻规则文件；可读文件的 Agent
+    // 改读项目内 .logtrace/todo-<id>.persona.md / .skills.md，提示词里只留文件指针。
+    // 读不到文件的桌面助手才退回内联文本。
+    let task_dir = Path::new(&project.path).join(".logtrace");
+    if project_file_capable && (!task_persona.content.trim().is_empty() || !task_skills.is_empty()) {
+        fs::create_dir_all(&task_dir).map_err(|e| format!("创建任务目录失败：{e}"))?;
+    }
     let task_block = if task_persona.content.trim().is_empty() {
         String::new()
+    } else if project_file_capable {
+        let file = task_dir.join(format!("todo-{stem}.persona.md"));
+        let body = format!(
+            "# 本次任务专属人设（仅本次任务，优先于项目通用偏好，但不得违反共享身份）\n\n{}\n",
+            task_persona.content.trim()
+        );
+        fs::write(&file, body).map_err(|e| format!("写入任务人设失败：{e}"))?;
+        format!(
+            "\n本次任务专属人设：先读取 `{}` 并遵循（仅本次任务，优先于项目通用偏好，但不得违反共享身份）。\n",
+            file.display()
+        )
     } else {
         format!(
             "\n任务人设（仅本次任务，优先于项目通用偏好，但不得违反共享身份）：\n{}\n",
             task_persona.content
         )
     };
-    let task_skills = crate::skills::by_ids(&task_persona.skill_ids);
     let skill_block = if task_skills.is_empty() {
         String::new()
+    } else if project_file_capable {
+        let file = task_dir.join(format!("todo-{stem}.skills.md"));
+        let mut body = String::from("# 本次任务专属技能（完整内容在本文件内，按需读取执行）\n\n");
+        for skill in &task_skills {
+            body.push_str(&format!(
+                "## {}\n- 来源：{}\n\n{}\n\n---\n\n",
+                skill.name,
+                skill.path,
+                crate::skills::excerpt(&skill.content, 4000)
+            ));
+        }
+        fs::write(&file, body).map_err(|e| format!("写入任务技能失败：{e}"))?;
+        format!(
+            "\n本任务专属技能：先读取 `{}`（已包含技能说明与正文）。\n",
+            file.display()
+        )
     } else if is_gui {
-        // GUI agents paste plain text and cannot open SKILL.md reliably. A
-        // compact excerpt is enough for the task; the full file stays local.
+        // 无文件入口的 GUI 助手只能接收纯文本，给精简版技能说明。
         let mut out = String::from("\n本任务技能（精简版；完整内容在 Log Trace 技能库）：\n");
         let mut budget = 2400usize;
-        for skill in task_skills {
+        for skill in &task_skills {
             if budget == 0 {
                 break;
             }
@@ -1275,7 +1333,7 @@ fn run_todo_inner(
         out
     } else {
         let mut out = String::from("\n本任务技能（按需读取对应文件，不要全文抄进回答）：\n");
-        for skill in task_skills {
+        for skill in &task_skills {
             out.push_str(&format!("- {}：{}\n", skill.name, skill.path));
         }
         out
@@ -1302,26 +1360,35 @@ fn run_todo_inner(
 
     let scripts = paths::ledger_home().join("scripts");
     fs::create_dir_all(&scripts).map_err(|e| format!("创建脚本目录失败：{e}"))?;
-    let safe_id: String = todo_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    let stem = if safe_id.is_empty() { "task" } else { &safe_id };
     let prompt_file = scripts.join(format!("todo-{stem}.md"));
     fs::write(&prompt_file, &prompt).map_err(|e| format!("写入任务文件失败：{e}"))?;
 
-    // GUI agents never read AGENTS.md. Give them a compact persona and a skill
-    // index only; full SKILL.md files are no longer pasted into the clipboard.
-    // CLI agents get the same index in the task prompt: their native skill
-    // loaders are not guaranteed to know Log Trace's library.
-    let agent_skills = chosen
-        .as_ref()
-        .map(|agent| injector::runtime_skill_index(&agent.id))
-        .unwrap_or_default();
+    // 非 CLI 且能读项目文件的 Agent（IDE / 扩展）：把完整任务写进项目内
+    // .logtrace/todo-<id>.task.md，只往聊天框/剪贴板放文件指针，不把
+    // 长提示词和人设重复塞进输入框。
+    let project_task_file = if is_gui && project_file_capable {
+        let dir = Path::new(&project.path).join(".logtrace");
+        fs::create_dir_all(&dir).map_err(|e| format!("创建任务目录失败：{e}"))?;
+        let file = dir.join(format!("todo-{stem}.task.md"));
+        fs::write(&file, &prompt).map_err(|e| format!("写入任务文件失败：{e}"))?;
+        Some(file)
+    } else {
+        None
+    };
     let gui_extra = format!(
         "{runtime_persona}{agent_skills}{task_block}{skill_block}{attachment_block}"
     );
-    let clipboard_text = clipboard_task_text(&todo, &project, &todo_id, &gui_extra);
+    let clipboard_text = if let Some(file) = &project_task_file {
+        format!(
+            "Log Trace 待办 todo:{todo_id}\n项目：{name}\n目录：{path}\n请读取项目内任务文件 `{rel}`（绝对路径：{abs}）并按其中要求执行。\n完成后：在项目根目录写 .logtrace/todo-{todo_id}.json，内容 {{\"status\":\"done\",\"summary\":\"一句话结果\"}}；不要 commit / push。",
+            name = project.name,
+            path = project.path,
+            rel = format!(".logtrace/todo-{stem}.task.md"),
+            abs = file.display(),
+        )
+    } else {
+        clipboard_task_text(&todo, &project, &todo_id, &gui_extra)
+    };
 
     let Some(agent) = chosen else {
         // Nothing runnable: never jump to Explorer on its own. Mark the todo
