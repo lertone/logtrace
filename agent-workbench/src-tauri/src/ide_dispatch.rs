@@ -88,6 +88,134 @@ fn write_script() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn vision_script_path() -> PathBuf {
+    crate::paths::ledger_home()
+        .join("scripts")
+        .join("vision-dispatch.ps1")
+}
+
+fn write_vision_script() -> Result<PathBuf, String> {
+    let path = vision_script_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("创建脚本目录失败：{e}"))?;
+    }
+    crate::platform::write_script(&path, include_str!("vision_dispatch.ps1"))
+        .map_err(|e| format!("写入视觉派单脚本失败：{e}"))?;
+    Ok(path)
+}
+
+fn vision_temp(tag: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("logtrace-vision-{}-{tag}", std::process::id()))
+}
+
+/// 实测 UI Automation 读不到输入框、直接走视觉定位更快的聊天类桌面应用。
+/// 其它 GUI Agent 先走 UIA，UIA 返回 NoEditor 时也会再尝试视觉兜底。
+fn vision_first(agent_id: &str) -> bool {
+    matches!(agent_id, "workbuddy" | "trae-cn" | "trae")
+}
+
+#[cfg(windows)]
+fn run_vision_script(
+    script: &PathBuf,
+    action: &str,
+    proc_name: &str,
+    title_hint: &str,
+    text_file: Option<&PathBuf>,
+    x: f64,
+    y: f64,
+    out: &PathBuf,
+) -> bool {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new("powershell");
+    command
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script)
+        .arg("-Action")
+        .arg(action)
+        .arg("-ProcName")
+        .arg(proc_name)
+        .arg("-OutFile")
+        .arg(out)
+        .arg("-X")
+        .arg(format!("{x:.5}"))
+        .arg("-Y")
+        .arg(format!("{y:.5}"));
+    if !title_hint.trim().is_empty() {
+        command.arg("-TitleHint").arg(title_hint);
+    }
+    if let Some(file) = text_file {
+        command.arg("-TextFile").arg(file);
+    }
+    let Ok(output) = command
+        .creation_flags(0x0800_0000)
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(&output.stdout).contains("RESULT=OK")
+}
+
+fn ask_vision(prompt: &str, image: &PathBuf) -> Result<String, String> {
+    let config = crate::ledger::load_config();
+    if !config.assistant_enabled || config.assistant_model.trim().is_empty() {
+        return Err("视觉定位需要启用 API 助理并配置模型".into());
+    }
+    let meta = std::fs::metadata(image).map_err(|e| format!("读取截图失败：{e}"))?;
+    let messages = vec![crate::models::AssistantMessage {
+        role: "user".into(),
+        content: prompt.to_string(),
+        attachments: vec![crate::models::Attachment {
+            name: "window.png".into(),
+            path: image.to_string_lossy().into_owned(),
+            mime: "image/png".into(),
+            size: meta.len(),
+            kind: "image".into(),
+        }],
+    }];
+    let handle = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(crate::assistant::chat_with_system(
+            &messages,
+            &config,
+            "你是 Log Trace 的桌面视觉定位模块，只输出严格 JSON，不要 Markdown 代码块。",
+        ))
+    });
+    handle.join().map_err(|_| "视觉定位线程异常".to_string())?
+}
+
+fn extract_json(text: &str) -> Option<serde_json::Value> {
+    let trimmed = text
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return Some(value);
+    }
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(&trimmed[start..=end]).ok()
+}
+
+fn norm_coord(value: &serde_json::Value, key: &str) -> Option<f64> {
+    let n = value.get(key)?.as_f64()?;
+    if n.is_finite() && (0.0..=1.0).contains(&n) {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+fn cleanup_vision_files(paths: &[PathBuf]) {
+    for path in paths {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// 最多等 `wait_windows` 轮（每轮间隔 `interval_ms`），覆盖 IDE 冷启动。
 /// `title_hint` 用来在多个窗口里挑出属于当前项目的那个。
 pub fn dispatch(
