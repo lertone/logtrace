@@ -1730,24 +1730,41 @@ fn spawn_assistant_dispatch(app: tauri::AppHandle, todo_id: String) -> Result<St
     let project_name = project.name.clone();
     let project_path = project.path.clone();
     let todo_content = todo.content.clone();
+    let todo_attachments = todo
+        .attachments
+        .iter()
+        .map(|item| format!("- {}（{}）：{}", item.name, item.kind, item.path))
+        .collect::<Vec<_>>()
+        .join("\n");
     tauri::async_runtime::spawn(async move {
         let config = ledger::load_config();
-        let context = format!(
-            "项目：{}\n工作目录：{}\n待办：{}\n",
-            project_name, project_path, todo_content
-        );
+        let project_brief = fs::read_to_string(paths::project_brief_file(&project_name))
+            .unwrap_or_default();
+        let brief_excerpt: String = project_brief.trim().chars().take(3000).collect();
+        // AI 助手负责把待办拆成执行 Agent 可直接照做的任务说明；人设和技能已经
+        // 由 Log Trace 写进规则文件/任务文件，不在简报里重复复述。
+        let system = "你是 Log Trace 的内部 AI 助手，负责把待办拆解成可直接交给执行 Agent 的任务说明。\n只输出纯文本执行说明（最多 20 行），包含：目标、具体步骤、边界与禁止项、验收标准、完成后回写 .logtrace/todo-<id>.json（status 与一句话 summary）。\n人设、长期记忆与技能由 Log Trace 通过全局指令、项目规则或任务文件下发给执行 Agent，不要在说明里复述或改写人设内容；不要寒暄，不要 Markdown 代码块，不要编造项目里不存在的文件。";
         let ask = format!(
-            "请为下面这条待办写一份简洁执行简报（最多 6 行），包含：目标、具体步骤、验收标准、完成后必须回写 todo_update done。不要寒暄，不要输出代码块。\n\n待办：{}",
-            todo_content
+            "项目：{project_name}\n工作目录：{project_path}\n待办：{todo_content}\n{attachments}{brief}\n请为这条待办生成给执行 Agent 的任务说明。",
+            attachments = if todo_attachments.trim().is_empty() {
+                String::new()
+            } else {
+                format!("附件：\n{todo_attachments}\n")
+            },
+            brief = if brief_excerpt.is_empty() {
+                String::new()
+            } else {
+                format!("项目简报（节选）：\n{brief_excerpt}\n")
+            },
         );
         let ask_messages = vec![crate::models::AssistantMessage {
             role: "user".into(),
             content: ask,
             attachments: Vec::new(),
         }];
-        let brief = match crate::assistant::chat(&ask_messages, &config, &context).await {
-            Ok(text) => text.chars().take(800).collect::<String>(),
-            Err(_) => "1. 阅读项目契约与当前待办；\n2. 在项目目录内完成待办描述的工作；\n3. 自测并检查改动；\n4. 按契约追加一条本次任务汇总记录，并写 todo_update done。".to_string(),
+        let brief = match crate::assistant::chat_with_system(&ask_messages, &config, system).await {
+            Ok(text) => text.trim().chars().take(1600).collect::<String>(),
+            Err(_) => "1. 阅读项目契约与当前待办；\n2. 在项目目录内完成待办描述的工作；\n3. 自测并检查改动；\n4. 在项目根目录写 .logtrace/todo-<id>.json 回写 status/summary。".to_string(),
         };
         assistant_task_update(
             &app_bg,
@@ -3041,6 +3058,7 @@ fn manager_is_read_tool(tool: &str) -> bool {
             | "list_sessions"
             | "list_skills"
             | "list_entries"
+            | "list_dispatch_tasks"
             | "get_task_persona"
             | "read_skill"
             | "read_persona_file"
@@ -3226,6 +3244,30 @@ fn manager_execute(
             let view = todos::build(&ledger::load_entries());
             let _ = todos::sync_all(&projects::load_projects(), &view);
             Ok(format!("已创建待办 todo:{}（{}）", entry.id, project.name))
+        }
+        "list_dispatch_tasks" => {
+            let list = list_assistant_tasks();
+            if list.is_empty() {
+                Ok("当前没有 AI 助手派发的任务".into())
+            } else {
+                Ok(list
+                    .iter()
+                    .take(20)
+                    .map(|task| {
+                        format!(
+                            "{} | 待办={} | 项目={} | Agent={} | 阶段={} | {} | 更新={}",
+                            task.id,
+                            task.todo_id,
+                            task.project,
+                            if task.agent.is_empty() { "-" } else { &task.agent },
+                            task.stage,
+                            task.message,
+                            task.updated_at
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
         }
         "dispatch_todo" => {
             let todo_id = manager_arg(args, "todo_id").ok_or("缺少 todo_id；请先调用 list_todos")?;
@@ -3817,10 +3859,11 @@ pub async fn assistant_manage(
 - rename_project {{"project":"项目名/ID/显示名","alias":"新的显示名","note":"可选备注"}}（只改显示名，不移动磁盘目录）
 - usage_report {{"project":"可选项目名"}}（返回今日活动估算、项目 Token、调用次数、用时与待办统计）
 - cleanup_backups {{"keep":5}}
-- dispatch_todo {{"todo_id":"..."}}（后台派发并监督）
+- list_dispatch_tasks {{}}（查看 AI 助手派发任务的最新阶段、实际 Agent 与结果）
+- dispatch_todo {{"todo_id":"..."}}（AI 自动拆解成执行说明并后台派发、启动监督）
 - run_todo {{"todo_id":"...","agent_id":"可选"}}（直接启动项目 Agent）
 规则：需要 ID 时先调用 list_* 查询；不要编造 ID；不需要动作时 actions 为空；不要声称执行了未执行的动作。查找项目时，本地上下文与 list_projects 已包含项目名称与显示名/别名，project 参数支持项目 id、名称或显示名/别名；找不到时先调用 search_projects，再按文件名调用 search_project_files / search_files，不要臆测某个项目不存在。项目列表由本机 Agent 会话记录的工作目录聚合而来（例如 Qoder 读取 ~/.qoder-cn/projects 下的会话），名称取目录末段，显示名/别名由用户在项目页设置；不要声称自己做了全盘扫描。本对话的工具已经启用，不要回答「当前对话未启用所需工具」或「无法直接执行该操作」之类的话；如果某个工具需要更高权限（只读/管理模式下需要 run_shell、write_file、fetch_url 等执行权限工具），明确提示用户点击输入框底部权限切换到「执行」，其余允许的查询继续完成。大范围扫盘或耗时命令请拆成轻量分步命令，必要时显式传 timeout。
-dispatch_todo / run_todo 只在执行权限可用；派发后告知用户「任务在后台运行，你可以继续对话」。
+dispatch_todo / run_todo 只在执行权限可用；用户要求「拆解 / 派发 / 推进执行」待办时，直接由你调用 dispatch_todo（内部会生成执行说明、选择项目 Agent 并启动监督），不要只给用户列操作步骤；派发后可调用 list_dispatch_tasks 查看阶段与结果，再告知用户「任务在后台运行，你可以继续对话」。人设、长期记忆与技能已经写入对应 Agent 的规则或任务文件，不要在建待办/任务人设时把整段人设复制进待办正文。
 执行权限下 run_shell 就是你的手：可以用 git clone、npm、python、curl 等完成任务。不要反复向用户确认常规步骤，也不要因为一次命令失败就停下，先读错误再换办法。
 凭据文件（.env、.ssh、id_rsa、token 等）禁止读取或写入；git push 由项目守卫强制人工审批，不要尝试绕过。
 技能库是 SKILL.md 指令包；任务人设只作用于指定待办，不要写进项目通用契约。
