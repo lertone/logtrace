@@ -216,6 +216,130 @@ fn cleanup_vision_files(paths: &[PathBuf]) {
     }
 }
 
+/// 视觉派单：截窗口 → 视觉模型定位聊天输入框/发送按钮 → 点击并粘贴 → 视觉复核已填入
+/// → 点击发送 → 视觉复核输入框已清空。任何一步失败都返回 None，调用方回退剪贴板。
+#[cfg(windows)]
+fn vision_dispatch(
+    agent_id: &str,
+    proc_name: &str,
+    title_hint: &str,
+    text: &str,
+) -> Option<DispatchOutcome> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let script = write_vision_script().ok()?;
+    let shot_before = vision_temp("before.png");
+    let shot_filled = vision_temp("filled.png");
+    let shot_after = vision_temp("after.png");
+    let text_file = vision_temp("task.txt");
+    let files = [
+        shot_before.clone(),
+        shot_filled.clone(),
+        shot_after.clone(),
+        text_file.clone(),
+    ];
+    if !run_vision_script(
+        &script,
+        "capture",
+        proc_name,
+        title_hint,
+        None,
+        0.0,
+        0.0,
+        &shot_before,
+    ) {
+        cleanup_vision_files(&files);
+        return None;
+    }
+    let locate_prompt = "这是一张桌面应用窗口截图。请找到当前打开的聊天/任务输入框（通常是底部带占位提示的输入区域，用于向 AI 发送消息）。不要选择搜索框、代码编辑区、终端或文件列表。返回严格 JSON：{\"found\":true/false,\"input_x\":输入框中心x(0到1归一化),\"input_y\":输入框中心y,\"send_x\":发送按钮中心x(找不到或不确定填 null),\"send_y\":发送按钮中心y(找不到或不确定填 null),\"reason\":\"简短说明\"}。坐标以整张图左上角为原点、宽高归一化到0-1；如果图中没有打开的聊天输入框或你不确定，found 必须为 false，宁可 false 也不要猜。";
+    let locate_raw = match ask_vision(locate_prompt, &shot_before) {
+        Ok(raw) => raw,
+        Err(_) => {
+            cleanup_vision_files(&files);
+            return None;
+        }
+    };
+    let Some(locate) = extract_json(&locate_raw) else {
+        cleanup_vision_files(&files);
+        return None;
+    };
+    if locate.get("found").and_then(|v| v.as_bool()) != Some(true) {
+        cleanup_vision_files(&files);
+        return None;
+    }
+    let (Some(ix), Some(iy)) = (
+        norm_coord(&locate, "input_x"),
+        norm_coord(&locate, "input_y"),
+    ) else {
+        cleanup_vision_files(&files);
+        return None;
+    };
+    let _ = std::fs::write(&text_file, text);
+    if !run_vision_script(
+        &script,
+        "fill",
+        proc_name,
+        title_hint,
+        Some(&text_file),
+        ix,
+        iy,
+        &shot_filled,
+    ) {
+        cleanup_vision_files(&files);
+        return None;
+    }
+    let verify_prompt = "这是点击聊天输入框并粘贴任务文字后的窗口截图。请判断：那段待发送的任务文字是否已经出现在聊天输入框里（不是占位提示，也不是贴到代码编辑器、搜索框或其他位置）。只返回严格 JSON：{\"filled\":true/false,\"reason\":\"简短说明\"}。";
+    let filled = match ask_vision(verify_prompt, &shot_filled) {
+        Ok(raw) => extract_json(&raw)
+            .and_then(|v| v.get("filled").and_then(|b| b.as_bool()))
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+    if !filled {
+        cleanup_vision_files(&files);
+        return None;
+    }
+    let (Some(sx), Some(sy)) = (
+        norm_coord(&locate, "send_x"),
+        norm_coord(&locate, "send_y"),
+    ) else {
+        cleanup_vision_files(&files);
+        return Some(DispatchOutcome::Filled);
+    };
+    // 发送按钮应在输入框右下方向；坐标离谱时不盲点，保留“已写入，未发送”让用户手动发送。
+    if sx < 0.5 || sy < 0.5 || sx <= ix || sy <= iy {
+        cleanup_vision_files(&files);
+        return Some(DispatchOutcome::Filled);
+    }
+    if !run_vision_script(
+        &script,
+        "submit",
+        proc_name,
+        title_hint,
+        None,
+        sx,
+        sy,
+        &shot_after,
+    ) {
+        cleanup_vision_files(&files);
+        return Some(DispatchOutcome::Filled);
+    }
+    let cleared_prompt = "这是点击聊天输入框的发送按钮之后的窗口截图。请判断：刚才那段待发送的任务文字是否已经不在输入框里（输入框清空并恢复占位提示，或已作为新消息出现在对话中）。只返回严格 JSON：{\"cleared\":true/false,\"reason\":\"简短说明\"}。若不确定返回 false。";
+    let cleared = match ask_vision(cleared_prompt, &shot_after) {
+        Ok(raw) => extract_json(&raw)
+            .and_then(|v| v.get("cleared").and_then(|b| b.as_bool()))
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+    cleanup_vision_files(&files);
+    if cleared {
+        Some(DispatchOutcome::VisionConfirmed)
+    } else {
+        Some(DispatchOutcome::VisionSent)
+    }
+}
+
 /// 最多等 `wait_windows` 轮（每轮间隔 `interval_ms`），覆盖 IDE 冷启动。
 /// `title_hint` 用来在多个窗口里挑出属于当前项目的那个。
 pub fn dispatch(
@@ -235,6 +359,13 @@ pub fn dispatch(
     }
     #[cfg(windows)]
     {
+        let mut vision_tried = false;
+        if vision_first(agent_id) {
+            vision_tried = true;
+            if let Some(outcome) = vision_dispatch(agent_id, name, title_hint, text) {
+                return outcome;
+            }
+        }
         let script = match write_script() {
             Ok(path) => path,
             Err(err) => return DispatchOutcome::Failed(err),
@@ -304,6 +435,13 @@ pub fn dispatch(
             break;
         }
         let _ = std::fs::remove_file(&task_file);
+        // UIA 没找到输入框（例如 IDE 重启后控件树未就绪、或窗口状态变化）时，
+        // 再用视觉模型看窗口截图兜底；仍失败才回退剪贴板。
+        if !vision_tried && outcome == DispatchOutcome::NoEditor {
+            if let Some(vision_outcome) = vision_dispatch(agent_id, name, title_hint, text) {
+                return vision_outcome;
+            }
+        }
         outcome
     }
 }
