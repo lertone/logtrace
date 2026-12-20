@@ -490,11 +490,12 @@ export function Todos({
                   {todo.dispatchStage ? (
                     <span
                       className={`chip ${
-                        todo.dispatchStage === "已确认接收" ||
+                        todo.dispatchStage.startsWith("已确认接收") ||
                         todo.dispatchStage === "已启动（终端）"
                           ? "ok"
-                          : todo.dispatchStage === "已发送，未确认" ||
-                              todo.dispatchStage === "已写入，未发送"
+                          : todo.dispatchStage.startsWith("已发送，未确认") ||
+                              todo.dispatchStage.startsWith("已按回车，未确认") ||
+                              todo.dispatchStage.startsWith("已写入，未发送")
                             ? "warn"
                             : "muted"
                       }`}

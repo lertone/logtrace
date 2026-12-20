@@ -30,6 +30,14 @@ public class LtIde {
 function Write-Result([string]$value) { Write-Output ("RESULT=" + $value) }
 function Write-Stage([string]$value) { Write-Output ("STAGE=" + $value) }
 
+# 部分富文本输入框（如 CodeBuddy）在空状态会把占位文字和零宽 BOM 一起通过
+# ValuePattern 返回，例如 "\uFEFF\n一起改变世界，@ 引用资源…"；比较“是否清空”前
+# 必须去掉这些字符，否则发送成功后也会被误判为未清空。
+function Normalize-InputValue([string]$value) {
+  if ($null -eq $value) { return "" }
+  return ($value -replace "[\uFEFF\u200B\u200C\u200D\u2060]", "").Trim()
+}
+
 if (-not (Test-Path -LiteralPath $TextFile)) { Write-Result "NO_TEXT"; exit 2 }
 $text = Get-Content -LiteralPath $TextFile -Raw -Encoding UTF8
 if ([string]::IsNullOrWhiteSpace($text)) { Write-Result "NO_TEXT"; exit 2 }
@@ -95,6 +103,12 @@ while ([DateTime]::Now -lt $deadline -and -not $target) {
 if (-not $target) { Write-Result "NO_EDIT"; exit 3 }
 Write-Stage "LOCATED"
 
+$initialValue = $null
+try {
+  $initialValue = [string]$target.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+} catch { }
+$normInitial = Normalize-InputValue $initialValue
+
 try { $target.SetFocus() } catch { }
 Start-Sleep -Milliseconds 300
 
@@ -112,8 +126,9 @@ Start-Sleep -Milliseconds 600
 # failed paste never submits an empty prompt.
 $landed = $false
 try {
-  $value = $target.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
-  if ($value -and $value.Length -gt 0) { $landed = $true }
+  $value = [string]$target.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+  $normValue = Normalize-InputValue $value
+  if ($normValue.Length -gt 0 -and $normValue -ne $normInitial) { $landed = $true }
 } catch {
   $landed = $true
 }
@@ -130,13 +145,17 @@ try {
 }
 Write-Stage "SENT"
 
-# 回车后输入框被清空，说明这条消息已经被提交，作为「已确认接收」的唯一
-# 本机证据；读不到值就当作未确认，绝不显示成派单成功。
-Start-Sleep -Milliseconds 500
+# 回车后输入框清空（或恢复为占位提示）说明消息已被接收，作为「已确认接收」的
+# 唯一本机证据。对方正在生成上一条回复时可能把消息排队，所以最多等 5 秒，
+# 仍读不到清空就如实报告未确认。
 $cleared = $false
-try {
-  $after = $target.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
-  $cleared = -not $after -or $after.Trim().Length -eq 0
-} catch { }
+for ($i = 0; $i -lt 10; $i++) {
+  Start-Sleep -Milliseconds 500
+  try {
+    $after = [string]$target.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+    $normAfter = Normalize-InputValue $after
+    if ($normAfter.Length -eq 0 -or $normAfter -eq $normInitial) { $cleared = $true; break }
+  } catch { }
+}
 if ($cleared) { Write-Result "UIA_CONFIRMED"; exit 0 }
 Write-Result "UIA_SENT"

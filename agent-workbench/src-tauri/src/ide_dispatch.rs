@@ -20,8 +20,14 @@ pub enum DispatchOutcome {
     Filled,
     /// 目标程序没在运行（或窗口还没出来）。
     NoWindow,
-    /// 程序在跑，但没有暴露可写的聊天输入框。
+    /// 程序在跑，但没有暴露可写的聊天输入框（UI Automation 读不到）。
     NoEditor,
+    /// 这个 Agent 没有可自动输入的窗口（无进程映射，或不支持 UI Automation）。
+    Unsupported,
+    /// 视觉模型定位到聊天输入框，写入后点击发送并复核输入框已清空。
+    VisionConfirmed,
+    /// 视觉模型完成了写入与点击发送，但复核未能确认输入框已清空。
+    VisionSent,
     Failed(String),
 }
 
@@ -30,17 +36,23 @@ impl DispatchOutcome {
     pub fn stage(&self) -> &'static str {
         match self {
             DispatchOutcome::Confirmed => "已确认接收",
-            DispatchOutcome::Sent => "已发送，未确认",
+            DispatchOutcome::Sent => "已按回车，未确认",
             DispatchOutcome::Filled => "已写入，未发送",
             DispatchOutcome::NoWindow => "未找到窗口",
-            DispatchOutcome::NoEditor => "找不到输入框，已回退",
+            DispatchOutcome::NoEditor => "未暴露可写入的输入框，已复制到剪贴板",
+            DispatchOutcome::Unsupported => "不支持自动输入，已复制到剪贴板",
+            DispatchOutcome::VisionConfirmed => "已确认接收（视觉）",
+            DispatchOutcome::VisionSent => "已发送，未确认（视觉）",
             DispatchOutcome::Failed(_) => "派单失败，已回退",
         }
     }
 
     /// 只有确认接收才算真正派单成功。
     pub fn delivered(&self) -> bool {
-        matches!(self, DispatchOutcome::Confirmed)
+        matches!(
+            self,
+            DispatchOutcome::Confirmed | DispatchOutcome::VisionConfirmed
+        )
     }
 }
 /// Agent id → Windows 进程名。只列确实有本地界面程序的 Agent。
@@ -53,6 +65,7 @@ pub fn process_name(agent_id: &str) -> Option<&'static str> {
         "codebuddy" => "CodeBuddy CN",
         "minimax-code" => "MiniMax Code",
         "doubao" => "Doubao",
+        "workbuddy" => "WorkBuddy-app",
         "cursor" => "Cursor",
         "windsurf" => "Windsurf",
         _ => return None,
@@ -85,7 +98,7 @@ pub fn dispatch(
     interval_ms: u64,
 ) -> DispatchOutcome {
     let Some(name) = process_name(agent_id) else {
-        return DispatchOutcome::NoEditor;
+        return DispatchOutcome::Unsupported;
     };
     #[cfg(not(windows))]
     {
@@ -178,6 +191,7 @@ mod tests {
         assert_eq!(process_name("codebuddy"), Some("CodeBuddy CN"));
         assert_eq!(process_name("minimax-code"), Some("MiniMax Code"));
         assert_eq!(process_name("doubao"), Some("Doubao"));
+        assert_eq!(process_name("workbuddy"), Some("WorkBuddy-app"));
         assert_eq!(process_name("claude-code"), None);
     }
 
@@ -187,12 +201,24 @@ mod tests {
         assert!(!DispatchOutcome::Sent.delivered());
         assert!(!DispatchOutcome::Filled.delivered());
         assert!(!DispatchOutcome::NoEditor.delivered());
-        assert_eq!(DispatchOutcome::Sent.stage(), "已发送，未确认");
+        assert!(!DispatchOutcome::Unsupported.delivered());
+        assert!(DispatchOutcome::VisionConfirmed.delivered());
+        assert!(!DispatchOutcome::VisionSent.delivered());
+        assert_eq!(DispatchOutcome::Sent.stage(), "已按回车，未确认");
+        assert_eq!(DispatchOutcome::VisionConfirmed.stage(), "已确认接收（视觉）");
+        assert_eq!(DispatchOutcome::VisionSent.stage(), "已发送，未确认（视觉）");
     }
 
     #[test]
     fn fallback_stages_are_labelled() {
-        assert_eq!(DispatchOutcome::NoEditor.stage(), "找不到输入框，已回退");
+        assert_eq!(
+            DispatchOutcome::NoEditor.stage(),
+            "未暴露可写入的输入框，已复制到剪贴板"
+        );
+        assert_eq!(
+            DispatchOutcome::Unsupported.stage(),
+            "不支持自动输入，已复制到剪贴板"
+        );
         assert_eq!(DispatchOutcome::NoWindow.stage(), "未找到窗口");
         assert_eq!(
             DispatchOutcome::Failed("x".into()).stage(),

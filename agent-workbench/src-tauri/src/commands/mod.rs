@@ -1040,7 +1040,7 @@ pub fn preview_todo_agent(todo_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn run_todo(
+pub async fn run_todo(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     todo_id: String,
@@ -1049,7 +1049,10 @@ pub fn run_todo(
     require_main_window(&window)?;
     // Desktop runs honour the Agent the user actually works with, including
     // IDEs. Preferring CLIs here used to open OpenCode for a Trae project.
-    run_todo_with(app, todo_id, agent_id, false)
+    // 视觉派单包含多次截图与模型请求，放到阻塞线程池，避免冻结主窗口。
+    tauri::async_runtime::spawn_blocking(move || run_todo_with(app, todo_id, agent_id, false))
+        .await
+        .map_err(|e| format!("派发线程异常：{e}"))?
 }
 
 /// Same launch path without the main-window check, used by the mobile
@@ -1604,15 +1607,19 @@ fn run_todo_inner(
     let _ = todos::update(&todo_id, "doing", None);
     // IDE 暴露了聊天输入框时，直接把任务送进去；否则沿用「打开项目 +
     // 复制到剪贴板」，绝不在代码编辑器里盲贴。
-    // IDE 聊天框读不到本机的 persona/技能文件，所以直接给一段自包含的
-    // 精简任务：正文 + 完成约定，避免把整包契约粘进输入框。
-    let ide_text = format!(
-        "Log Trace 待办 todo:{todo_id}\n项目：{project}\n目录：{path}\n任务：{content}\n\n完成后：在项目根目录写 .logtrace/todo-{todo_id}.json，内容 {{\"status\":\"done\",\"summary\":\"一句话结果\"}}；不要 commit / push。",
-        todo_id = todo_id,
-        project = project.name,
-        path = project.path,
-        content = todo.content,
-    );
+    // 项目可读时只发送项目内任务文件指针：完整任务、任务人设与技能留在文件里，
+    // 不再把长提示词或人设整段粘进聊天框。
+    let ide_text = if project_task_file.is_some() {
+        format!(
+            "Log Trace 待办 todo:{todo_id}\n项目：{name}\n目录：{path}\n请读取项目内任务文件 .logtrace/todo-{stem}.task.md 并执行。完成后在项目根目录写 .logtrace/todo-{todo_id}.json（{{\"status\":\"done\",\"summary\":\"一句话结果\"}}）；不要 commit / push。",
+            name = project.name,
+            path = project.path,
+        )
+    } else {
+        // 桌面助手 / 无项目任务文件的场景：使用与剪贴板一致的完整任务文本
+        // （含任务级人设、技能与附件指针），视觉派单或用户手动粘贴都能直接执行。
+        clipboard_text.clone()
+    };
     let dispatched = if opened {
         // 窗口标题通常带项目名，用它避免多开时把任务发到另一个窗口的会话。
         crate::ide_dispatch::dispatch(&agent.id, &ide_text, &project.name, 6, 1500)
@@ -1630,17 +1637,33 @@ fn run_todo_inner(
             "已把任务发到 {} 的对话框并确认输入框已清空（已确认接收）；它跑完后按契约回写 todo done 就会结束这条待办。任务同时留在剪贴板。",
             agent.name
         ),
+        crate::ide_dispatch::DispatchOutcome::VisionConfirmed => format!(
+            "已通过桌面视觉定位把任务写入 {} 的聊天输入框并点击发送，且视觉复核确认输入框已清空；它跑完后按契约回写 todo done 就会结束这条待办。任务同时留在剪贴板。",
+            agent.name
+        ),
+        crate::ide_dispatch::DispatchOutcome::VisionSent => format!(
+            "已通过桌面视觉定位把任务写入 {} 的聊天输入框并点击发送，但视觉复核未能确认输入框已清空；请看一眼 {} 是否已发出，若还没发出请手动点发送。任务也在剪贴板。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+            agent.name, agent.name, todo_id
+        ),
         crate::ide_dispatch::DispatchOutcome::Sent => format!(
-            "已把任务写入 {} 的对话框并回车，但读不到输入框状态，无法确认它是否被接收；如果输入框里还留着任务文字，手动回车即可。任务也在剪贴板。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
-            agent.name, todo_id
+            "已把任务写入 {} 的输入框并按了回车，但 5 秒内没读到输入框清空：可能对方正在生成上一条回复、任务在排队等待结束后自动发送，也可能需要你在 {} 里手动再按一次回车或点发送。任务也在剪贴板。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+            agent.name, agent.name, todo_id
         ),
         crate::ide_dispatch::DispatchOutcome::Filled => format!(
             "已把任务写入 {} 的对话框，但没能发送（可能输入框失焦）。任务也在剪贴板，手动回车或粘贴发送即可。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
             agent.name, todo_id
         ),
         crate::ide_dispatch::DispatchOutcome::NoEditor if opened => format!(
-            "已在 {} 打开项目并把任务复制到剪贴板：这个版本没有可写入的聊天输入框，粘贴发送即可。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
-            agent.name, todo_id
+            "已切到 {} 并把任务复制到剪贴板：这个版本的 {} 没有向系统暴露可自动写入的聊天输入框（UI Automation 读不到），请在 {} 里按 Ctrl+V 粘贴发送。任务同时保存在 {}；完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+            agent.name,
+            agent.name,
+            agent.name,
+            prompt_file.to_string_lossy(),
+            todo_id
+        ),
+        crate::ide_dispatch::DispatchOutcome::Unsupported if opened => format!(
+            "已在 {} 打开项目并把任务复制到剪贴板：Log Trace 目前不支持自动写入 {} 的聊天框，请在 {} 里按 Ctrl+V 粘贴发送。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
+            agent.name, agent.name, agent.name, todo_id
         ),
         crate::ide_dispatch::DispatchOutcome::Failed(err) if opened => format!(
             "已在 {} 打开项目，任务在剪贴板（自动派单失败：{}）。完成后写 .logtrace/todo-{}.json 或 todo_update done 都会结束待办。",
