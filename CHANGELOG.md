@@ -4,6 +4,14 @@
 
 ## [0.13.6] — 2026-12-17
 
+### 2026-12-21 补充
+
+- **Agent 工作台扩展到 9 种 CLI**：新增 Gemini CLI（`gemini --acp`）、Qwen Code（`qwen --acp`）、Cursor CLI（`cursor-agent acp`）、Kimi CLI（`kimi acp`）、iFlow CLI（`iflow --experimental-acp`）五个 ACP 常驻会话适配；补齐会话扫描与历史读取（Gemini/Qwen 的 `tmp` 与 `projects` JSONL、Kimi `state.json` + `wire.jsonl`、iFlow `acp/sessions` 等实际布局），已有会话通过 `session/load` 恢复，恢复失败会明确报错而不会默默新开会话。
+- **同一轮回复不再分批显示**：历史解析把同一轮连续的助手片段合并成一条完整回复（OpenCode 每调用一次工具就新建 assistant 消息、Claude/Codex 多步工具调用、Kimi wire 步骤等）；流式阶段跨步骤自动补空行；过滤 Gemini `session_context`、Qwen/iFlow `system-reminder` 等注入块，不再被当成用户消息或标题。
+- **跨端消息真正同步**：所有 run（含电脑端和手机端发起）都保留完整事件缓冲区，手机端 `chat/poll` 与桌面端 `poll_session_chat` 拉同一份完整事件流，不再依赖快照里截断的 200 字预览；快照新增 `chatRevision`，回复在两次快照之间开始又结束时也会重读会话文件；回读落盘历史带重试与去重，手机回到前台自动刷新会话列表和当前会话，任务栏随回复开始/结束刷新并显示「回复中」。
+- **Agent 会话界面重排**：助手消息改为 Agent 图标 + 名称头部、正文直接铺开，不再套厚重卡片和重复全大写标签；用户消息靠右气泡；正文居中限宽 860px；输入框、模型栏与左侧任务栏的间距、圆角和选中态一并调整。
+- 实测本机安装的 Gemini CLI 0.74.1、Qwen Code 0.30.9、Kimi Code CLI 2.10.1、iFlow CLI 0.5.19 的 ACP 握手、新建会话、真实 prompt 回复、会话扫描与历史读取全部通过（Gemini 本机暂无 Google 登录/API Key，测试时通过临时本地协议桥接验证 ACP 与历史解析，使用前需先登录或配置 `GEMINI_API_KEY`）。
+
 ### 新增
 
 - **手机端离线单机备忘录**：断网或连不上桌面端时，速记、快速登记、待办与桌面组件仍可正常新增 / 勾选 / 删除 / 编辑；所有操作先落本地快照并入待同步队列，联网后自动按顺序回放并映射到桌面的真实记录。首次离线启动没有缓存快照时也会给出空白工作台，不再卡在「连不上桌面端」。
