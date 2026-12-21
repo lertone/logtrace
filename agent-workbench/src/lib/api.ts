@@ -13,6 +13,7 @@ import type {
   AssistantTask,
   Attachment,
   SearchHit,
+  SessionChatEvent,
   SessionModelInfo,
   SkillView,
   TaskPersona,
@@ -188,6 +189,12 @@ export const api = {
     readOnly: boolean;
     attachments?: string[];
   }) => invoke<string>("send_session_message", params),
+  pollSessionChat: (runId: string, since = 0, waitMs = 0) =>
+    invoke<{ events: SessionChatEvent[]; done: boolean }>("poll_session_chat", {
+      runId,
+      since,
+      waitMs,
+    }),
   stopSessionChat: (runId: string) =>
     invoke<void>("stop_session_chat", { runId }),
   getSessionModels: (params: { agentId: string; sessionId: string; cwd: string }) =>

@@ -25,16 +25,10 @@ import {
   readWorkspaceSeen,
 } from "../lib/workspace-prefs";
 import { projectChatTime, readRecentChatProjects } from "../lib/recent-projects";
-
-const AGENTS = [
-  { id: "claude-code", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
-  { id: "opencode", label: "OpenCode" },
-  { id: "copilot-cli", label: "GitHub Copilot" },
-];
+import { CHAT_AGENTS, CHAT_AGENT_IDS } from "../lib/chatAgents";
 
 /** 工作台只负责 CLI 会话，检测页里的豆包、Trae 等图形 Agent 不进任务栏。 */
-const CLI_AGENTS = new Set(AGENTS.map((agent) => agent.id));
+const CLI_AGENTS = CHAT_AGENT_IDS;
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -152,6 +146,36 @@ export function Workspace({
     }
   }, [open, focusSession, sessions]);
 
+  // 任一端开始/结束回复时刷新任务栏：手机新建的会话会出现在这里，
+  // 消息数、排序和标题也跟着更新，不再需要手动点刷新。
+  const runKey = (snapshot.chatRuns ?? [])
+    .map((run) => run.runId)
+    .sort()
+    .join(",");
+  const lastRunKeyRef = useRef("");
+  useEffect(() => {
+    if (!open) return;
+    const previous = lastRunKeyRef.current;
+    lastRunKeyRef.current = runKey;
+    if (previous === runKey) return;
+    const ending = Boolean(previous) && !runKey;
+    const timer = window.setTimeout(
+      () => {
+        void load(ending).then((list) => {
+          if (!ending) return;
+          // 用最新扫描结果替换当前会话对象，刷新消息数与累计 token。
+          setActive((prev) =>
+            prev
+              ? list.find((s) => s.id === prev.id && s.agentId === prev.agentId) ?? prev
+              : prev,
+          );
+        });
+      },
+      ending ? 450 : 160,
+    );
+    return () => window.clearTimeout(timer);
+  }, [open, runKey, load]);
+
   // 新建会话的项目下拉：刚聊过的项目排最前，并作为默认选项。
   const orderedProjects = useMemo(() => {
     const chats = readRecentChatProjects();
@@ -166,6 +190,10 @@ export function Workspace({
     setNewProject((current) => current || project);
   }, [open, snapshot.projects, orderedProjects]);
 
+  const runningKeys = useMemo(
+    () => new Set((snapshot.chatRuns ?? []).map((run) => `${run.agentId}:${run.sessionId}`)),
+    [snapshot.chatRuns],
+  );
   const titleOf = (session: AgentSession) => alias[session.id] || prettyTitle(session.title);
   const isUnread = (session: AgentSession) =>
     Boolean(session.id && session.updatedAt && (seen[session.id] ?? "") < session.updatedAt);
@@ -224,7 +252,7 @@ export function Workspace({
       notify("error", "先选择一个项目");
       return;
     }
-    const agent = AGENTS.find((item) => item.id === newAgent) ?? AGENTS[0];
+    const agent = CHAT_AGENTS.find((item) => item.id === newAgent) ?? CHAT_AGENTS[0];
     const draft: AgentSession = {
       id: `draft-${Date.now()}`,
       agentId: agent.id,
@@ -269,7 +297,7 @@ export function Workspace({
 
   /** 把当前会话的最后几轮整理成上下文，交给另一个 Agent 继续。 */
   const handover = async (session: AgentSession) => {
-    const target = AGENTS.find((item) => item.id !== session.agentId) ?? AGENTS[0];
+    const target = CHAT_AGENTS.find((item) => item.id !== session.agentId) ?? CHAT_AGENTS[0];
     const project = snapshot.projects.find((item) => item.name === session.project);
     try {
       const history = session.source
@@ -356,6 +384,9 @@ export function Workspace({
                   <span className="workspace-item-sub">
                     {session.agent}
                     {session.project ? ` · ${session.project}` : ""}
+                    {runningKeys.has(`${session.agentId}:${session.id}`) ? (
+                      <span className="workspace-running"> · 回复中</span>
+                    ) : null}
                     {session.messageCount > 0 ? ` · ${session.messageCount} 条消息` : ""} ·{" "}
                     {ago(session.updatedAt)}
                   </span>
@@ -438,7 +469,7 @@ export function Workspace({
               ))}
             </select>
             <select value={newAgent} onChange={(event) => setNewAgent(event.target.value)}>
-              {AGENTS.map((agent) => (
+              {CHAT_AGENTS.map((agent) => (
                 <option key={agent.id} value={agent.id}>
                   {agent.label}
                 </option>
@@ -468,12 +499,13 @@ export function Workspace({
             onDone={(sessionId) => void handleDone(sessionId)}
             notify={notify}
             runs={snapshot.chatRuns ?? []}
+            chatRevision={snapshot.chatRevision}
           />
         ) : (
           <div className="workspace-placeholder">
             <p>从左侧选一个会话继续，或新建一个任务。</p>
             <p className="workspace-placeholder-sub">
-              工作台会把所有 CLI 的会话放在一起：Claude Code、Codex、OpenCode、Copilot。
+              工作台把 CLI 会话收在一处：Claude Code、Codex、OpenCode、Copilot、Gemini、Qwen、Cursor、Kimi、iFlow。
             </p>
           </div>
         )}

@@ -18,6 +18,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type { AgentSession, DetectedAgent, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { categoryLabel, fmtDateTime, timeAgo } from "../lib/format";
+import { CHAT_AGENTS } from "../lib/chatAgents";
 import { projectChatTime, readRecentChatProjects } from "../lib/recent-projects";
 import { AgentIcon } from "../components/AgentIcon";
 import { SelectMenu } from "../components/SelectMenu";
@@ -38,15 +39,6 @@ const REGION_LABEL: Record<string, string> = {
   global: "国际",
   local: "本机发现",
 };
-
-/// 能在 Log Trace 里直接续聊的 CLI：与后端 `is_chattable` 保持一致。
-/// 四个 CLI 都走常驻会话进程（Claude / Codex 各自协议，OpenCode / Copilot 走 ACP）。
-const CHAT_AGENTS: { id: string; label: string }[] = [
-  { id: "claude-code", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
-  { id: "opencode", label: "OpenCode" },
-  { id: "copilot-cli", label: "GitHub Copilot" },
-];
 
 type RailAgent = DetectedAgent & { sessionCount: number; lastActive: string };
 
@@ -668,6 +660,7 @@ export function Agents({
           onClose={() => setChat(null)}
           notify={notify}
           runs={snapshot.chatRuns ?? []}
+          chatRevision={snapshot.chatRevision}
         />
       )}
 

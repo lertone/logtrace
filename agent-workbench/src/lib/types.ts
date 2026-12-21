@@ -596,6 +596,8 @@ export interface Snapshot {
   taskUsage?: TaskUsage[];
   gatewayCalls?: GatewayCall[];
   chatRuns?: ChatRunView[];
+  /// 对话事件版本号：变化说明有会话产生了新回复。
+  chatRevision?: number;
 }
 
 /// 正在流式回复的会话；退出对话窗口后仍可在列表里看到状态。

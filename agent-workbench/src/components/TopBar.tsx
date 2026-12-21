@@ -79,7 +79,7 @@ export function TopBar({
             aria-label={
               workspaceUnread > 0 ? `Agent 工作台，${workspaceUnread} 个未读会话` : "Agent 工作台"
             }
-            title="Agent 工作台（Claude Code / Codex / OpenCode / Copilot）"
+            title="Agent 工作台（Claude Code / Codex / OpenCode / Copilot / Gemini / Qwen / Cursor / Kimi / iFlow）"
           >
             <span className="ws-logo" aria-hidden>
               <i />

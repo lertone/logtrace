@@ -26,12 +26,13 @@ import { api, errText } from "../lib/api";
 import { copyText } from "../lib/format";
 import { markProjectChatted } from "../lib/recent-projects";
 import { extractArtifacts, fileBaseName, fileParent } from "../lib/artifacts";
+import { CHAT_AGENT_IDS } from "../lib/chatAgents";
 import { AgentIcon } from "./AgentIcon";
 import { useAttachmentIntake } from "./Attachments";
 import { Markdown } from "./Markdown";
 
-/** 只有支持“续聊”的 CLI 才能直接在窗口里发消息。 */
-const CHATTABLE = new Set(["claude-code", "codex", "opencode", "copilot-cli"]);
+const EMPTY_REPLY_HINT =
+  "这次 Agent 没有返回任何内容。常见原因：CLI 首次运行需要登录或选择模型、项目目录里没有可读上下文、或者这条消息被上游安全策略拦下。可以换个 Agent 重发，或先在该 CLI 里手动跑一次完成登录。";
 
 /** token 数只做展示，不做任何价格换算。 */
 function formatTokens(count: number): string {
@@ -84,27 +85,42 @@ function showModelValue(option: ModelOption): boolean {
   return normalize(option.value) !== normalize(option.label);
 }
 
+/** 比较落盘消息与流式正文时忽略空白差异。 */
+function compactText(text: string): string {
+  return text.replace(/\s+/g, "");
+}
+
 /**
  * 一条历史消息。单独 memo：流式输出每几百毫秒刷新一次，
  * 避免每次都重新提取产物、重建整段 Markdown 把界面拖慢。
  */
 const ChatHistoryRow = memo(function ChatHistoryRow({
   message,
+  agentId,
   agent,
   cwd,
   notify,
 }: {
   message: ChatMessage;
+  agentId: string;
   agent: string;
   cwd: string;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
 }) {
   const artifacts =
     message.role === "assistant" ? extractArtifacts(message.text, cwd) : [];
+  const isUser = message.role === "user";
   return (
-    <div className={`chat-msg ${message.role === "user" ? "is-user" : "is-agent"}`}>
+    <div className={`chat-msg ${isUser ? "is-user" : "is-agent"}`}>
       <div className="chat-msg-role">
-        <span>{message.role === "user" ? "我" : agent}</span>
+        {isUser ? (
+          <span className="chat-msg-who">我</span>
+        ) : (
+          <span className="chat-msg-who is-agent">
+            <AgentIcon id={agentId} name={agent} size={16} />
+            <span>{agent}</span>
+          </span>
+        )}
         <button
           className="chat-copy"
           title="复制这条消息"
@@ -148,6 +164,7 @@ export function SessionChat({
   notify,
   inline = false,
   runs,
+  chatRevision,
 }: {
   session: AgentSession;
   onClose: () => void;
@@ -158,6 +175,8 @@ export function SessionChat({
   inline?: boolean;
   /** 正在进行的对话（含手机端发起的），用于同步「思考中」。 */
   runs?: ChatRunView[];
+  /** 对话事件版本号：变化说明另一端产生了新回复，用于兜底重读历史。 */
+  chatRevision?: number;
 }) {
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -210,6 +229,62 @@ export function SessionChat({
     });
   };
   const startedRef = useRef(0);
+  // 另一端起跑的回复：按 runId 轮询完整事件流，不再只依赖快照里的 200 字预览。
+  const remotePollRef = useRef<{ runId: string; cancel: () => void } | null>(null);
+  const lastRemoteTextRef = useRef("");
+  // 已经收尾的远端 run：快照还没刷新掉的这一小段时间里不再显示「思考中」。
+  const finishedRemoteRef = useRef("");
+  // 回读会话文件的令牌：切换会话后旧的回读结果直接作废。
+  const reloadKeyRef = useRef(0);
+  const revisionRef = useRef<number | undefined>(chatRevision);
+  // 刚完成本地/远端回复的短窗口内，不让版本号兜底再覆盖本地结果。
+  const skipRevisionReloadRef = useRef(0);
+
+  /**
+   * 回复结束后重读 Agent 自己的会话文件（唯一真相），给 CLI 落盘留出余量：
+   * 没读到本轮正文时按 0 / 300 / 900 / 2000ms 重试，手机和电脑最终显示同一份历史。
+   */
+  const reloadCanonical = (
+    key: string,
+    agentId: string,
+    sid: string,
+    source: string,
+    expected?: string,
+  ) => {
+    if (!source) return;
+    const token = ++reloadKeyRef.current;
+    const delays = [120, 500, 1200, 2400];
+    const target = compactText(expected ?? "").slice(-160);
+    const attempt = (index: number) => {
+      if (reloadKeyRef.current !== token) return;
+      if (sessionKeyRef.current !== key) return;
+      const fire = () => {
+        if (reloadKeyRef.current !== token || sessionKeyRef.current !== key) return;
+        void api
+          .getSessionMessages(agentId, sid, source, 400)
+          .then((list) => {
+            if (reloadKeyRef.current !== token || sessionKeyRef.current !== key) return;
+            setHistory(list);
+            if (!target) return;
+            const merged = compactText(
+              list
+                .filter((item) => item.role === "assistant")
+                .map((item) => item.text)
+                .join("\n"),
+            );
+            if (merged.includes(target)) return;
+            if (index + 1 < delays.length) attempt(index + 1);
+          })
+          .catch(() => {
+            if (index + 1 < delays.length) attempt(index + 1);
+          });
+      };
+      const delay = delays[index] ?? 0;
+      if (delay <= 0) fire();
+      else window.setTimeout(fire, delay);
+    };
+    attempt(0);
+  };
   // Ctrl+滚轮缩放会话正文；每个窗口独立记忆。
   const [fontScale, setFontScale] = useState(() => {
     const saved = Number(localStorage.getItem("chat-font-scale.v1"));
@@ -241,13 +316,18 @@ export function SessionChat({
     return () => body.removeEventListener("wheel", onWheel);
   }, []);
 
-  const supported = CHATTABLE.has(session.agentId);
+  const supported = CHAT_AGENT_IDS.has(session.agentId);
 
   useEffect(() => {
     let alive = true;
     // 切换会话时清掉上一个会话残留的思考/流式状态，避免前一个项目的回复状态串过来；
     // 原会话如果仍在后台跑，会通过 runs 快照重新显示为「回复中」。
     sessionKeyRef.current = `${session.agentId}:${session.id}`;
+    reloadKeyRef.current += 1;
+    remotePollRef.current?.cancel();
+    remotePollRef.current = null;
+    lastRemoteTextRef.current = "";
+    finishedRemoteRef.current = "";
     runRef.current = null;
     awaitingRef.current = false;
     streamRef.current = "";
@@ -257,6 +337,7 @@ export function SessionChat({
     setStreamText("");
     setTools([]);
     setError("");
+    // 切换会话后即使还留着上一个会话的 run 结束事件也不能再影响本会话。
     setUsage({ input: 0, output: 0, cost: 0 });
     setBaseTokens(session.tokens ?? 0);
     setRate(0);
@@ -395,15 +476,15 @@ export function SessionChat({
             // 思考气泡消失，不知道到底发生了什么。
             setHistory((prev) => [
               ...prev,
-              {
-                role: "assistant",
-                text: "这次 Agent 没有返回任何内容。常见原因：CLI 首次运行需要登录或选择模型、项目目录里没有可读上下文、或者这条消息被上游安全策略拦下。可以换个 Agent 重发，或先在该 CLI 里手动跑一次完成登录。",
-              },
+              { role: "assistant", text: EMPTY_REPLY_HINT },
             ]);
           }
           streamRef.current = "";
           setStreamText("");
           setTools([]);
+          skipRevisionReloadRef.current = Date.now();
+          // 快照里的 chatRuns 可能晚半拍才消失，别把自己的 run 当成远端回复接回来。
+          finishedRemoteRef.current = payload.runId;
           runRef.current = null;
           setRunId(null);
           awaitingRef.current = false;
@@ -454,12 +535,17 @@ export function SessionChat({
 
   const busy = runId !== null || pending;
   // 手机端发起、电脑端正看着的同一个会话：用同一个气泡同步「思考中」和正文。
-  const remoteRun = (runs ?? []).find(
+  const rawRemoteRun = (runs ?? []).find(
     (run) =>
       run.runId !== runId &&
       run.agentId === session.agentId &&
       run.sessionId === sessionId,
   );
+  const remoteRun =
+    rawRemoteRun && rawRemoteRun.runId !== finishedRemoteRef.current
+      ? rawRemoteRun
+      : undefined;
+  const remoteRunId = remoteRun?.runId ?? "";
   const thinking = pending || busy || Boolean(remoteRun);
   // 手机端发起时，会话文件里可能还没落盘新消息；用 run.prompt 先把用户气泡对齐。
   const remotePrompt = remoteRun?.prompt?.trim() ?? "";
@@ -566,6 +652,138 @@ export function SessionChat({
     return () => window.clearInterval(timer);
   }, [thinking]);
 
+  // 另一端起跑的回复：按 runId 拉完整事件流（与手机端 chat/poll 同源），
+  // 不再依赖快照里截断的 200 字预览；结束后再回读会话文件校准。
+  useEffect(() => {
+    if (!remoteRunId) return;
+    if (remotePollRef.current?.runId === remoteRunId) return;
+    remotePollRef.current?.cancel();
+    let cancelled = false;
+    let timer: number | undefined;
+    let since = 0;
+    let text = "";
+    let toolList: { label: string; result?: string }[] = [];
+    const key = sessionKeyRef.current;
+    const agentId = session.agentId;
+    const sid = session.id;
+    const source = session.source;
+    const prompt = remoteRun?.prompt?.trim() ?? "";
+    finishedRemoteRef.current = "";
+    setError("");
+    errorRef.current = "";
+    setStreamText("");
+    streamRef.current = "";
+    lastRemoteTextRef.current = "";
+    setTools([]);
+    const finish = (sessionOut: string) => {
+      const finalText = text.trim();
+      finishedRemoteRef.current = remoteRunId;
+      skipRevisionReloadRef.current = Date.now();
+      setStreamText("");
+      streamRef.current = "";
+      setTools([]);
+      if (finalText) {
+        setHistory((prev) => {
+          // 落盘历史可能已经先一步刷新进来：同一段回复不重复追加。
+          const tail = compactText(finalText).slice(-160);
+          const recent = prev.slice(-3);
+          if (
+            tail &&
+            recent.some(
+              (item) => item.role === "assistant" && compactText(item.text).includes(tail),
+            )
+          ) {
+            return prev;
+          }
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (prompt && !(last && last.role === "user" && last.text.trim() === prompt)) {
+            next.push({ role: "user", text: prompt });
+          }
+          next.push({ role: "assistant", text: finalText });
+          return next;
+        });
+        reloadCanonical(key, agentId, sid, source, finalText);
+      } else if (!errorRef.current) {
+        setHistory((prev) => [...prev, { role: "assistant", text: EMPTY_REPLY_HINT }]);
+      }
+      if (remotePollRef.current?.runId === remoteRunId) remotePollRef.current = null;
+      onDoneRef.current?.(sessionOut);
+    };
+    const step = async () => {
+      if (cancelled) return;
+      try {
+        const res = await api.pollSessionChat(remoteRunId, since, 0);
+        if (cancelled) return;
+        since += res.events.length;
+        let finished = false;
+        let sessionOut = "";
+        for (const ev of res.events) {
+          if (ev.sessionId) sessionOut = ev.sessionId;
+          if (ev.kind === "delta") {
+            text += ev.text;
+          } else if (ev.kind === "final") {
+            if (ev.text) text = ev.text;
+          } else if (ev.kind === "tool") {
+            toolList = [...toolList, { label: ev.text }];
+            setTools(toolList);
+          } else if (ev.kind === "tool-result") {
+            if (toolList.length) {
+              const next = [...toolList];
+              const last = { ...next[next.length - 1] };
+              last.result = last.result ? `${last.result}\n${ev.text}` : ev.text;
+              next[next.length - 1] = last;
+              toolList = next;
+            } else {
+              toolList = [{ label: "工具输出", result: ev.text }];
+            }
+            setTools(toolList);
+          } else if (ev.kind === "error") {
+            errorRef.current = friendlyChatError(ev.text);
+            setError(errorRef.current);
+          } else if (ev.kind === "done") {
+            finished = true;
+          }
+        }
+        if (res.events.length) {
+          streamRef.current = text;
+          lastRemoteTextRef.current = text;
+          setStreamText(text);
+        }
+        if (finished || res.done) {
+          finish(sessionOut);
+          return;
+        }
+      } catch {
+        if (cancelled) return;
+        // 事件缓冲区已回收（例如电脑休眠很久）：直接用落盘历史兜底。
+        setStreamText("");
+        streamRef.current = "";
+        setTools([]);
+        reloadCanonical(key, agentId, sid, source, lastRemoteTextRef.current);
+        if (remotePollRef.current?.runId === remoteRunId) remotePollRef.current = null;
+        return;
+      }
+      timer = window.setTimeout(() => void step(), 70);
+    };
+    remotePollRef.current = {
+      runId: remoteRunId,
+      cancel: () => {
+        cancelled = true;
+        if (timer) window.clearTimeout(timer);
+      },
+    };
+    void step();
+  }, [remoteRunId, session.agentId, session.id, session.source]);
+
+  useEffect(
+    () => () => {
+      remotePollRef.current?.cancel();
+      remotePollRef.current = null;
+    },
+    [],
+  );
+
   // 远端回复结束后重新读一次真实会话文件，把流式气泡换成落盘消息。
   const prevRemote = useRef<string | null>(null);
   useEffect(() => {
@@ -578,18 +796,34 @@ export function SessionChat({
     }
     if (previous && !current && session.source) {
       const key = `${session.agentId}:${session.id}`;
+      skipRevisionReloadRef.current = Date.now();
       // 给 CLI 一点时间把本轮消息与回复落盘，再重读历史，保证电脑与手机一致。
-      window.setTimeout(() => {
-        if (sessionKeyRef.current !== key) return;
-        void api
-          .getSessionMessages(session.agentId, session.id, session.source, 400)
-          .then((list) => {
-            if (sessionKeyRef.current === key) setHistory(list);
-          })
-          .catch(() => {});
-      }, 120);
+      reloadCanonical(
+        key,
+        session.agentId,
+        session.id,
+        session.source,
+        lastRemoteTextRef.current,
+      );
+      lastRemoteTextRef.current = "";
     }
   }, [remoteRun?.runId, session.agentId, session.id, session.source]);
+
+  // 另一端发起并结束的回复可能没在快照的 runs 里停留过：版本号变化时兜底重读。
+  useEffect(() => {
+    const revision = chatRevision;
+    const previous = revisionRef.current;
+    revisionRef.current = revision;
+    if (revision === undefined || previous === undefined || revision === previous) return;
+    if (busy || remoteRun || !session.source) return;
+    if (Date.now() - skipRevisionReloadRef.current < 2500) return;
+    reloadCanonical(
+      `${session.agentId}:${session.id}`,
+      session.agentId,
+      session.id,
+      session.source,
+    );
+  }, [chatRevision, busy, remoteRun, session.agentId, session.id, session.source]);
 
   // 输入框里 Ctrl+V 粘贴截图/文件，或粘贴本地路径，都直接变成待发送附件。
   // 同时把整个对话面板注册成拖放区：拖进对话的文件是「待发送附件」，
@@ -626,6 +860,7 @@ export function SessionChat({
     const sendKey = sessionKeyRef.current;
     setError("");
     errorRef.current = "";
+    finishedRemoteRef.current = "";
     setTools([]);
     streamRef.current = "";
     setStreamText("");
@@ -731,7 +966,7 @@ export function SessionChat({
             <div className="chat-empty">
               <Loader2 size={16} className="spin" /> 正在读取会话记录…
             </div>
-          ) : history.length === 0 && !streamText ? (
+          ) : history.length === 0 && !streamText && !thinking ? (
             <div className="chat-empty">
               {session.agentId === "codex"
                 ? "Codex 的历史记录暂不可读，但可以直接发消息续聊。"
@@ -742,6 +977,7 @@ export function SessionChat({
               <ChatHistoryRow
                 key={`${message.role}-${index}`}
                 message={message}
+                agentId={session.agentId}
                 agent={session.agent}
                 cwd={session.cwd}
                 notify={notify}
@@ -751,8 +987,9 @@ export function SessionChat({
 
           {showRemotePrompt && (
             <ChatHistoryRow
-              key={`remote-prompt-${remoteRun?.runId}`}
+              key={`remote-prompt-${remoteRunId}`}
               message={{ role: "user", text: remotePrompt }}
+              agentId={session.agentId}
               agent={session.agent}
               cwd={session.cwd}
               notify={notify}
@@ -762,9 +999,17 @@ export function SessionChat({
           {(streamText || thinking) && (
             <div className="chat-msg is-agent is-streaming">
               <div className="chat-msg-role">
-                {session.agent}
-                {remoteRun && !busy ? " · 手机端回复中" : ""}
-                {!streamText && !remoteRun?.text && elapsed > 0 ? ` · ${elapsed}s` : ""}
+                <span className="chat-msg-who is-agent">
+                  <AgentIcon id={session.agentId} name={session.agent} size={16} />
+                  <span>{session.agent}</span>
+                </span>
+                <span className="chat-stream-status">
+                  {remoteRun && !busy
+                    ? "手机端回复中"
+                    : !streamText && elapsed > 0
+                      ? `${elapsed}s`
+                      : ""}
+                </span>
               </div>
               {tools.length > 0 && (
                 <div className="chat-tools">
@@ -783,8 +1028,8 @@ export function SessionChat({
                 </div>
               )}
               <div className="chat-msg-text">
-                {streamText || remoteRun?.text ? (
-                  <Markdown text={streamText || remoteRun?.text || ""} />
+                {streamText ? (
+                  <Markdown text={streamText} />
                 ) : (
                   <span className="chat-typing">
                     正在思考…
