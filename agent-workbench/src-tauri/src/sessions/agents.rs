@@ -1078,6 +1078,573 @@ pub(super) fn scan_cursor(out: &mut Vec<AgentSession>) {
     }
 }
 
+/// 把 Claude Code 风格的目录名还原成真实路径（`C--Users-HP-proj` → `C:\Users\HP\proj`）。
+/// 连字符既可能是分隔符也可能是文件夹名的一部分，按目录是否存在回溯尝试。
+fn decode_claude_slug(slug: &str) -> String {
+    let mut chars = slug.chars();
+    let Some(drive) = chars.next() else {
+        return String::new();
+    };
+    if !drive.is_ascii_alphabetic() {
+        return String::new();
+    }
+    let rest: String = chars.collect();
+    let body = rest.trim_start_matches('-');
+    if body.is_empty() {
+        return String::new();
+    }
+    fn walk(prefix: &str, rest: &str, depth: usize) -> Option<String> {
+        if rest.is_empty() {
+            return None;
+        }
+        let whole = format!("{prefix}{rest}");
+        if Path::new(&whole).exists() {
+            return Some(whole);
+        }
+        if depth == 0 {
+            return None;
+        }
+        for (idx, ch) in rest.char_indices() {
+            if ch == '-' && idx > 0 {
+                let dir = format!("{prefix}{}", &rest[..idx]);
+                if Path::new(&dir).is_dir() {
+                    if let Some(found) =
+                        walk(&format!("{dir}\\"), &rest[idx + 1..], depth - 1)
+                    {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
+    }
+    walk(&format!("{}:\\", drive.to_ascii_uppercase()), body, 8).unwrap_or_default()
+}
+
+/// Gemini / Qwen 在 `projects.json` 里记录了「工作目录 → 项目 hash」的映射。
+fn gemini_projects_map(root: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(text) = fs::read_to_string(root.join("projects.json")) else {
+        return map;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return map;
+    };
+    let Some(obj) = value.as_object() else {
+        return map;
+    };
+    for (key, val) in obj {
+        if let Some(id) = val.as_str() {
+            map.insert(id.to_string(), key.clone());
+        } else if let Some(id) = val.get("id").and_then(|v| v.as_str()) {
+            map.insert(id.to_string(), key.clone());
+        } else if let Some(id) = val.get("projectId").and_then(|v| v.as_str()) {
+            map.insert(id.to_string(), key.clone());
+        }
+    }
+    map
+}
+
+fn parse_gemini_session_file(
+    file: &Path,
+    fallback_cwd: &str,
+    agent_id: &str,
+    agent_name: &str,
+) -> Option<AgentSession> {
+    let meta = fs::metadata(file).ok()?;
+    if meta.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let extension = file
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut session_id = String::new();
+    let mut cwd = String::new();
+    let mut title = String::new();
+    let mut count = 0usize;
+
+    let mut visit_message = |item: &Value| {
+        if let Some(c) = item.get("cwd").and_then(|v| v.as_str()) {
+            if cwd.is_empty() && Path::new(c).is_dir() {
+                cwd = c.to_string();
+            }
+        }
+        let Some((role, text)) = super::messages::gemini_like_message(item) else {
+            return;
+        };
+        // 先清掉 system-reminder / session_context 等注入块，再计数和取标题，
+        // 否则 Gemini 的工作区快照会被当成第一条用户消息。
+        let text = super::messages::clean_chat_text(&text, &role);
+        if text.is_empty() {
+            return;
+        }
+        count += 1;
+        if role == "user" && title.is_empty() {
+            let cleaned = clean_title(&text);
+            if !cleaned.is_empty() {
+                title = cleaned;
+            }
+        }
+    };
+
+    if extension == "json" {
+        let text = fs::read_to_string(file).ok()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
+        if let Some(id) = value.get("sessionId").and_then(|v| v.as_str()) {
+            session_id = id.to_string();
+        }
+        if let Some(messages) = value.get("messages").and_then(|v| v.as_array()) {
+            for item in messages {
+                visit_message(item);
+            }
+        } else {
+            visit_message(&value);
+        }
+    } else {
+        let Ok(handle) = File::open(file) else {
+            return None;
+        };
+        let reader = BufReader::new(handle.take(1024 * 1024));
+        let mut lines = 0usize;
+        for line in reader.lines().flatten() {
+            lines += 1;
+            if lines > 1200 {
+                break;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if session_id.is_empty() {
+                if let Some(id) = value.get("sessionId").and_then(|v| v.as_str()) {
+                    session_id = id.to_string();
+                }
+            }
+            if let Some(messages) = value.get("messages").and_then(|v| v.as_array()) {
+                for item in messages {
+                    visit_message(item);
+                }
+            } else if value.get("type").is_some() || value.get("message").is_some() {
+                visit_message(&value);
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    if cwd.is_empty() {
+        cwd = fallback_cwd.to_string();
+    }
+    let id = if session_id.trim().is_empty() {
+        file.file_stem()?.to_string_lossy().into_owned()
+    } else {
+        session_id
+    };
+    let project = Path::new(&cwd)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(AgentSession {
+        id,
+        agent_id: agent_id.into(),
+        agent: agent_name.into(),
+        title: if title.is_empty() {
+            "（无标题会话）".into()
+        } else {
+            title
+        },
+        project,
+        cwd,
+        updated_at: iso_mtime(file),
+        message_count: count,
+        source: file.to_string_lossy().into_owned(),
+        tokens: 0,
+    })
+}
+
+fn scan_chat_folder(
+    out: &mut Vec<AgentSession>,
+    chats: &Path,
+    fallback_cwd: &str,
+    agent_id: &str,
+    agent_name: &str,
+) {
+    if !chats.is_dir() {
+        return;
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    files.extend(newest_files(chats, "jsonl", 80));
+    files.extend(newest_files(chats, "json", 80));
+    files.sort_by(|a, b| {
+        let at = fs::metadata(a).and_then(|m| m.modified()).ok();
+        let bt = fs::metadata(b).and_then(|m| m.modified()).ok();
+        bt.cmp(&at)
+    });
+    files.dedup();
+    for file in files.into_iter().take(80) {
+        if let Some(session) =
+            parse_gemini_session_file(&file, fallback_cwd, agent_id, agent_name)
+        {
+            out.push(session);
+        }
+    }
+}
+
+/// Gemini CLI / Qwen Code / iFlow 的会话目录：`tmp/<project_hash>/chats/`
+/// 与新版 `projects/<encoded_cwd>/chats/` 两种布局都扫。
+pub(super) fn scan_gemini_like(
+    out: &mut Vec<AgentSession>,
+    root: PathBuf,
+    agent_id: &str,
+    agent_name: &str,
+) {
+    let projects = gemini_projects_map(&root);
+    let tmp = root.join("tmp");
+    if let Ok(entries) = fs::read_dir(&tmp) {
+        for entry in entries.flatten().take(200) {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let chats = dir.join("chats");
+            if !chats.is_dir() {
+                continue;
+            }
+            let mut cwd = fs::read_to_string(dir.join(".project_root"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if cwd.is_empty() {
+                if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+                    cwd = projects.get(name).cloned().unwrap_or_default();
+                    if cwd.is_empty() {
+                        cwd = decode_claude_slug(name);
+                    }
+                }
+            }
+            scan_chat_folder(out, &chats, &cwd, agent_id, agent_name);
+        }
+    }
+    let project_root = root.join("projects");
+    if let Ok(entries) = fs::read_dir(&project_root) {
+        for entry in entries.flatten().take(200) {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let chats = dir.join("chats");
+            if !chats.is_dir() {
+                continue;
+            }
+            let cwd = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(decode_claude_slug)
+                .unwrap_or_default();
+            scan_chat_folder(out, &chats, &cwd, agent_id, agent_name);
+        }
+    }
+}
+
+/// iFlow 新版把会话写成 Claude Code 形状的 `~/.iflow/projects/<slug>/session-*.jsonl`。
+fn scan_claude_shaped(
+    out: &mut Vec<AgentSession>,
+    root: PathBuf,
+    agent_id: &str,
+    agent_name: &str,
+) {
+    for file in newest_files(&root, "jsonl", 80) {
+        let Ok(handle) = File::open(&file) else { continue };
+        let reader = BufReader::new(handle.take(512 * 1024));
+        let mut cwd = String::new();
+        let mut title = String::new();
+        let mut count = 0usize;
+        let mut lines = 0usize;
+        for line in reader.lines().flatten() {
+            lines += 1;
+            if lines > 600 {
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if cwd.is_empty() {
+                if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
+                    if Path::new(c).is_dir() {
+                        cwd = c.to_string();
+                    }
+                }
+            }
+            let role = v
+                .get("type")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.get("role").and_then(|x| x.as_str()))
+                .or_else(|| v.pointer("/message/role").and_then(|x| x.as_str()))
+                .unwrap_or("");
+            if role != "user" && role != "assistant" {
+                continue;
+            }
+            let content = v
+                .get("content")
+                .or_else(|| v.pointer("/message/content"))
+                .or_else(|| v.get("message"));
+            let Some(content) = content else { continue };
+            let Some(text) = text_of(content) else { continue };
+            let cleaned = super::messages::clean_chat_text(&text, role);
+            if cleaned.is_empty() {
+                continue;
+            }
+            count += 1;
+            if role == "user" && title.is_empty() {
+                let t = clean_title(&cleaned);
+                if !t.is_empty() {
+                    title = t;
+                }
+            }
+        }
+        if title.is_empty() && count == 0 {
+            continue;
+        }
+        if cwd.is_empty() {
+            let slug = file
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            cwd = decode_claude_slug(&slug);
+        }
+        let id = file
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let project = Path::new(&cwd)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.push(AgentSession {
+            id,
+            agent_id: agent_id.into(),
+            agent: agent_name.into(),
+            title: if title.is_empty() {
+                "（无标题会话）".into()
+            } else {
+                title
+            },
+            project,
+            cwd,
+            updated_at: iso_mtime(&file),
+            message_count: count,
+            source: file.to_string_lossy().into_owned(),
+            tokens: 0,
+        });
+    }
+}
+
+pub(super) fn scan_iflow(out: &mut Vec<AgentSession>) {
+    let root = paths::home().join(".iflow");
+    scan_gemini_like(out, root.clone(), "iflow", "iFlow CLI");
+    scan_claude_shaped(out, root.join("projects"), "iflow", "iFlow CLI");
+    scan_claude_shaped(out, root.join("conversations"), "iflow", "iFlow CLI");
+    scan_iflow_acp(out, &root.join("acp").join("sessions"));
+}
+
+/// iFlow CLI 的 ACP 会话：`~/.iflow/acp/sessions/<sessionId>.json`，
+/// `chatHistory` 与 Gemini 的 parts 形状一致，附带 cwd / lastActivity。
+fn scan_iflow_acp(out: &mut Vec<AgentSession>, dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten().take(200) {
+        let file = entry.path();
+        if !file.is_file() || file.extension().map(|e| e != "json").unwrap_or(true) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let cwd = value
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .replace('/', "\\");
+        let mut title = String::new();
+        let mut count = 0usize;
+        if let Some(history) = value.get("chatHistory").and_then(|v| v.as_array()) {
+            for item in history {
+                let Some((role, raw)) = super::messages::gemini_like_message(item) else {
+                    continue;
+                };
+                let cleaned = super::messages::clean_chat_text(&raw, &role);
+                if cleaned.is_empty() {
+                    continue;
+                }
+                count += 1;
+                if role == "user" && title.is_empty() {
+                    let t = clean_title(&cleaned);
+                    if !t.is_empty() {
+                        title = t;
+                    }
+                }
+            }
+        }
+        if count == 0 {
+            continue;
+        }
+        let id = value
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                file.file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+        let project = Path::new(&cwd)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let updated_at = value
+            .get("lastActivity")
+            .or_else(|| value.get("updatedAt"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| iso_mtime(&file));
+        out.push(AgentSession {
+            id,
+            agent_id: "iflow".into(),
+            agent: "iFlow CLI".into(),
+            title: if title.is_empty() {
+                "（无标题会话）".into()
+            } else {
+                title
+            },
+            project,
+            cwd,
+            updated_at,
+            message_count: count,
+            source: file.to_string_lossy().into_owned(),
+            tokens: 0,
+        });
+    }
+}
+
+/// Kimi Code CLI：`~/.kimi-code/sessions/<workDirKey>/<sessionId>/state.json`
+/// 记录标题与工作目录，正文在 `agents/main/wire.jsonl`。
+pub(super) fn scan_kimi(out: &mut Vec<AgentSession>) {
+    scan_kimi_root(out, &paths::home().join(".kimi-code").join("sessions"));
+}
+
+fn scan_kimi_root(out: &mut Vec<AgentSession>, root: &Path) {
+    let Ok(workspaces) = fs::read_dir(root) else {
+        return;
+    };
+    for workspace in workspaces.flatten().take(120) {
+        let ws_dir = workspace.path();
+        if !ws_dir.is_dir() {
+            continue;
+        }
+        let Ok(sessions) = fs::read_dir(&ws_dir) else {
+            continue;
+        };
+        for session in sessions.flatten().take(200) {
+            let dir = session.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let state_path = dir.join("state.json");
+            let wire = dir.join("agents").join("main").join("wire.jsonl");
+            if !wire.is_file() {
+                continue;
+            }
+            let state = fs::read_to_string(&state_path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .unwrap_or(Value::Null);
+            // 旧版 state.json 用 workDir，Kimi Code 2.x 实际写入的是 cwd。
+            let cwd = state
+                .get("workDir")
+                .or_else(|| state.get("cwd"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .replace('/', "\\");
+            let mut title = state
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if title.is_empty() {
+                title = state
+                    .get("lastPrompt")
+                    .and_then(|v| v.as_str())
+                    .map(|s| clean_title(s))
+                    .unwrap_or_default();
+            }
+            let mut count = 0usize;
+            let Ok(handle) = File::open(&wire) else { continue };
+            let reader = BufReader::new(handle.take(512 * 1024));
+            let mut lines = 0usize;
+            for line in reader.lines().flatten() {
+                lines += 1;
+                if lines > 1200 {
+                    break;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if let Some((role, text)) = super::messages::kimi_wire_message(&value) {
+                    let cleaned = super::messages::clean_chat_text(&text, &role);
+                    if cleaned.is_empty() {
+                        continue;
+                    }
+                    count += 1;
+                    if role == "user" && title.is_empty() {
+                        let t = clean_title(&cleaned);
+                        if !t.is_empty() {
+                            title = t;
+                        }
+                    }
+                }
+            }
+            if count == 0 && title.is_empty() {
+                continue;
+            }
+            let id = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let project = Path::new(&cwd)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let updated_at = match state.get("updatedAt") {
+                Some(Value::String(value)) => value.clone(),
+                Some(value) if value.as_i64().is_some() => ms_to_iso(value.as_i64().unwrap()),
+                _ => iso_mtime(&wire),
+            };
+            out.push(AgentSession {
+                id,
+                agent_id: "kimi-cli".into(),
+                agent: "Kimi CLI".into(),
+                title: if title.is_empty() {
+                    "（无标题会话）".into()
+                } else {
+                    title
+                },
+                project,
+                cwd,
+                updated_at,
+                message_count: count,
+                source: wire.to_string_lossy().into_owned(),
+                tokens: 0,
+            });
+        }
+    }
+}
+
 pub(super) fn scan_antigravity(out: &mut Vec<AgentSession>) {    let root = paths::home()
         .join(".gemini")
         .join("antigravity")
@@ -1551,5 +2118,113 @@ pub(super) fn scan_trae_trust(
             source: db_path.to_string_lossy().into_owned(),
             tokens: 0,
         });
+    }
+}
+
+#[cfg(test)]
+mod more_cli_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "logtrace-{tag}-{}-{}",
+            std::process::id(),
+            chrono::Local::now().timestamp_millis()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn gemini_like_scanner_reads_project_root_and_history() {
+        let root = temp_dir("gemini-root");
+        let project = temp_dir("gemini-project");
+        let chats = root.join("tmp").join("abc123").join("chats");
+        fs::create_dir_all(&chats).unwrap();
+        fs::write(
+            root.join("tmp").join("abc123").join(".project_root"),
+            project.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        fs::write(
+            chats.join("session-1.jsonl"),
+            concat!(
+                "{\"sessionId\":\"g-1\",\"startTime\":\"2026-07-17T09:00:00Z\"}\n",
+                "{\"type\":\"user\",\"content\":\"修一下配置\"}\n",
+                "{\"type\":\"gemini\",\"content\":[{\"text\":\"改好了。\"}]}\n"
+            ),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        scan_gemini_like(&mut out, root.clone(), "gemini-cli", "Gemini CLI");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&project);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "g-1");
+        assert_eq!(out[0].title, "修一下配置");
+        assert_eq!(out[0].message_count, 2);
+    }
+
+    #[test]
+    fn kimi_scanner_reads_state_and_wire() {
+        let root = temp_dir("kimi-root");
+        let project = temp_dir("kimi-project");
+        let session = root.join("wd_demo").join("sess-1");
+        fs::create_dir_all(session.join("agents").join("main")).unwrap();
+        let state = serde_json::json!({
+            "title": "连接池调整",
+            "cwd": project.to_string_lossy(),
+            "updatedAt": 1782903605000i64,
+        });
+        fs::write(
+            session.join("state.json"),
+            serde_json::to_string(&state).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            session.join("agents").join("main").join("wire.jsonl"),
+            concat!(
+                "{\"type\":\"metadata\",\"protocol_version\":\"1.4\"}\n",
+                "{\"type\":\"context.append_message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"把连接池调到 40\"}]}}\n",
+                "{\"type\":\"context.append_loop_event\",\"event\":{\"type\":\"content.part\",\"part\":{\"type\":\"text\",\"text\":\"已调整。\"}}}\n"
+            ),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        scan_kimi_root(&mut out, &root);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&project);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "sess-1");
+        assert_eq!(out[0].agent_id, "kimi-cli");
+        assert_eq!(out[0].title, "连接池调整");
+        assert_eq!(out[0].message_count, 2);
+        assert!(out[0].updated_at.starts_with("2026-"));
+    }
+
+    #[test]
+    fn iflow_acp_sessions_are_scanned_and_cleaned() {
+        let root = temp_dir("iflow-root");
+        let project = temp_dir("iflow-project");
+        let dir = root.join("acp").join("sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let value = serde_json::json!({
+            "sessionId": "if-1",
+            "cwd": project.to_string_lossy(),
+            "lastActivity": "2026-12-21T11:38:15.156Z",
+            "chatHistory": [
+                {"role": "user", "parts": [{"text": "<session_context>snapshot</session_context>"}, {"text": "你好"}]},
+                {"role": "model", "parts": [{"thought": true, "text": "思考"}, {"text": "你好呀"}]}
+            ]
+        });
+        fs::write(dir.join("if-1.json"), serde_json::to_string(&value).unwrap()).unwrap();
+        let mut out = Vec::new();
+        scan_iflow_acp(&mut out, &dir);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&project);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "if-1");
+        assert_eq!(out[0].title, "你好");
+        assert_eq!(out[0].message_count, 2);
     }
 }

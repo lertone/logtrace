@@ -46,7 +46,161 @@ pub struct ChatMessage {
     pub text: String,
 }
 
-fn clean_chat_text(text: &str, role: &str) -> String {
+/// 追加一条历史消息；同一轮里连续的助手片段（多步工具调用、多个 text part）
+/// 合并成一条完整回复，避免任务栏和对话里出现一排“分批回复”的气泡。
+fn push_message(out: &mut VecDeque<ChatMessage>, role: &str, text: &str, limit: usize) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    if role == "assistant" {
+        if let Some(last) = out.back_mut() {
+            if last.role == "assistant" {
+                if !last.text.ends_with('\n') {
+                    last.text.push_str("\n\n");
+                } else if !last.text.ends_with("\n\n") {
+                    last.text.push('\n');
+                }
+                last.text.push_str(text);
+                return;
+            }
+        }
+    }
+    out.push_back(ChatMessage {
+        role: role.to_string(),
+        text: text.to_string(),
+    });
+    while out.len() > limit {
+        out.pop_front();
+    }
+}
+
+/// 把消息内容（字符串或内容块数组）里的正文拼出来；推理/思考块不展示。
+fn content_text(value: &Value) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        return Some(trimmed.to_string());
+    }
+    let items = value.as_array()?;
+    let mut parts: Vec<String> = Vec::new();
+    for item in items {
+        if item.get("thought").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if matches!(kind, "thinking" | "reasoning" | "thought") {
+            continue;
+        }
+        if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+            if !text.trim().is_empty() {
+                parts.push(text.trim().to_string());
+            }
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
+}
+
+/// Gemini CLI（以及同源的 Qwen Code / iFlow）历史记录：顶层 `type` 可能是 user /
+/// gemini / model / assistant，正文在 `content`、`message.parts` 或 `parts`。
+/// 带顶层 type 的控制记录（Qwen 的 system 快照等）不能因为 message.role 是 user 就误收。
+pub(super) fn gemini_like_message(value: &Value) -> Option<(String, String)> {
+    let top_type = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if !top_type.is_empty() {
+        let role = match top_type.to_lowercase().as_str() {
+            "user" | "human" => "user",
+            "gemini" | "model" | "assistant" => "assistant",
+            _ => return None,
+        };
+        let content = if let Some(message) = value.get("message") {
+            message
+                .get("parts")
+                .or_else(|| message.get("content"))
+                .or_else(|| value.get("content"))
+        } else {
+            value.get("parts").or_else(|| value.get("content"))
+        }?;
+        let text = content_text(content)?;
+        return Some((role.to_string(), text));
+    }
+    // 没有顶层 type 时按 role / message.role 识别（Gemini 整份 JSON、iFlow ACP 会话等）。
+    let (role_raw, content) = if let Some(message) = value.get("message") {
+        let role = message
+            .get("role")
+            .and_then(|v| v.as_str())
+            .or_else(|| value.get("role").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        let content = message
+            .get("parts")
+            .or_else(|| message.get("content"))
+            .or_else(|| value.get("content"))?;
+        (role, content)
+    } else {
+        let role = value
+            .get("role")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let content = value.get("parts").or_else(|| value.get("content"))?;
+        (role, content)
+    };
+    let role = match role_raw.to_lowercase().as_str() {
+        "user" | "human" => "user",
+        "gemini" | "model" | "assistant" => "assistant",
+        _ => return None,
+    };
+    let text = content_text(content)?;
+    Some((role.to_string(), text))
+}
+
+/// Kimi Code 的 wire.jsonl：用户消息是 `context.append_message`，
+/// 助手正文是 `context.append_loop_event` 里的 `content.part`。
+pub(super) fn kimi_wire_message(value: &Value) -> Option<(String, String)> {
+    let typ = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match typ {
+        "context.append_message" => {
+            let message = value.get("message")?;
+            let role = message
+                .get("role")
+                .and_then(|v| v.as_str())
+                .map(|r| match r.to_lowercase().as_str() {
+                    "user" | "human" => "user",
+                    "assistant" => "assistant",
+                    _ => "",
+                })
+                .filter(|r| !r.is_empty())?;
+            let text = message
+                .get("content")
+                .and_then(content_text)
+                .or_else(|| message.get("text").and_then(|v| v.as_str()).map(String::from))?;
+            Some((role.to_string(), text))
+        }
+        "context.append_loop_event" => {
+            let event = value.get("event")?;
+            if event.get("type").and_then(|v| v.as_str()) != Some("content.part") {
+                return None;
+            }
+            let part = event.get("part")?;
+            let kind = part.get("type").and_then(|v| v.as_str()).unwrap_or("text");
+            if kind != "text" {
+                return None;
+            }
+            let text = part.get("text").and_then(|v| v.as_str())?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some(("assistant".to_string(), text.to_string()))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn clean_chat_text(text: &str, role: &str) -> String {
     let mut body = text.to_string();
     if let Some(start) = body.find("<user_query>") {
         let rest = &body[start + "<user_query>".len()..];
@@ -59,6 +213,18 @@ fn clean_chat_text(text: &str, role: &str) -> String {
             break;
         }
         body.replace_range(start..end + "</system-reminder>".len(), "");
+    }
+    // Gemini CLI / iFlow 会把工作区快照和 hook 上下文写进用户消息，不属于对话正文。
+    for (open, close) in [
+        ("<session_context>", "</session_context>"),
+        ("<hook_context>", "</hook_context>"),
+    ] {
+        while let (Some(start), Some(end)) = (body.find(open), body.find(close)) {
+            if end <= start {
+                break;
+            }
+            body.replace_range(start..end + close.len(), "");
+        }
     }
     let trimmed = body.trim();
     if trimmed.is_empty() || (role == "user" && trimmed.contains("<system-reminder")) {
@@ -85,10 +251,85 @@ pub fn read_messages(session: &AgentSession, limit: usize) -> Vec<ChatMessage> {
             opencode_messages(source, &session.id, limit)
         }
         "codex" => codex_messages(&session.id, limit),
+        "gemini-cli" | "qwen-code" if extension == "json" || extension == "jsonl" => {
+            gemini_messages(source, limit)
+        }
+        // iFlow 新版把会话写成 Claude Code 形状的 projects/*.jsonl，旧版沿用
+        // Gemini 的 tmp/*/chats；按目录名分流，两种都能读。
+        "iflow" if extension == "jsonl" => {
+            let raw = source.to_string_lossy().replace('/', "\\").to_lowercase();
+            if raw.contains("\\projects\\") {
+                jsonl_messages(source, limit)
+            } else {
+                gemini_messages(source, limit)
+            }
+        }
+        "iflow" if extension == "json" => gemini_messages(source, limit),
+        "kimi-cli" if extension == "jsonl" => kimi_messages(source, limit),
         "trae-cn" | "trae" | "doubao" | "minimax-code" => Vec::new(),
         _ if extension == "jsonl" => jsonl_messages(source, limit),
         _ => Vec::new(),
     }
+}
+
+/// 读取 Gemini CLI / Qwen Code / iFlow 的会话文件：既有整份 JSON，也有首行
+/// 放元数据、后面逐行消息的 JSONL，统一兼容。
+fn gemini_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut out: VecDeque<ChatMessage> = VecDeque::new();
+    let mut visit = |value: &Value| {
+        let list = value
+            .get("messages")
+            .and_then(|m| m.as_array())
+            .or_else(|| value.get("chatHistory").and_then(|m| m.as_array()));
+        if let Some(messages) = list {
+            for item in messages {
+                if let Some((role, text)) = gemini_like_message(item) {
+                    let text = clean_chat_text(&text, &role);
+                    push_message(&mut out, &role, &text, limit);
+                }
+            }
+            return;
+        }
+        if value.get("sessionId").is_some() && value.get("type").is_none() {
+            return;
+        }
+        if let Some((role, text)) = gemini_like_message(value) {
+            let text = clean_chat_text(&text, &role);
+            push_message(&mut out, &role, &text, limit);
+        }
+    };
+    if extension == "json" {
+        if let Ok(text) = fs::read_to_string(path) {
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                visit(&value);
+            }
+        }
+        return out.into();
+    }
+    for line in tail_lines(path) {
+        if let Ok(value) = serde_json::from_str::<Value>(&line) {
+            visit(&value);
+        }
+    }
+    out.into()
+}
+
+fn kimi_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
+    let mut out: VecDeque<ChatMessage> = VecDeque::new();
+    for line in tail_lines(path) {
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if let Some((role, text)) = kimi_wire_message(&value) {
+            let text = clean_chat_text(&text, &role);
+            push_message(&mut out, &role, &text, limit);
+        }
+    }
+    out.into()
 }
 
 /// Codex 的索引只存元数据，正文在各线程的 rollout 文件里
@@ -142,17 +383,8 @@ fn codex_messages(session_id: &str, limit: usize) -> Vec<ChatMessage> {
         let Some(content) = payload.get("content") else { continue };
         let Some(text) = text_of(content) else { continue };
         let text = clean_chat_text(&text, role);
-        if text.is_empty() {
-            continue;
-        }
-        out.push_back(ChatMessage {
-            role: role.to_string(),
-            text,
-        });
-        // 只保留最近 limit 条：会话末尾才是用户要看的进度。
-        if out.len() > limit {
-            out.pop_front();
-        }
+        // 连续的助手消息合并成一条，只保留最近 limit 条（会话末尾才是要看的进度）。
+        push_message(&mut out, role, &text, limit);
     }
     out.into()
 }
@@ -181,18 +413,9 @@ fn jsonl_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
         let Some(content) = content else { continue };
         let Some(text) = text_of(content) else { continue };
         let text = clean_chat_text(&text, role);
-        if text.is_empty() {
-            continue;
-        }
-        out.push_back(ChatMessage {
-            role: role.to_string(),
-            text,
-        });
         // 长会话只保留末尾的 limit 条；旧实现从文件开头读，打开时看到的
-        // 是很久以前的对话，还会把整个文件读一遍。
-        if out.len() > limit {
-            out.pop_front();
-        }
+        // 是很久以前的对话，还会把整个文件读一遍。同一轮的助手片段合并。
+        push_message(&mut out, role, &text, limit);
     }
     out.into()
 }
@@ -216,27 +439,14 @@ fn copilot_messages(db_path: &Path, session_id: &str, limit: usize) -> Vec<ChatM
     }) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    let mut out: VecDeque<ChatMessage> = VecDeque::new();
     for (user, assistant) in rows.flatten() {
-        if out.len() >= limit {
-            break;
-        }
         let user = clean_chat_text(&user, "user");
-        if !user.is_empty() {
-            out.push(ChatMessage {
-                role: "user".into(),
-                text: user,
-            });
-        }
+        push_message(&mut out, "user", &user, limit);
         let assistant = clean_chat_text(&assistant, "assistant");
-        if !assistant.is_empty() {
-            out.push(ChatMessage {
-                role: "assistant".into(),
-                text: assistant,
-            });
-        }
+        push_message(&mut out, "assistant", &assistant, limit);
     }
-    out
+    out.into()
 }
 
 fn opencode_messages(db_path: &Path, session_id: &str, limit: usize) -> Vec<ChatMessage> {
@@ -259,11 +469,8 @@ fn opencode_messages(db_path: &Path, session_id: &str, limit: usize) -> Vec<Chat
     }) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    let mut out: VecDeque<ChatMessage> = VecDeque::new();
     for (message_raw, part_raw) in rows.flatten() {
-        if out.len() >= limit {
-            break;
-        }
         let Ok(message) = serde_json::from_str::<Value>(&message_raw) else {
             continue;
         };
@@ -281,15 +488,11 @@ fn opencode_messages(db_path: &Path, session_id: &str, limit: usize) -> Vec<Chat
             continue;
         };
         let text = clean_chat_text(text, role);
-        if text.is_empty() {
-            continue;
-        }
-        out.push(ChatMessage {
-            role: role.to_string(),
-            text,
-        });
+        // OpenCode 每调用一次工具就新建一条 assistant 消息，正文按 text part
+        // 存进同一个会话；历史里必须按轮合并，否则一轮回复会碎成十几条气泡。
+        push_message(&mut out, role, &text, limit);
     }
-    out
+    out.into()
 }
 
 #[cfg(test)]
@@ -392,6 +595,160 @@ mod tests {
         .unwrap();
         assert_eq!(sum_cindy_tokens(&cindy), 45);
         let _ = fs::remove_file(&cindy);
+    }
+
+    #[test]
+    fn consecutive_assistant_messages_merge_into_one_reply() {
+        let path = std::env::temp_dir().join("logtrace-session-merge-test.jsonl");
+        let body = r#"{"type":"user","message":{"role":"user","content":"继续"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"对话框出来了，这次点「下载」那个按钮。"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"下到了，开始解压并看项目结构。"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"页面重构已经完成。"}]}}
+{"type":"user","message":{"role":"user","content":"谢谢"}}
+"#;
+        fs::write(&path, body).unwrap();
+        let messages = jsonl_messages(&path, 10);
+        let _ = fs::remove_file(&path);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[1].role, "assistant");
+        assert!(messages[1].text.contains("对话框出来了"));
+        assert!(messages[1].text.contains("页面重构已经完成"));
+        assert!(messages[1].text.contains("\n\n"));
+        assert_eq!(messages[2].text, "谢谢");
+    }
+
+    #[test]
+    fn opencode_turns_merge_parts_and_steps() {
+        let path = std::env::temp_dir().join(format!(
+            "logtrace-opencode-merge-{}.db",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+                 CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+                 INSERT INTO message VALUES ('m1','s1',1,'{\"role\":\"user\"}');
+                 INSERT INTO message VALUES ('m2','s1',2,'{\"role\":\"assistant\"}');
+                 INSERT INTO message VALUES ('m3','s1',3,'{\"role\":\"assistant\"}');
+                 INSERT INTO message VALUES ('m4','s1',4,'{\"role\":\"assistant\"}');
+                 INSERT INTO part VALUES ('p1','m1','s1',1,'{\"type\":\"text\",\"text\":\"继续\"}');
+                 INSERT INTO part VALUES ('p2','m2','s1',2,'{\"type\":\"text\",\"text\":\"先看目录。\"}');
+                 INSERT INTO part VALUES ('p3','m2','s1',3,'{\"type\":\"tool\",\"text\":\"ignored\"}');
+                 INSERT INTO part VALUES ('p4','m3','s1',4,'{\"type\":\"text\",\"text\":\"改好了。\"}');
+                 INSERT INTO part VALUES ('p5','m4','s1',5,'{\"type\":\"text\",\"text\":\"测试通过。\"}');",
+            )
+            .unwrap();
+        }
+        let messages = opencode_messages(&path, "s1", 20);
+        let _ = fs::remove_file(&path);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "继续");
+        assert_eq!(messages[1].role, "assistant");
+        assert!(messages[1].text.contains("先看目录。"));
+        assert!(messages[1].text.contains("改好了。"));
+        assert!(messages[1].text.contains("测试通过。"));
+        assert!(!messages[1].text.contains("ignored"));
+    }
+
+    #[test]
+    fn gemini_and_qwen_jsonl_history_is_merged() {
+        let gemini = std::env::temp_dir().join("logtrace-gemini-test.jsonl");
+        fs::write(
+            &gemini,
+            concat!(
+                "{\"sessionId\":\"session-7\",\"startTime\":\"2026-07-17T09:00:00Z\"}\n",
+                "{\"id\":\"m1\",\"type\":\"user\",\"content\":\"帮我修配置\"}\n",
+                "{\"id\":\"m2\",\"type\":\"gemini\",\"content\":[{\"text\":\"先看配置。\"}]}\n",
+                "{\"id\":\"m3\",\"type\":\"gemini\",\"content\":[{\"text\":\"已修好。\"}]}\n"
+            ),
+        )
+        .unwrap();
+        let messages = gemini_messages(&gemini, 10);
+        let _ = fs::remove_file(&gemini);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "帮我修配置");
+        assert!(messages[1].text.contains("先看配置。"));
+        assert!(messages[1].text.contains("已修好。"));
+
+        let qwen = std::env::temp_dir().join("logtrace-qwen-test.jsonl");
+        fs::write(
+            &qwen,
+            concat!(
+                "{\"type\":\"user\",\"sessionId\":\"s7\",\"message\":{\"role\":\"user\",\"parts\":[{\"text\":\"继续\"}]}}\n",
+                "{\"type\":\"assistant\",\"sessionId\":\"s7\",\"message\":{\"role\":\"model\",\"parts\":[{\"text\":\"想一下\",\"thought\":true},{\"text\":\"正文一\"}]}}\n",
+                "{\"type\":\"assistant\",\"sessionId\":\"s7\",\"message\":{\"role\":\"model\",\"parts\":[{\"text\":\"正文二\"}]}}\n"
+            ),
+        )
+        .unwrap();
+        let messages = gemini_messages(&qwen, 10);
+        let _ = fs::remove_file(&qwen);
+        assert_eq!(messages.len(), 2);
+        assert!(messages[1].text.contains("正文一"));
+        assert!(messages[1].text.contains("正文二"));
+        assert!(!messages[1].text.contains("想一下"));
+    }
+
+    #[test]
+    fn injected_context_and_qwen_system_records_are_skipped() {
+        // Qwen 的真实记录：system 记录里 message.role 也是 user，不能当成用户消息；
+        // iFlow ACP 会话把 chatHistory 放在顶层，parts 里的 thought 需要跳过。
+        let qwen = std::env::temp_dir().join("logtrace-qwen-system-test.jsonl");
+        fs::write(
+            &qwen,
+            concat!(
+                "{\"type\":\"system\",\"sessionId\":\"s1\",\"cwd\":\"C:\\\\tmp\",\"message\":{\"role\":\"user\",\"parts\":[{\"text\":\"<system-reminder>noise</system-reminder>\"}]}}\n",
+                "{\"type\":\"user\",\"sessionId\":\"s1\",\"cwd\":\"C:\\\\tmp\",\"message\":{\"role\":\"user\",\"parts\":[{\"text\":\"Reply with exactly: OK\"}]}}\n",
+                "{\"type\":\"assistant\",\"sessionId\":\"s1\",\"message\":{\"role\":\"model\",\"parts\":[{\"text\":\"想一想\",\"thought\":true},{\"text\":\"OK\"}]}}\n"
+            ),
+        )
+        .unwrap();
+        let messages = gemini_messages(&qwen, 10);
+        let _ = fs::remove_file(&qwen);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "Reply with exactly: OK");
+        assert_eq!(messages[1].text, "OK");
+
+        let iflow = std::env::temp_dir().join("logtrace-iflow-acp-test.json");
+        fs::write(
+            &iflow,
+            r#"{"sessionId":"s2","cwd":"C:/tmp","chatHistory":[
+              {"role":"user","parts":[{"text":"<session_context>snapshot</session_context>"},{"text":"你好"}]},
+              {"role":"model","parts":[{"thought":true,"text":"思考"},{"text":"你好呀"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let messages = gemini_messages(&iflow, 10);
+        let _ = fs::remove_file(&iflow);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "你好");
+        assert_eq!(messages[1].text, "你好呀");
+    }
+
+    #[test]
+    fn kimi_wire_history_keeps_user_and_merged_assistant() {
+        let path = std::env::temp_dir().join("logtrace-kimi-test.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                "{\"type\":\"metadata\",\"protocol_version\":\"1.4\"}\n",
+                "{\"type\":\"context.append_message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"把连接池调到 40\"}]}}\n",
+                "{\"type\":\"context.append_loop_event\",\"event\":{\"type\":\"step.begin\"}}\n",
+                "{\"type\":\"context.append_loop_event\",\"event\":{\"type\":\"content.part\",\"part\":{\"type\":\"think\",\"text\":\"不展示\"}}}\n",
+                "{\"type\":\"context.append_loop_event\",\"event\":{\"type\":\"content.part\",\"part\":{\"type\":\"text\",\"text\":\"已调整连接池。\"}}}\n",
+                "{\"type\":\"context.append_loop_event\",\"event\":{\"type\":\"content.part\",\"part\":{\"type\":\"text\",\"text\":\"测试通过。\"}}}\n"
+            ),
+        )
+        .unwrap();
+        let messages = kimi_messages(&path, 10);
+        let _ = fs::remove_file(&path);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "把连接池调到 40");
+        assert!(messages[1].text.contains("已调整连接池。"));
+        assert!(messages[1].text.contains("测试通过。"));
+        assert!(!messages[1].text.contains("不展示"));
     }
 
     #[test]

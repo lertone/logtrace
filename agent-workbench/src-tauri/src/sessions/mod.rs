@@ -49,6 +49,7 @@ fn clean_title(text: &str) -> String {
                 || lower.starts_with("some records omitted")
                 || lower.starts_with("the host")
                 || lower.starts_with("this conversation was previously driven")
+                || lower.starts_with("this is the gemini cli")
                 || lower.starts_with("this session is being continued")
                 || lower.starts_with("=====")
                 || lower.starts_with("</"))
@@ -208,6 +209,21 @@ pub fn scan() -> Vec<AgentSession> {
     scan_dsh(&mut out);
     scan_cindy(&mut out);
     scan_cursor(&mut out);
+    // 更多 CLI Agent：Gemini / Qwen / iFlow 共用 Gemini 会话格式，Kimi Code 用 wire.jsonl。
+    scan_gemini_like(
+        &mut out,
+        paths::home().join(".gemini"),
+        "gemini-cli",
+        "Gemini CLI",
+    );
+    scan_gemini_like(
+        &mut out,
+        paths::home().join(".qwen"),
+        "qwen-code",
+        "Qwen Code",
+    );
+    scan_iflow(&mut out);
+    scan_kimi(&mut out);
     scan_antigravity(&mut out);
     scan_minimax(&mut out);
     scan_qoder(&mut out);

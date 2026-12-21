@@ -267,7 +267,7 @@ pub const AGENTS: &[AgentDef] = &[
     agent!(
         "kimi-cli", "Kimi CLI", "月之暗面", "cn", "cli",
         "Moonshot 终端 Agent，读取 AGENTS.md。",
-        &["~/.kimi"], &["kimi", "kimi-cli"], "AGENTS.md", false
+        &["~/.kimi", "~/.kimi-code"], &["kimi", "kimi-cli"], "AGENTS.md", false
     ),
     agent!(
         "minimax-code", "MiniMax Code", "MiniMax", "cn", "cli",

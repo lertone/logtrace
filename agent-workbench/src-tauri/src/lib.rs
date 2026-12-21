@@ -237,6 +237,7 @@ pub fn run() {
             commands::global_search,
             commands::get_session_messages,
             commands::send_session_message,
+            commands::poll_session_chat,
             commands::stop_session_chat,
             commands::get_session_models,
             commands::set_session_model,

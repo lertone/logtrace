@@ -197,6 +197,7 @@ pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
         gateway_calls: crate::usage::recent_calls(30),
         gateway_hijack: crate::gateway_hijack::status(),
         chat_runs: crate::commands::running_chats(),
+        chat_revision: crate::commands::chat_revision(),
         skills: crate::skills::list(),
     })
 }

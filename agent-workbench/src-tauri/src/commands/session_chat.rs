@@ -12,16 +12,41 @@ use std::sync::{Arc, Mutex, OnceLock};
 const CHAT_EVENT: &str = "session-chat";
 
 /// 支持在对话窗口里续聊的 Agent；桌面、手机与 companion 共用这一份白名单。
-/// 四个 CLI 都走常驻会话进程：Claude Code 用 `stream-json`，Codex 用 `app-server`，
-/// OpenCode 与 Copilot 用 ACP（Agent Client Protocol）；同一个会话复用同一个进程
-/// 连续处理多轮，不再每条消息重启一次 CLI。
+/// Claude Code 用 `stream-json`，Codex 用 `app-server`；其余走 ACP（Agent Client
+/// Protocol）的 CLI 共用同一套常驻实现，只要登记命令与参数即可接入。
 pub fn is_chattable(agent_id: &str) -> bool {
+    matches!(agent_id, "claude-code" | "codex") || acp_spec(agent_id).is_some()
+}
+
+/// ACP 协议的 CLI 登记表：命令 + 启动参数。新增支持时只要在这里加一行。
+struct AcpSpec {
+    agent_id: &'static str,
+    command: &'static str,
+    args: &'static [&'static str],
+}
+
+const ACP_AGENTS: &[AcpSpec] = &[
+    AcpSpec { agent_id: "opencode", command: "opencode", args: &["acp"] },
+    AcpSpec { agent_id: "copilot-cli", command: "copilot", args: &["--acp"] },
+    AcpSpec { agent_id: "gemini-cli", command: "gemini", args: &["--acp"] },
+    AcpSpec { agent_id: "qwen-code", command: "qwen", args: &["--acp"] },
+    AcpSpec { agent_id: "kimi-cli", command: "kimi", args: &["acp"] },
+    AcpSpec { agent_id: "iflow", command: "iflow", args: &["--experimental-acp"] },
+    AcpSpec { agent_id: "cursor", command: "cursor-agent", args: &["acp"] },
+];
+
+fn acp_spec(agent_id: &str) -> Option<&'static AcpSpec> {
+    ACP_AGENTS.iter().find(|spec| spec.agent_id == agent_id)
+}
+
+/// 只有这四个 CLI 有一次性进程解析器；其余接入的 CLI 只走常驻 ACP 进程。
+fn supports_one_shot(agent_id: &str) -> bool {
     matches!(agent_id, "claude-code" | "codex" | "opencode" | "copilot-cli")
 }
 
-/// 走 ACP 协议的常驻会话（OpenCode / Copilot）。
+/// 走 ACP 协议的常驻会话。
 fn is_acp_agent(agent_id: &str) -> bool {
-    matches!(agent_id, "opencode" | "copilot-cli")
+    acp_spec(agent_id).is_some()
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -53,6 +78,8 @@ struct Running {
     session_id: String,
     /// 本轮用户消息，供另一端即时对齐显示用户气泡。
     prompt: String,
+    /// 是否由手机端发起（决定快照里的 remote 标记与提示文案）。
+    remote: bool,
     /// 常驻进程的注册键；有值时停止按钮要连常驻进程一起回收。
     warm: Option<String>,
 }
@@ -74,6 +101,13 @@ fn runs() -> &'static Mutex<HashMap<String, Running>> {
     RUNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 对话事件版本号：每次 emit 都 +1，随快照下发给手机，另一端据此重读会话文件。
+static CHAT_REVISION: AtomicU64 = AtomicU64::new(0);
+
+pub fn chat_revision() -> u64 {
+    CHAT_REVISION.load(Ordering::Relaxed)
+}
+
 /// 每段回复最近输出的文字，只保留一小段做状态预览。
 fn latest_text() -> &'static Mutex<HashMap<String, String>> {
     static LATEST: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -84,7 +118,6 @@ fn latest_text() -> &'static Mutex<HashMap<String, String>> {
 pub fn running_chats() -> Vec<crate::models::ChatRunView> {
     let runs = runs().lock().unwrap();
     let latest = latest_text().lock().unwrap();
-    let buffers = remote_buffers().lock().unwrap();
     runs.iter()
         .map(|(run_id, running)| crate::models::ChatRunView {
             run_id: run_id.clone(),
@@ -92,7 +125,7 @@ pub fn running_chats() -> Vec<crate::models::ChatRunView> {
             session_id: running.session_id.clone(),
             text: latest.get(run_id).cloned().unwrap_or_default(),
             prompt: running.prompt.clone(),
-            remote: buffers.contains_key(run_id),
+            remote: running.remote,
         })
         .collect()
 }
@@ -252,9 +285,8 @@ pub fn start_chat(
             _ => String::new(),
         };
         let run_id = begin_run(&agent, &fresh_id)?;
-        if remote {
-            remember_remote_run(&run_id);
-        }
+        // 所有 run 都保留事件缓冲区：另一端（手机或电脑）都能按 runId 拉取完整正文。
+        remember_run(&run_id);
         let thread = run_id.clone();
         std::thread::spawn(move || {
             run_chat(app, thread, agent, fresh_id, cwd, text, read_only, true, remote);
@@ -264,9 +296,7 @@ pub fn start_chat(
 
     let session = session_id.to_string();
     let run_id = begin_run(&agent, &session)?;
-    if remote {
-        remember_remote_run(&run_id);
-    }
+    remember_run(&run_id);
     let thread = run_id.clone();
     std::thread::spawn(move || {
         run_chat(app, thread, agent, session, cwd, text, read_only, false, remote);
@@ -327,7 +357,7 @@ fn remote_done() -> &'static Mutex<HashSet<String>> {
 
 const REMOTE_BUFFER_KEEP: usize = 24;
 
-fn remember_remote_run(run_id: &str) {
+fn remember_run(run_id: &str) {
     let mut buffers = remote_buffers().lock().unwrap();
     buffers.insert(run_id.to_string(), Vec::new());
     // 只保留最近的若干段，避免长时间运行后无限增长。
@@ -366,17 +396,24 @@ pub fn poll_remote_chat(
     loop {
         let (events, done) = {
             let buffers = remote_buffers().lock().unwrap();
-            let events = buffers
-                .get(run_id)
-                .map(|list| {
-                    list.iter()
+            let list = buffers.get(run_id);
+            let events = list
+                .map(|items| {
+                    items
+                        .iter()
                         .skip(since)
                         .take(limit.clamp(1, 400))
                         .cloned()
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let done = remote_done().lock().unwrap().contains(run_id);
+            let total = list.map(|items| items.len()).unwrap_or(0);
+            let missing = list.is_none();
+            let finished = remote_done().lock().unwrap().contains(run_id);
+            // 只有把缓冲区里的事件全部取完才报 done，避免长回复一次取不完时
+            // 调用方提前收尾、丢掉后半段正文；缓冲区已回收时也按结束处理，
+            // 防止客户端对着不存在的 run 一直轮询。
+            let done = missing || (finished && since + events.len() >= total);
             (events, done)
         };
         if !events.is_empty() || done || wait_ms == 0 || std::time::Instant::now() >= deadline {
@@ -394,6 +431,29 @@ pub fn poll_remote_chat(
 
 pub fn remote_chat_known(run_id: &str) -> bool {
     remote_buffers().lock().unwrap().contains_key(run_id)
+}
+
+/// 桌面端查看另一端发起的回复时，按 runId 拉取完整事件流（与手机端 chat/poll 同源）。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatPoll {
+    pub events: Vec<SessionChatEvent>,
+    pub done: bool,
+}
+
+#[tauri::command]
+pub fn poll_session_chat(
+    run_id: String,
+    since: Option<usize>,
+    wait_ms: Option<u64>,
+) -> ChatPoll {
+    let (events, done) = poll_remote_chat(
+        &run_id,
+        since.unwrap_or(0),
+        200,
+        wait_ms.unwrap_or(0),
+    );
+    ChatPoll { events, done }
 }
 
 /// 桌面端与手机端刷新的节流表：对话没有账本写入，靠轻量事件同步「正在思考」与正文。
@@ -432,6 +492,7 @@ fn emit(
     session_id: &str,
     usage: Usage,
 ) {
+    CHAT_REVISION.fetch_add(1, Ordering::Relaxed);
     let payload = SessionChatEvent {
         run_id: run_id.to_string(),
         kind: kind.to_string(),
@@ -443,6 +504,10 @@ fn emit(
     };
     if let Some(buffer) = remote_buffers().lock().unwrap().get_mut(run_id) {
         buffer.push(payload.clone());
+    }
+    // 所有 run 结束时都登记 done：电脑端和手机端都能通过轮询拿到完整结果。
+    if kind == "done" {
+        remote_done().lock().unwrap().insert(run_id.to_string());
     }
     // 只保留最近 200 字做快照预览，避免状态接口把整段回复搬来搬去。
     if matches!(kind, "delta" | "final") {
@@ -486,10 +551,11 @@ fn run_chat(
     fresh: bool,
     remote: bool,
 ) {
-    // 四个 CLI 都优先走常驻进程：同一会话复用进程，省掉每次启动与握手。
-    // 常驻握手失败时再回退下面的一次性进程，保证还能用。
-    if is_chattable(&agent_id)
-        && run_chat_warm(
+    // 优先走常驻进程：同一会话复用进程，省掉每次启动与握手。
+    // 原生协议的四个 CLI 握手失败时回退一次性进程；新增的 ACP CLI 没有一次性
+    // 解析器，直接给出明确错误，避免误走 Codex 的启动参数。
+    if is_chattable(&agent_id) {
+        if run_chat_warm(
             app.clone(),
             &run_id,
             &agent_id,
@@ -498,12 +564,27 @@ fn run_chat(
             &text,
             read_only,
             fresh,
-        )
-    {
-        if remote {
-            remote_done().lock().unwrap().insert(run_id.clone());
+            remote,
+        ) {
+            return;
         }
-        return;
+        if !supports_one_shot(&agent_id) {
+            end_run(&agent_id, &session_id);
+            let detail = match cli_command(&agent_id) {
+                Ok(_) => "请确认该 CLI 已完成登录，且当前版本支持 ACP 模式。".to_string(),
+                Err(error) => error,
+            };
+            emit(
+                app.as_ref(),
+                &run_id,
+                "error",
+                &format!("常驻会话启动失败：{detail}"),
+                &session_id,
+                Usage::default(),
+            );
+            emit(app.as_ref(), &run_id, "done", "", &session_id, Usage::default());
+            return;
+        }
     }
 
     // Copilot 的 token 用量不在 stdout 里，只写进 --usage-output-file；
@@ -556,6 +637,7 @@ fn run_chat(
                 agent_id: agent_id.clone(),
                 session_id: session_id.clone(),
                 prompt: text.chars().take(4000).collect(),
+                remote,
                 warm: None,
             },
         );
@@ -729,9 +811,6 @@ fn run_chat(
             emit(app.as_ref(), &run_id, "final", collected.trim_end(), &session_out, usage);
         }
         emit(app.as_ref(), &run_id, "done", "", &session_out, usage);
-        if remote {
-            remote_done().lock().unwrap().insert(run_id.clone());
-        }
         return;
     }
     if collected.trim().is_empty() {
@@ -774,9 +853,6 @@ fn run_chat(
         }
     }
     emit(app.as_ref(), &run_id, "done", "", &session_out, usage);
-    if remote {
-        remote_done().lock().unwrap().insert(run_id.clone());
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -799,6 +875,10 @@ struct WarmTurn {
     session_out: String,
     collected: String,
     saw_delta: bool,
+    /// 下一步正文前是否需要补一个空行（步骤/工具调用把同一轮回复分成了多段）。
+    needs_break: bool,
+    /// ACP 最近一条消息的 messageId；变化说明进入了下一个回复段。
+    last_update_message: String,
     usage: Usage,
     last_activity: u64,
     done: std::sync::mpsc::Sender<Result<(), String>>,
@@ -1927,14 +2007,14 @@ fn warm_spawn(
         "codex" => {
             cmd.arg("app-server");
         }
-        "opencode" => {
-            cmd.arg("acp");
-        }
-        "copilot-cli" => {
-            cmd.arg("--acp");
-        }
         _ => {
-            cmd.arg("app-server");
+            if let Some(spec) = acp_spec(agent_id) {
+                for arg in spec.args {
+                    cmd.arg(arg);
+                }
+            } else {
+                cmd.arg("app-server");
+            }
         }
     }
     if Path::new(cwd).is_dir() {
@@ -2052,8 +2132,9 @@ fn warm_spawn(
         } else {
             session_id.to_string()
         };
+        let mut load_error: Option<String> = None;
         if !fresh && !session_id.trim().is_empty() {
-            if let Ok(value) = warm_request(
+            match warm_request(
                 &warm,
                 "session/load",
                 serde_json::json!({
@@ -2063,11 +2144,24 @@ fn warm_spawn(
                 }),
                 60_000,
             ) {
-                resumed = true;
-                apply_acp_model(&warm, session_id, &pref_sid, &value);
+                Ok(value) => {
+                    resumed = true;
+                    apply_acp_model(&warm, session_id, &pref_sid, &value);
+                }
+                Err(error) => load_error = Some(error),
             }
         }
         if !resumed {
+            // 新接入的 ACP CLI 如果没有恢复成功，宁可报错也不默默新开一个会话，
+            // 否则界面显示的是旧会话，内容却写进了另一个会话文件。
+            if let Some(error) = load_error {
+                if !supports_one_shot(agent_id) {
+                    kill_warm_process(&warm);
+                    return Err(format!(
+                        "恢复会话失败（该 CLI 可能不支持 ACP session/load，或会话 id 已失效）：{error}"
+                    ));
+                }
+            }
             match warm_request(
                 &warm,
                 "session/new",
@@ -2191,18 +2285,48 @@ fn warm_touch(warm: &WarmSession) -> Option<(String, String, Usage)> {
     ))
 }
 
+/// 同一轮回复里的多个步骤/工具调用之间补空行，避免多段正文粘成一句。
+fn warm_mark_break(warm: &WarmSession) {
+    if let Ok(mut state) = warm.state.lock() {
+        if let Some(active) = state.active.as_mut() {
+            if !active.collected.trim().is_empty() {
+                active.needs_break = true;
+            }
+        }
+    }
+}
+
 fn warm_delta(warm: &WarmSession, text: &str) {
     if text.is_empty() {
         return;
     }
-    let Some((run_id, session_out, _)) = warm_touch(warm) else {
+    let Some((run_id, session_out, prefix)) = (|| {
+        let mut state = warm.state.lock().ok()?;
+        let active = state.active.as_mut()?;
+        active.last_activity = now_millis();
+        let mut prefix = String::new();
+        if active.needs_break {
+            if !active.collected.trim().is_empty() {
+                active.collected.push_str("\n\n");
+                prefix.push_str("\n\n");
+            }
+            active.needs_break = false;
+        }
+        active.saw_delta = true;
+        active.collected.push_str(text);
+        Some((active.run_id.clone(), active.session_out.clone(), prefix))
+    })() else {
         return;
     };
-    if let Ok(mut state) = warm.state.lock() {
-        if let Some(active) = state.active.as_mut() {
-            active.saw_delta = true;
-            active.collected.push_str(text);
-        }
+    if !prefix.is_empty() {
+        emit(
+            warm.app.as_ref(),
+            &run_id,
+            "delta",
+            &prefix,
+            &session_out,
+            Usage::default(),
+        );
     }
     emit(
         warm.app.as_ref(),
@@ -2215,6 +2339,7 @@ fn warm_delta(warm: &WarmSession, text: &str) {
 }
 
 fn warm_tool(warm: &WarmSession, label: &str) {
+    warm_mark_break(warm);
     let Some((run_id, session_out, _)) = warm_touch(warm) else {
         return;
     };
@@ -2232,6 +2357,7 @@ fn warm_tool_result(warm: &WarmSession, text: &str) {
     if text.trim().is_empty() {
         return;
     }
+    warm_mark_break(warm);
     let Some((run_id, session_out, _)) = warm_touch(warm) else {
         return;
     };
@@ -2285,6 +2411,31 @@ fn handle_acp_update(warm: &WarmSession, params: &serde_json::Value) {
         .unwrap_or("");
     match kind {
         "agent_message_chunk" => {
+            // ACP 允许每条 update 带 messageId；切换到下一条消息时补一个空行。
+            if let Some(mid) = update
+                .get("messageId")
+                .or_else(|| update.pointer("/message/id"))
+                .and_then(|v| v.as_str())
+            {
+                let changed = {
+                    let mut state = warm.state.lock().unwrap_or_else(|e| e.into_inner());
+                    match state.active.as_mut() {
+                        Some(active) => {
+                            let changed = !active.last_update_message.is_empty()
+                                && active.last_update_message != mid;
+                            if active.last_update_message != mid {
+                                active.last_update_message = mid.to_string();
+                                if changed && !active.collected.trim().is_empty() {
+                                    active.needs_break = true;
+                                }
+                            }
+                            changed
+                        }
+                        None => false,
+                    }
+                };
+                let _ = changed;
+            }
             if let Some(text) = update.pointer("/content/text").and_then(|v| v.as_str()) {
                 warm_delta(warm, text);
             }
@@ -2555,9 +2706,14 @@ fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {
             }
             "item/started" => {
                 if let Some(item) = params.get("item") {
-                    let label = codex_item_label(item);
-                    if !label.is_empty() {
-                        warm_tool(warm, &label);
+                    if item.get("type").and_then(|t| t.as_str()) == Some("agentMessage") {
+                        // 新的 agentMessage 条目：同一轮里的下一段正文，补空行。
+                        warm_mark_break(warm);
+                    } else {
+                        let label = codex_item_label(item);
+                        if !label.is_empty() {
+                            warm_tool(warm, &label);
+                        }
                     }
                 }
             }
@@ -2567,18 +2723,20 @@ fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {
                 if let Ok(mut state) = warm.state.lock() {
                     if let Some(active) = state.active.as_mut() {
                         if let Some(items) = turn.get("items").and_then(|i| i.as_array()) {
-                            let mut texts = String::new();
+                            let mut texts: Vec<&str> = Vec::new();
                             for item in items {
                                 if item.get("type").and_then(|t| t.as_str())
                                     == Some("agentMessage")
                                 {
                                     if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
-                                        texts.push_str(text);
+                                        if !text.trim().is_empty() {
+                                            texts.push(text.trim());
+                                        }
                                     }
                                 }
                             }
-                            if !texts.trim().is_empty() {
-                                active.collected = texts;
+                            if !texts.is_empty() {
+                                active.collected = texts.join("\n\n");
                             }
                         }
                         if let Some(id) = turn.get("id").and_then(|i| i.as_str()) {
@@ -2702,6 +2860,7 @@ fn run_chat_warm(
     text: &str,
     read_only: bool,
     fresh: bool,
+    remote: bool,
 ) -> bool {
     let warm = match warm_get_or_spawn(app.clone(), agent_id, session_id, cwd, read_only, fresh) {
         Ok(warm) => warm,
@@ -2727,6 +2886,8 @@ fn run_chat_warm(
             },
             collected: String::new(),
             saw_delta: false,
+            needs_break: false,
+            last_update_message: String::new(),
             usage: Usage::default(),
             last_activity: now_millis(),
             done: tx,
@@ -2740,6 +2901,7 @@ fn run_chat_warm(
             agent_id: agent_id.to_string(),
             session_id: session_id.to_string(),
             prompt: text.chars().take(4000).collect(),
+            remote,
             warm: Some(warm_key(agent_id, session_id)),
         },
     );
@@ -3052,7 +3214,18 @@ fn handle_claude(
         }
         "stream_event" => {
             let event = value.get("event").unwrap_or(&serde_json::Value::Null);
-            if event.get("type").and_then(|x| x.as_str()) != Some("content_block_delta") {
+            let event_type = event.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if event_type == "message_start" {
+                // 同一轮里每调用一次工具，Claude 会开一条新的 assistant 消息；
+                // 在这之间补空行，界面里才不会把多段回复粘成一句。
+                *saw_delta = false;
+                if !collected.trim().is_empty() && !collected.ends_with("\n\n") {
+                    collected.push_str("\n\n");
+                    emit(app, run_id, "delta", "\n\n", session_id, Usage::default());
+                }
+                return;
+            }
+            if event_type != "content_block_delta" {
                 return;
             }
             let delta = event.get("delta").unwrap_or(&serde_json::Value::Null);
@@ -3087,6 +3260,10 @@ fn handle_claude(
                         if *saw_delta {
                             // 已经按增量推送过，这里只补全最终文本。
                             continue;
+                        }
+                        if !collected.trim().is_empty() && !collected.ends_with("\n\n") {
+                            collected.push_str("\n\n");
+                            emit(app, run_id, "delta", "\n\n", session_id, Usage::default());
                         }
                         collected.push_str(text);
                         emit(app, run_id, "delta", text, session_id, Usage::default());
@@ -3155,9 +3332,10 @@ fn handle_claude(
                 emit(app, run_id, "error", message, session_id, *usage);
                 return;
             }
-            // result 是完整回复：用它覆盖增量，避免丢字或重复。
+            // result 只是最后一条 assistant 消息；前面步骤的正文已经在 collected
+            // 里，不能被它覆盖。只有完全没有增量时（例如没开 partial messages）才拿它兜底。
             if let Some(text) = value.get("result").and_then(|x| x.as_str()) {
-                if !text.trim().is_empty() {
+                if !text.trim().is_empty() && collected.trim().is_empty() {
                     *collected = text.to_string();
                 }
             }
@@ -3511,11 +3689,12 @@ fn codex_key_from_auth() -> Option<String> {
 /// 解析 CLI 并拼好启动命令（Node / .cmd / exe 三种形态）。
 /// 一次性进程和常驻进程共用这一份解析，避免两套 PATH 逻辑走偏。
 fn cli_command(agent_id: &str) -> Result<(Command, &'static str), String> {
-    let name = match agent_id {
-        "claude-code" => "claude",
-        "opencode" => "opencode",
-        "copilot-cli" => "copilot",
-        _ => "codex",
+    let name = if let Some(spec) = acp_spec(agent_id) {
+        spec.command
+    } else if agent_id == "claude-code" {
+        "claude"
+    } else {
+        "codex"
     };
     let (target, kind) = resolve_cli(name)
         .ok_or_else(|| format!("没有找到 {name} 命令，请先确认它已安装并在 PATH 里"))?;
@@ -3648,6 +3827,30 @@ fn spawn_cli(
 #[cfg(test)]
 mod model_tests {
     use super::*;
+
+    #[test]
+    fn poll_drains_every_event_before_reporting_done() {
+        let run_id = format!("test-drain-{}", std::process::id());
+        remember_run(&run_id);
+        emit(None, &run_id, "delta", "第一段", "", Usage::default());
+        emit(None, &run_id, "delta", "第二段", "", Usage::default());
+        emit(None, &run_id, "done", "", "", Usage::default());
+        // 每次只取 1 条：前两次都不能提前报 done，否则后半段正文会丢。
+        let (first, done) = poll_remote_chat(&run_id, 0, 1, 0);
+        assert_eq!(first.len(), 1);
+        assert!(!done);
+        let (second, done) = poll_remote_chat(&run_id, 1, 1, 0);
+        assert_eq!(second.len(), 1);
+        assert!(!done);
+        let (third, done) = poll_remote_chat(&run_id, 2, 1, 0);
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].kind, "done");
+        assert!(done);
+        // 已经被回收的 run 也要返回 done，客户端不会无限轮询。
+        let (missing, done) = poll_remote_chat("not-a-real-run", 0, 10, 0);
+        assert!(missing.is_empty());
+        assert!(done);
+    }
 
     #[test]
     fn draft_ids_normalize_to_empty() {

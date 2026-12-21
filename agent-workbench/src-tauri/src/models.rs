@@ -876,6 +876,9 @@ pub struct Snapshot {
     /// 正在流式回复的 Agent 会话；手机上退出对话页后靠它显示状态。
     #[serde(default)]
     pub chat_runs: Vec<ChatRunView>,
+    /// 对话事件版本号：变化说明有会话产生了新消息，另一端据此重读会话文件。
+    #[serde(default)]
+    pub chat_revision: u64,
     /// 技能库（含附件清单）；手机端直接跟随快照同步，离线也能查看。
     #[serde(default)]
     pub skills: Vec<SkillView>,
