@@ -3,6 +3,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   BackHandler,
   FlatList,
   Keyboard,
@@ -40,7 +41,17 @@ const CHAT_AGENTS = [
   { id: 'codex', label: 'Codex' },
   { id: 'opencode', label: 'OpenCode' },
   { id: 'copilot-cli', label: 'GitHub Copilot' },
+  { id: 'gemini-cli', label: 'Gemini CLI' },
+  { id: 'qwen-code', label: 'Qwen Code' },
+  { id: 'cursor', label: 'Cursor CLI' },
+  { id: 'kimi-cli', label: 'Kimi CLI' },
+  { id: 'iflow', label: 'iFlow CLI' },
 ];
+
+/** 比较落盘消息与流式正文时忽略空白差异。 */
+function compactText(text: string): string {
+  return text.replace(/\s+/g, '');
+}
 
 /** 手机端的会话续聊：历史只读，回复通过桌面端轮询拿增量。 */
 function formatTokens(count: number): string {
@@ -241,10 +252,65 @@ export default function ChatScreen() {
   const startedRef = useRef(0);
   // 当前正在看的会话：异步回调（发送/轮询）回来时如果已经切走，就不要再改界面状态。
   const activeRef = useRef<AgentSession | null>(null);
+  // 已经收尾的 run id / 正文：快照慢半拍时避免重复接回已结束的回复。
+  const finishedRunRef = useRef('');
+  const finishedTextRef = useRef('');
+  // 另一端发起回复时的用户消息：流式阶段先对齐，收尾时写进消息列表。
+  const activePromptRef = useRef('');
+  // 刚由本机完成回复的短窗口内，不让版本号兜底覆盖本地结果。
+  const skipRevisionReloadRef = useRef(0);
+  // 回读会话文件的令牌：切走会话后旧结果作废。
+  const canonicalTokenRef = useRef(0);
+  const revisionRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
+
+  /**
+   * 回复结束后重读 Agent 自己的会话文件（唯一真相），给 CLI 落盘留出余量：
+   * 没读到本轮正文时自动重试，手机和电脑最终显示同一份历史。
+   */
+  const reloadCanonical = useCallback(
+    (session: AgentSession, expected?: string) => {
+      if (!api || !session.source) return;
+      const token = ++canonicalTokenRef.current;
+      const target = compactText(expected ?? '').slice(-160);
+      const delays = [120, 500, 1200, 2400];
+      const attempt = (index: number) => {
+        if (canonicalTokenRef.current !== token) return;
+        const fire = () => {
+          if (canonicalTokenRef.current !== token) return;
+          if (activeRef.current?.id !== session.id) return;
+          api
+            .sessionMessages(session.agentId, session.id, session.source, 300)
+            .then((list) => {
+              if (canonicalTokenRef.current !== token) return;
+              if (activeRef.current?.id !== session.id) return;
+              setMessages(list);
+              if (!target) return;
+              const merged = compactText(
+                list
+                  .filter((item) => item.role === 'assistant')
+                  .map((item) => item.text)
+                  .join('\n'),
+              );
+              if (!merged.includes(target) && index + 1 < delays.length) {
+                attempt(index + 1);
+              }
+            })
+            .catch(() => {
+              if (index + 1 < delays.length) attempt(index + 1);
+            });
+        };
+        const delay = delays[index] ?? 0;
+        if (delay <= 0) fire();
+        else setTimeout(fire, delay);
+      };
+      attempt(0);
+    },
+    [api],
+  );
 
   const stopPolling = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -345,42 +411,43 @@ export default function ChatScreen() {
     return map;
   }, [snapshot?.chatRuns]);
 
-  // 桌面端发起/推进的回复：跟着快照里的 chatRuns 同步思考气泡与正文；
-  // 结束后重读一次落盘消息，保证手机和电脑看到同一份结果。
+  // 任一端正在推进的回复：都接上同一份完整事件流（chat/poll），
+  // 结束后重读落盘消息，保证手机和电脑看到同一份结果。
   const desktopRunId = useRef('');
   useEffect(() => {
     if (!active || !api) return;
     const run = running.get(`${active.agentId}:${active.id}`);
-    const next = run && !run.remote ? run.runId : '';
+    const next = run?.runId ?? '';
     const previous = desktopRunId.current;
     desktopRunId.current = next;
-    if (next) {
+    if (run) {
+      if (run.runId === finishedRunRef.current) return;
+      if (runRef.current?.runId === run.runId) return;
+      // 另一端发起（或快照先到）的回复：重新接上完整事件流。
+      finishedRunRef.current = '';
+      finishedTextRef.current = '';
+      stopPolling();
+      streamRef.current = '';
+      toolsRef.current = [];
+      setStreamText('');
+      setTools([]);
       setBusy(true);
       setError('');
-      if (run?.text && run.text !== streamRef.current) {
-        streamRef.current = run.text;
-        setStreamText(run.text);
-      }
+      activePromptRef.current = run.prompt?.trim() ?? '';
+      runRef.current = { runId: run.runId, since: 0 };
+      startedRef.current = Date.now();
+      timerRef.current = setTimeout(() => void poll(), 30);
       return;
     }
-    if (previous) {
+    if (previous && runRef.current === null) {
+      // run 结束但本地还没收到 done（例如切回前台才看到快照）：重读落盘历史兜底。
       setBusy(false);
       streamRef.current = '';
       setStreamText('');
-      if (!active.source) return;
-      const targetId = active.id;
-      // 给 CLI 一点时间把本轮消息和回复落盘，再重读历史，保证两端内容一致。
-      setTimeout(() => {
-        if (activeRef.current?.id !== targetId) return;
-        void api
-          .sessionMessages(active.agentId, active.id, active.source, 300)
-          .then((list) => {
-            if (activeRef.current?.id === targetId) setMessages(list);
-          })
-          .catch(() => {});
-      }, 120);
+      skipRevisionReloadRef.current = Date.now();
+      reloadCanonical(active, finishedTextRef.current);
     }
-  }, [running, active, api]);
+  }, [running, active, api, reloadCanonical, stopPolling]);
 
   useEffect(() => {
     void loadSessions();
@@ -407,6 +474,11 @@ export default function ChatScreen() {
     setBusy(false);
     setError('');
     desktopRunId.current = '';
+    canonicalTokenRef.current += 1;
+    finishedRunRef.current = '';
+    finishedTextRef.current = '';
+    activePromptRef.current = '';
+    skipRevisionReloadRef.current = 0;
     activeRef.current = session;
     setActive(session);
     setMessages([]);
@@ -436,9 +508,10 @@ export default function ChatScreen() {
       // 历史加载期间已经切到别的会话：不要把旧会话的消息写进当前界面。
       if (activeRef.current?.id !== session.id) return;
       setMessages(list);
-      // 这个会话在桌面还在回复：接回进度（有远程缓冲区就继续拉流）。
+      // 这个会话还在回复（无论是哪一端发起的）：接回完整事件流。
       const run = running.get(`${session.agentId}:${session.id}`);
       if (run) {
+        activePromptRef.current = run.prompt?.trim() ?? '';
         runRef.current = { runId: run.runId, since: 0 };
         startedRef.current = Date.now();
         if (run.text) {
@@ -446,9 +519,7 @@ export default function ChatScreen() {
           setStreamText(run.text);
         }
         setBusy(true);
-        if (run.remote) {
-          timerRef.current = setTimeout(() => void poll(), 40);
-        }
+        timerRef.current = setTimeout(() => void poll(), 40);
       }
     } catch (e) {
       if (activeRef.current?.id !== session.id) return;
@@ -515,6 +586,11 @@ export default function ChatScreen() {
     setBusy(false);
     setError('');
     desktopRunId.current = '';
+    canonicalTokenRef.current += 1;
+    finishedRunRef.current = '';
+    finishedTextRef.current = '';
+    activePromptRef.current = '';
+    skipRevisionReloadRef.current = 0;
     activeRef.current = draft;
     setActive(draft);
     setMessages([]);
@@ -559,8 +635,32 @@ export default function ChatScreen() {
       }
       if (result.done) {
         const text = streamRef.current;
+        finishedRunRef.current = state.runId;
+        finishedTextRef.current = text;
+        skipRevisionReloadRef.current = Date.now();
+        const prompt = activePromptRef.current;
+        activePromptRef.current = '';
         if (text.trim()) {
-          setMessages((prev) => [...prev, { role: 'assistant', text: text.trim() }]);
+          setMessages((prev) => {
+            // 落盘历史可能已经先一步刷新进来：同一段回复不重复追加。
+            const tail = compactText(text.trim()).slice(-160);
+            const recent = prev.slice(-3);
+            if (
+              tail &&
+              recent.some(
+                (item) => item.role === 'assistant' && compactText(item.text).includes(tail),
+              )
+            ) {
+              return prev;
+            }
+            const next = [...prev];
+            const last = next[next.length - 1];
+            if (prompt && !(last && last.role === 'user' && last.text.trim() === prompt)) {
+              next.push({ role: 'user', text: prompt });
+            }
+            next.push({ role: 'assistant', text: text.trim() });
+            return next;
+          });
         }
         const tokens = result.events.find((event) => event.kind === 'done');
         if (tokens && (tokens.inputTokens > 0 || tokens.outputTokens > 0)) {
@@ -579,9 +679,14 @@ export default function ChatScreen() {
         setTools([]);
         setBusy(false);
         stopPolling();
+        const finishedTarget = activeRef.current;
+        if (finishedTarget && finishedTarget.source) {
+          // 已有会话：回读 Agent 自己的会话文件，和电脑端保持同一份历史。
+          reloadCanonical(finishedTarget, text);
+        }
         // 回复结束立刻重扫，新会话马上出现在任务栏，不用等 30 秒缓存。
         const finishedId = sessionIdRef.current;
-        const finishedDraftId = activeRef.current?.id ?? '';
+        const finishedDraftId = finishedTarget?.id ?? '';
         void loadSessions(true).then((list) => {
           const real = finishedId
             ? list.find((session) => session.id === finishedId)
@@ -591,7 +696,9 @@ export default function ChatScreen() {
             // 草稿阶段选过的模型标签迁到真实会话 id 下。
             const cached = modelLabelCache.get(`${real.agentId}:`);
             if (cached) modelLabelCache.set(`${real.agentId}:${real.id}`, cached);
+            activeRef.current = real;
             setActive((prev) => (prev?.id.startsWith('draft-') ? real : prev));
+            reloadCanonical(real, text);
           }
         });
         return;
@@ -603,7 +710,33 @@ export default function ChatScreen() {
       setBusy(false);
       stopPolling();
     }
-  }, [api, stopPolling, loadSessions]);
+  }, [api, stopPolling, loadSessions, reloadCanonical]);
+
+  // 回到前台：另一台设备可能在后台期间发了消息或完成了回复，
+  // 重扫会话列表并重读当前会话文件，避免手机上停留在旧记录。
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' || !api) return;
+      void loadSessions(true);
+      const current = activeRef.current;
+      if (current && current.source && !runRef.current) {
+        reloadCanonical(current);
+      }
+    });
+    return () => sub.remove();
+  }, [api, loadSessions, reloadCanonical]);
+
+  // 快照里的对话版本号变化说明另一端产生了新回复；即使 run 已经在两次快照之间
+  // 开始又结束，也靠版本号重读会话文件，保证两端消息同步。
+  useEffect(() => {
+    const revision = snapshot?.chatRevision;
+    const previous = revisionRef.current;
+    revisionRef.current = revision;
+    if (revision === undefined || previous === undefined || revision === previous) return;
+    if (!active || !api || busy || runRef.current) return;
+    if (Date.now() - skipRevisionReloadRef.current < 2500) return;
+    reloadCanonical(active);
+  }, [snapshot?.chatRevision, active, api, busy, reloadCanonical]);
 
   const send = async () => {
     const text = input.trim();
@@ -612,6 +745,10 @@ export default function ChatScreen() {
     const target = active;
     const targetSessionId = sessionIdRef.current;
     setError('');
+    canonicalTokenRef.current += 1;
+    finishedRunRef.current = '';
+    finishedTextRef.current = '';
+    activePromptRef.current = '';
     const echo = files.length
       ? `${text || '（附件）'}\n\n附件：${files.map((item) => item.name).join('、')}`
       : text;
@@ -912,7 +1049,7 @@ export default function ChatScreen() {
             }}
           >
             还没有可续聊的会话：点右上角列表按项目切换历史对话，或在电脑上跑一次
-            Claude Code、Codex、OpenCode、Copilot 等再回来。
+            Claude Code、Codex、OpenCode、Copilot、Gemini、Qwen、Cursor、Kimi、iFlow 等再回来。
           </Text>
         )}
 

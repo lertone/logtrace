@@ -193,6 +193,8 @@ export interface Snapshot {
   timing?: ProjectTiming[];
   gatewayHijack?: GatewayHijackStatus;
   chatRuns?: ChatRunView[];
+  /** 对话事件版本号：变化说明有会话产生了新回复，另一端据此重读会话文件。 */
+  chatRevision?: number;
   /** 技能库（含附件清单），随快照同步更新。 */
   skills?: SkillView[];
 }
