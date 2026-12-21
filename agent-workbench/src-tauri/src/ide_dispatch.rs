@@ -56,6 +56,7 @@ impl DispatchOutcome {
     }
 }
 /// Agent id → Windows 进程名。只列确实有本地界面程序的 Agent。
+/// 多个候选进程名用英文逗号分隔（兼容新旧安装包，例如 WorkBuddy 的 `WorkBuddy.exe` 与旧版 `WorkBuddy-app`）。
 pub fn process_name(agent_id: &str) -> Option<&'static str> {
     Some(match agent_id {
         "trae-cn" => "Trae CN",
@@ -65,9 +66,14 @@ pub fn process_name(agent_id: &str) -> Option<&'static str> {
         "codebuddy" => "CodeBuddy CN",
         "minimax-code" => "MiniMax Code",
         "doubao" => "Doubao",
-        "workbuddy" => "WorkBuddy-app",
+        "workbuddy" => "WorkBuddy,WorkBuddy-app",
+        "workbuddy-ai" => "WorkBuddyAI",
         "cursor" => "Cursor",
         "windsurf" => "Windsurf",
+        "antigravity" => "Antigravity",
+        "cindy" => "Cindy",
+        "zed" => "Zed",
+        "kiro" => "Kiro",
         _ => return None,
     })
 }
@@ -108,10 +114,22 @@ fn vision_temp(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("logtrace-vision-{}-{tag}", std::process::id()))
 }
 
-/// 实测 UI Automation 读不到输入框、直接走视觉定位更快的聊天类桌面应用。
-/// 其它 GUI Agent 先走 UIA，UIA 返回 NoEditor 时也会再尝试视觉兜底。
+/// 实测 UI Automation 能直接找到并写入聊天输入框的 GUI Agent：先走 UIA，失败或
+/// 读不到输入框时再走视觉兜底。
+fn uia_first(agent_id: &str) -> bool {
+    matches!(agent_id, "qoder-cn" | "codebuddy")
+}
+
+/// 其余 GUI Agent（Trae CN / Trae / 豆包 / WorkBuddy / Cursor / Windsurf 等）直接用
+/// 视觉模型定位聊天输入框；视觉不可用或没定位到时再退回 UIA。
 fn vision_first(agent_id: &str) -> bool {
-    matches!(agent_id, "workbuddy" | "trae-cn" | "trae")
+    process_name(agent_id).is_some() && !uia_first(agent_id)
+}
+
+/// UIA 没能把任务送进输入框（读不到输入框或脚本失败）时，所有 GUI Agent 都尝试视觉兜底。
+/// 已发送/已写入的情况不再走视觉，避免重复粘贴一遍任务。
+fn should_try_vision_after(outcome: &DispatchOutcome) -> bool {
+    matches!(outcome, DispatchOutcome::NoEditor | DispatchOutcome::Failed(_))
 }
 
 #[cfg(windows)]
@@ -124,7 +142,7 @@ fn run_vision_script(
     x: f64,
     y: f64,
     out: &PathBuf,
-) -> bool {
+) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     let mut command = std::process::Command::new("powershell");
     command
@@ -146,14 +164,22 @@ fn run_vision_script(
     if let Some(file) = text_file {
         command.arg("-TextFile").arg(file);
     }
-    let Ok(output) = command
+    let output = command
         .creation_flags(0x0800_0000)
         .stderr(Stdio::null())
         .output()
-    else {
-        return false;
-    };
-    String::from_utf8_lossy(&output.stdout).contains("RESULT=OK")
+        .map_err(|e| format!("无法启动视觉派单脚本：{e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    if stdout.contains("RESULT=OK") {
+        Ok(stdout)
+    } else {
+        let detail = stdout
+            .lines()
+            .find(|line| line.starts_with("RESULT="))
+            .unwrap_or("视觉派单脚本没有返回结果")
+            .to_string();
+        Err(detail)
+    }
 }
 
 fn ask_vision(prompt: &str, image: &PathBuf) -> Result<String, String> {
@@ -201,10 +227,29 @@ fn extract_json(text: &str) -> Option<serde_json::Value> {
     serde_json::from_str::<serde_json::Value>(&trimmed[start..=end]).ok()
 }
 
-fn norm_coord(value: &serde_json::Value, key: &str) -> Option<f64> {
+/// 从 capture 脚本输出（`RESULT=OK RECT=left,top,WxH`）解析窗口像素宽高。
+fn parse_capture_size(output: &str) -> Option<(u32, u32)> {
+    let line = output.lines().find(|line| line.starts_with("RESULT=OK"))?;
+    let size = line.split("RECT=").nth(1)?.rsplit(',').next()?.trim();
+    let (w, h) = size.split_once('x')?;
+    let w: u32 = w.trim().parse().ok()?;
+    let h: u32 = h.trim().parse().ok()?;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// 视觉模型按约定返回 0~1 归一化坐标；个别模型会直接返回像素坐标，
+/// 此时按截图宽高换算（传了对应维度才接受）。
+fn norm_coord(value: &serde_json::Value, key: &str, dim: Option<u32>) -> Option<f64> {
     let n = value.get(key)?.as_f64()?;
-    if n.is_finite() && (0.0..=1.0).contains(&n) {
-        Some(n)
+    if !n.is_finite() || n < 0.0 {
+        return None;
+    }
+    if n <= 1.0 {
+        return Some(n);
+    }
+    let dim = dim? as f64;
+    if dim > 1.0 && n <= dim {
+        Some((n / dim).clamp(0.0, 1.0))
     } else {
         None
     }
@@ -217,18 +262,20 @@ fn cleanup_vision_files(paths: &[PathBuf]) {
 }
 
 /// 视觉派单：截窗口 → 视觉模型定位聊天输入框/发送按钮 → 点击并粘贴 → 视觉复核已填入
-/// → 点击发送 → 视觉复核输入框已清空。任何一步失败都返回 None，调用方回退剪贴板。
+/// → 点击发送（找不到可信发送按钮时按 Enter 兜底）→ 视觉复核输入框已清空。
+/// 失败返回可读原因；一旦文字已确认写入输入框，就不会让调用方再回退重贴。
 #[cfg(windows)]
 fn vision_dispatch(
-    agent_id: &str,
     proc_name: &str,
     title_hint: &str,
     text: &str,
-) -> Option<DispatchOutcome> {
+    wait_windows: usize,
+    interval_ms: u64,
+) -> Result<DispatchOutcome, String> {
     if text.trim().is_empty() {
-        return None;
+        return Err("任务文本为空".into());
     }
-    let script = write_vision_script().ok()?;
+    let script = write_vision_script()?;
     let shot_before = vision_temp("before.png");
     let shot_filled = vision_temp("filled.png");
     let shot_after = vision_temp("after.png");
@@ -239,104 +286,195 @@ fn vision_dispatch(
         shot_after.clone(),
         text_file.clone(),
     ];
-    if !run_vision_script(
+    let result = vision_dispatch_inner(
         &script,
-        "capture",
         proc_name,
         title_hint,
-        None,
-        0.0,
-        0.0,
+        text,
+        wait_windows,
+        interval_ms,
         &shot_before,
-    ) {
-        cleanup_vision_files(&files);
-        return None;
-    }
-    let locate_prompt = "这是一张桌面应用窗口截图。请找到当前打开的聊天/任务输入框（通常是底部带占位提示的输入区域，用于向 AI 发送消息）。不要选择搜索框、代码编辑区、终端或文件列表。返回严格 JSON：{\"found\":true/false,\"input_x\":输入框中心x(0到1归一化),\"input_y\":输入框中心y,\"send_x\":发送按钮中心x(找不到或不确定填 null),\"send_y\":发送按钮中心y(找不到或不确定填 null),\"reason\":\"简短说明\"}。坐标以整张图左上角为原点、宽高归一化到0-1；如果图中没有打开的聊天输入框或你不确定，found 必须为 false，宁可 false 也不要猜。";
-    let locate_raw = match ask_vision(locate_prompt, &shot_before) {
-        Ok(raw) => raw,
-        Err(_) => {
-            cleanup_vision_files(&files);
-            return None;
+        &shot_filled,
+        &shot_after,
+        &text_file,
+    );
+    cleanup_vision_files(&files);
+    result
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn vision_dispatch_inner(
+    script: &PathBuf,
+    proc_name: &str,
+    title_hint: &str,
+    text: &str,
+    wait_windows: usize,
+    interval_ms: u64,
+    shot_before: &PathBuf,
+    shot_filled: &PathBuf,
+    shot_after: &PathBuf,
+    text_file: &PathBuf,
+) -> Result<DispatchOutcome, String> {
+    // IDE 刚被拉起时窗口可能还没出现：和 UIA 一样按轮次等一会儿再截图。
+    let mut capture_out = None;
+    let mut last_err = String::new();
+    for round in 0..wait_windows.max(1) {
+        match run_vision_script(
+            script,
+            "capture",
+            proc_name,
+            title_hint,
+            None,
+            0.0,
+            0.0,
+            shot_before,
+        ) {
+            Ok(out) => {
+                capture_out = Some(out);
+                break;
+            }
+            Err(err) => {
+                let retriable = err.contains("NO_WINDOW") || err.contains("BAD_RECT");
+                last_err = err;
+                if !retriable || round + 1 >= wait_windows.max(1) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+            }
         }
+    }
+    let capture_out = capture_out.ok_or_else(|| format!("截图失败（{last_err}）"))?;
+    let size = parse_capture_size(&capture_out);
+    let size_hint = match size {
+        Some((w, h)) => format!("图像尺寸 {w}x{h} 像素，"),
+        None => String::new(),
     };
-    let Some(locate) = extract_json(&locate_raw) else {
-        cleanup_vision_files(&files);
-        return None;
-    };
+    let locate_prompt = format!(
+        "这是一张桌面应用窗口截图（{size_hint}坐标以整张图左上角为原点、按宽高归一化到 0 到 1）。请找到当前打开的聊天/任务输入框（通常是带占位提示的输入区域，用于向 AI 发送消息；可能在窗口右侧、左侧或底部）。不要选择搜索框、代码编辑区、终端或文件列表。返回严格 JSON：{{\"found\":true/false,\"input_x\":输入框内部中心点x,\"input_y\":输入框内部中心点y,\"send_x\":发送按钮中心x(找不到、不确定、或该按钮是停止/加载/方形图标时填 null，不要选它),\"send_y\":发送按钮中心y,\"reason\":\"简短说明\"}}。坐标宽高归一化到 0-1；如果图中没有打开的聊天输入框或你不确定，found 必须为 false，宁可 false 也不要猜。"
+    );
+    let locate_raw =
+        ask_vision(&locate_prompt, shot_before).map_err(|e| format!("视觉模型调用失败：{e}"))?;
+    let locate = extract_json(&locate_raw)
+        .ok_or_else(|| "视觉模型返回的不是有效 JSON".to_string())?;
     if locate.get("found").and_then(|v| v.as_bool()) != Some(true) {
-        cleanup_vision_files(&files);
-        return None;
+        let reason = locate
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        return Err(if reason.is_empty() {
+            "未在截图中找到聊天输入框".into()
+        } else {
+            format!("未在截图中找到聊天输入框：{reason}")
+        });
     }
     let (Some(ix), Some(iy)) = (
-        norm_coord(&locate, "input_x"),
-        norm_coord(&locate, "input_y"),
+        norm_coord(&locate, "input_x", size.map(|s| s.0)),
+        norm_coord(&locate, "input_y", size.map(|s| s.1)),
     ) else {
-        cleanup_vision_files(&files);
-        return None;
+        return Err("视觉模型给出的输入框坐标无效".into());
     };
-    let _ = std::fs::write(&text_file, text);
-    if !run_vision_script(
-        &script,
+    std::fs::write(text_file, text).map_err(|e| format!("写入任务文本失败：{e}"))?;
+    run_vision_script(
+        script,
         "fill",
         proc_name,
         title_hint,
-        Some(&text_file),
+        Some(text_file),
         ix,
         iy,
-        &shot_filled,
-    ) {
-        cleanup_vision_files(&files);
-        return None;
-    }
+        shot_filled,
+    )
+    .map_err(|e| format!("点击输入框并粘贴失败（{e}）"))?;
     let verify_prompt = "这是点击聊天输入框并粘贴任务文字后的窗口截图。请判断：那段待发送的任务文字是否已经出现在聊天输入框里（不是占位提示，也不是贴到代码编辑器、搜索框或其他位置）。只返回严格 JSON：{\"filled\":true/false,\"reason\":\"简短说明\"}。";
-    let filled = match ask_vision(verify_prompt, &shot_filled) {
-        Ok(raw) => extract_json(&raw)
-            .and_then(|v| v.get("filled").and_then(|b| b.as_bool()))
-            .unwrap_or(false),
-        Err(_) => false,
-    };
+    let filled_raw = ask_vision(verify_prompt, shot_filled)
+        .map_err(|e| format!("视觉复核是否写入时调用模型失败：{e}"))?;
+    let filled_json = extract_json(&filled_raw);
+    let filled = filled_json
+        .as_ref()
+        .and_then(|v| v.get("filled").and_then(|b| b.as_bool()))
+        .unwrap_or(false);
     if !filled {
-        cleanup_vision_files(&files);
-        return None;
+        let reason = filled_json
+            .as_ref()
+            .and_then(|v| v.get("reason"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        return Err(if reason.is_empty() {
+            "视觉复核未确认任务文字已写入输入框".into()
+        } else {
+            format!("视觉复核未确认任务文字已写入输入框：{reason}")
+        });
     }
-    let (Some(sx), Some(sy)) = (
-        norm_coord(&locate, "send_x"),
-        norm_coord(&locate, "send_y"),
-    ) else {
-        cleanup_vision_files(&files);
-        return Some(DispatchOutcome::Filled);
+    // 发送按钮应在输入框附近的右下方向；坐标离谱时不盲点，直接用 Enter 兜底。
+    let send = match (
+        norm_coord(&locate, "send_x", size.map(|s| s.0)),
+        norm_coord(&locate, "send_y", size.map(|s| s.1)),
+    ) {
+        (Some(sx), Some(sy))
+            if sx > ix - 0.02
+                && sy > iy - 0.05
+                && sx - ix <= 0.48
+                && sy - iy <= 0.35 =>
+        {
+            Some((sx, sy))
+        }
+        _ => None,
     };
-    // 发送按钮应在输入框右下方向；坐标离谱时不盲点，保留“已写入，未发送”让用户手动发送。
-    if sx < 0.5 || sy < 0.5 || sx <= ix || sy <= iy {
-        cleanup_vision_files(&files);
-        return Some(DispatchOutcome::Filled);
+    let cleared_prompt = "这是点击聊天输入框的发送按钮或按下回车之后的窗口截图。请判断：刚才那段待发送的任务文字是否已经不在输入框里（输入框清空并恢复占位提示，或已作为新消息出现在对话中）。只返回严格 JSON：{\"cleared\":true/false,\"reason\":\"简短说明\"}。若不确定返回 false。";
+    let check_cleared = |shot: &PathBuf| -> bool {
+        ask_vision(cleared_prompt, shot)
+            .ok()
+            .and_then(|raw| extract_json(&raw))
+            .and_then(|v| v.get("cleared").and_then(|b| b.as_bool()))
+            .unwrap_or(false)
+    };
+    let mut sent_by_click = false;
+    if let Some((sx, sy)) = send {
+        if run_vision_script(
+            script,
+            "submit",
+            proc_name,
+            title_hint,
+            None,
+            sx,
+            sy,
+            shot_after,
+        )
+        .is_ok()
+        {
+            sent_by_click = true;
+            if check_cleared(shot_after) {
+                return Ok(DispatchOutcome::VisionConfirmed);
+            }
+        }
     }
-    if !run_vision_script(
-        &script,
-        "submit",
+    // 点发送按钮没发出去或没找到可信发送按钮时，点回输入框按 Enter 再复核一次。
+    // 很多 Agent 输入框用 Enter 发送；视觉派单不再卡在「已写入，未发送」。
+    let enter_ok = run_vision_script(
+        script,
+        "enter",
         proc_name,
         title_hint,
         None,
-        sx,
-        sy,
-        &shot_after,
-    ) {
-        cleanup_vision_files(&files);
-        return Some(DispatchOutcome::Filled);
+        ix,
+        iy,
+        shot_after,
+    )
+    .is_ok();
+    if !enter_ok {
+        return Ok(if sent_by_click {
+            DispatchOutcome::VisionSent
+        } else {
+            DispatchOutcome::Filled
+        });
     }
-    let cleared_prompt = "这是点击聊天输入框的发送按钮之后的窗口截图。请判断：刚才那段待发送的任务文字是否已经不在输入框里（输入框清空并恢复占位提示，或已作为新消息出现在对话中）。只返回严格 JSON：{\"cleared\":true/false,\"reason\":\"简短说明\"}。若不确定返回 false。";
-    let cleared = match ask_vision(cleared_prompt, &shot_after) {
-        Ok(raw) => extract_json(&raw)
-            .and_then(|v| v.get("cleared").and_then(|b| b.as_bool()))
-            .unwrap_or(false),
-        Err(_) => false,
-    };
-    cleanup_vision_files(&files);
-    if cleared {
-        Some(DispatchOutcome::VisionConfirmed)
+    if check_cleared(shot_after) {
+        Ok(DispatchOutcome::VisionConfirmed)
     } else {
-        Some(DispatchOutcome::VisionSent)
+        Ok(DispatchOutcome::VisionSent)
     }
 }
 
@@ -360,10 +498,12 @@ pub fn dispatch(
     #[cfg(windows)]
     {
         let mut vision_tried = false;
+        let mut vision_error: Option<String> = None;
         if vision_first(agent_id) {
             vision_tried = true;
-            if let Some(outcome) = vision_dispatch(agent_id, name, title_hint, text) {
-                return outcome;
+            match vision_dispatch(name, title_hint, text, wait_windows, interval_ms) {
+                Ok(outcome) => return outcome,
+                Err(err) => vision_error = Some(err),
             }
         }
         let script = match write_script() {
@@ -435,12 +575,24 @@ pub fn dispatch(
             break;
         }
         let _ = std::fs::remove_file(&task_file);
-        // UIA 没找到输入框（例如 IDE 重启后控件树未就绪、或窗口状态变化）时，
-        // 再用视觉模型看窗口截图兜底；仍失败才回退剪贴板。
-        if !vision_tried && outcome == DispatchOutcome::NoEditor {
-            if let Some(vision_outcome) = vision_dispatch(agent_id, name, title_hint, text) {
-                return vision_outcome;
+        // UIA 读不到输入框或执行失败时，所有 GUI Agent 都用视觉模型看窗口截图兜底；
+        if !vision_tried && should_try_vision_after(&outcome) {
+            match vision_dispatch(name, title_hint, text, wait_windows, interval_ms) {
+                Ok(vision_outcome) => return vision_outcome,
+                Err(err) => vision_error = Some(err),
             }
+        }
+        // 视觉也失败时，把两边原因合并汇报，便于用户知道为什么没自动发出去。
+        if let Some(err) = vision_error {
+            return match outcome {
+                DispatchOutcome::NoEditor => DispatchOutcome::Failed(format!(
+                    "未能自动定位聊天输入框：视觉定位未成功（{err}），UI Automation 也读不到可写入的输入框"
+                )),
+                DispatchOutcome::Failed(uia_err) => DispatchOutcome::Failed(format!(
+                    "自动派单失败（UIA：{uia_err}；视觉：{err}）"
+                )),
+                other => other,
+            };
         }
         outcome
     }
@@ -457,7 +609,10 @@ mod tests {
         assert_eq!(process_name("codebuddy"), Some("CodeBuddy CN"));
         assert_eq!(process_name("minimax-code"), Some("MiniMax Code"));
         assert_eq!(process_name("doubao"), Some("Doubao"));
-        assert_eq!(process_name("workbuddy"), Some("WorkBuddy-app"));
+        assert_eq!(process_name("workbuddy"), Some("WorkBuddy,WorkBuddy-app"));
+        assert_eq!(process_name("workbuddy-ai"), Some("WorkBuddyAI"));
+        assert_eq!(process_name("antigravity"), Some("Antigravity"));
+        assert_eq!(process_name("cindy"), Some("Cindy"));
         assert_eq!(process_name("claude-code"), None);
     }
 
@@ -489,6 +644,107 @@ mod tests {
         assert_eq!(
             DispatchOutcome::Failed("x".into()).stage(),
             "派单失败，已回退"
+        );
+    }
+
+    #[test]
+    fn all_gui_agents_have_a_dispatch_strategy() {
+        for id in [
+            "trae-cn",
+            "trae",
+            "qoder-cn",
+            "qoder",
+            "codebuddy",
+            "minimax-code",
+            "doubao",
+            "workbuddy",
+            "workbuddy-ai",
+            "cursor",
+            "windsurf",
+            "antigravity",
+            "cindy",
+            "zed",
+            "kiro",
+        ] {
+            assert!(process_name(id).is_some(), "{id} 缺少进程名映射");
+            assert!(
+                vision_first(id) || uia_first(id),
+                "{id} 既不走 UIA 也不走视觉"
+            );
+        }
+        // 实测 UIA 可用的两个先走 UIA；其余 GUI Agent 全部视觉优先（不再只限 Trae/WorkBuddy）。
+        assert!(uia_first("qoder-cn") && !vision_first("qoder-cn"));
+        assert!(uia_first("codebuddy") && !vision_first("codebuddy"));
+        for id in [
+            "trae-cn",
+            "trae",
+            "qoder",
+            "minimax-code",
+            "doubao",
+            "workbuddy",
+            "workbuddy-ai",
+            "cursor",
+            "windsurf",
+            "antigravity",
+            "cindy",
+            "zed",
+            "kiro",
+        ] {
+            assert!(vision_first(id), "{id} 应视觉优先");
+        }
+        assert!(!vision_first("claude-code"));
+        assert!(!vision_first("unknown-agent"));
+    }
+
+    #[test]
+    fn vision_fallback_only_when_uia_did_not_deliver() {
+        assert!(should_try_vision_after(&DispatchOutcome::NoEditor));
+        assert!(should_try_vision_after(&DispatchOutcome::Failed(
+            "PASTE_EMPTY".into()
+        )));
+        // 已写入 / 已发送的情况不能再走视觉重贴一遍。
+        assert!(!should_try_vision_after(&DispatchOutcome::Confirmed));
+        assert!(!should_try_vision_after(&DispatchOutcome::Sent));
+        assert!(!should_try_vision_after(&DispatchOutcome::Filled));
+        assert!(!should_try_vision_after(&DispatchOutcome::VisionConfirmed));
+        assert!(!should_try_vision_after(&DispatchOutcome::NoWindow));
+    }
+
+    #[test]
+    fn capture_size_is_parsed_from_script_output() {
+        assert_eq!(
+            parse_capture_size("some log\nRESULT=OK RECT=15,51,1365x963\n"),
+            Some((1365, 963))
+        );
+        assert_eq!(parse_capture_size("RESULT=NO_WINDOW"), None);
+        assert_eq!(parse_capture_size("RESULT=OK RECT=0,0,0x0"), None);
+        assert_eq!(parse_capture_size("garbage"), None);
+    }
+
+    #[test]
+    fn vision_coords_accept_normalized_or_pixels() {
+        let v = serde_json::json!({
+            "input_x": 0.6604,
+            "input_y": 810,
+            "send_x": 1.2,
+            "send_y": null
+        });
+        assert_eq!(norm_coord(&v, "input_x", Some(1365)), Some(0.6604));
+        assert_eq!(norm_coord(&v, "input_y", Some(963)), Some(810.0 / 963.0));
+        assert_eq!(
+            norm_coord(&v, "send_x", Some(1365)),
+            Some(1.2 / 1365.0)
+        );
+        assert_eq!(norm_coord(&v, "send_y", Some(963)), None);
+        // 没有尺寸时，大于 1 的像素坐标不接受。
+        assert_eq!(norm_coord(&v, "input_y", None), None);
+        assert_eq!(
+            norm_coord(&serde_json::json!({"x": -0.2}), "x", Some(100)),
+            None
+        );
+        assert_eq!(
+            norm_coord(&serde_json::json!({"x": 5000}), "x", Some(1365)),
+            None
         );
     }
 }

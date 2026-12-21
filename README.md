@@ -2,7 +2,7 @@
 
 ![Log Trace banner](docs/assets/banner.svg)
 
-**本地优先的 Agent 记账与项目工作台**：把 Claude Code、Codex、OpenCode、GitHub Copilot 等 CLI 会话，以及 Trae、Qoder、CodeBuddy、豆包等桌面 Agent 的任务、Token、耗时和上下文统一记录在本机，并提供桌面工作台、贴顶灵动岛记事板与 Android 手机端。
+**本地优先的 Agent 账本与治理层（记账 · 契约 · 派单 · 守卫）**：在 Claude Code、Codex、OpenCode、GitHub Copilot 等 CLI 与 Trae、Qoder、CodeBuddy、豆包、WorkBuddy 等桌面 Agent 之上，把项目进度、待办契约、Token/耗时/成本、人设记忆与技能统一记账在本机；不替代 IDE / 终端，不做云端同步。并提供桌面工作台、贴顶灵动岛记事板与 Android 手机端。
 
 [![Release](https://img.shields.io/github/v/release/lertone/logtrace?style=flat-square&label=release)](https://github.com/lertone/logtrace/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/lertone/logtrace/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/lertone/logtrace/actions/workflows/ci.yml)
@@ -33,15 +33,25 @@
 - **Agent 自动识别**：扫描注册表、开始菜单、安装目录与运行进程，不依赖固定名单
 - **项目账本**：按项目记录变更、版本、待办与 Token，支持 Git 映射与提交历史导入
 - **用量统计**：网关调用 + Claude/Codex/Copilot/WorkBuddy 等原生会话日志，区分「网关 / 原生」，按 cwd 最长路径归属
-- **执行与派单**：待办交给项目指定 Agent 启动，支持 CLI 与 GUI；CLI 进程可被真正终止，IDE 派单会显示真实阶段
+- **执行与派单**：待办交给项目指定 Agent 启动，支持 CLI 与 GUI；CLI 进程可被真正终止；GUI/IDE 派单先用 UI Automation，读不到输入框或失败时自动走视觉定位（截图 → 模型定位输入框/发送按钮 → 点击粘贴 → 视觉复核 → Enter/发送），并回报真实阶段
 - **Agent 工作台**：把 CLI 会话收在一处，支持续聊、流式输出、Markdown、工具调用折叠、Token 与费用、附件发送
-- **跨端对话**：手机和电脑共用同一条会话，任一端发起，另一端都能看到「思考中」和实时正文；关闭面板不会中断回复
-- **常驻会话进程**：Claude Code 与 Codex 的对话复用同一个进程，省掉每条消息的启动和握手；空闲 15 分钟自动回收
+- **跨端对话**：手机和电脑共用同一条会话，任一端发起，另一端都能拉到同一份完整事件流并看到「思考中」和实时正文；结束后都回读 Agent 自己的会话文件，关闭面板不会中断回复
+- **常驻会话进程**：支持 Claude Code、Codex、OpenCode、GitHub Copilot、Gemini CLI、Qwen Code、Cursor CLI、Kimi Code CLI、iFlow CLI 九种 CLI，同一会话复用同一个进程；空闲 15 分钟自动回收
 - **人设 / 记忆 / 技能**：按各 Agent 真实注入面写入（`AGENTS.md`、`SOUL.md`、rules 等），改写前自动快照、可回滚；技能目录支持模板/示例附件，Agent 按索引里的路径读取
 - **离线备忘录**：手机没网时照样记速记和待办，联网后按队列补齐；主屏小组件可拉高显示全部速记
 - **手机端**：扫码配对、概览、项目、待办启停、通知、速记、会话续聊与主屏小组件
 - **灵动岛**：贴顶银白细条，有未完成速记时变色；下拉展开为速记面板，勾选后完成
 - **全局搜索**：电脑端顶栏与手机端搜索页检索项目、待办、账本与所有 Agent 对话正文
+
+## 定位与边界（不是另一个 Agent IDE）
+
+Log Trace 不替代 IDE / 终端，也不做 Orca 这类「Agent IDE」式全家桶；它是在**已有工具之上**的本地记账与治理层：
+
+- **做**：本地只追加账本、待办与契约回写、跨工具 Token/耗时/成本核算、跨 GUI IDE/桌面 Agent 的自动派单、人设/记忆/技能注入与回滚、密钥扫描 / Git 守卫 / diff 预算 / 受控 push；
+- **不做**（交给 IDE、终端，或 Orca 这类重型工作台）：编辑器、终端、内置浏览器、worktree 编排、云 VM、插件市场、Slack / Linear / GitHub 机器人连接器；
+- **适用**：同时使用多家 Agent/IDE、需要看清每个项目花了多少 Token/时间、需要待办能被自动派回原工具并留痕的个人开发者与学生。
+
+> 与 [Orca](https://github.com/stablyai/orca) 等开源 Agent 工作台的差异调研见 [docs/research/orca-research-2026-12-21.md](docs/research/orca-research-2026-12-21.md)。
 
 ## 契约版本
 
@@ -110,7 +120,7 @@ flowchart LR
 | `ledger.rs` | 账本读写、配置、备份与 Git 同步（带 mtime 缓存） |
 | `projects.rs` | 项目登记、路径归一、Git 映射、容器目录探测缓存 |
 | `todos.rs` | 待办、依赖图、派单阶段、执行锁、启动/终止进程树 |
-| `ide_dispatch.rs` / `.ps1` | UI Automation 派单与阶段回报 |
+| `ide_dispatch.rs` / `.ps1` / `vision_dispatch.ps1` | 派单：UIA 定位 + 视觉定位兜底、阶段回报 |
 | `injector.rs` | 按 Agent 真实注入面写入人设/记忆/技能，写前快照 |
 | `personas.rs` / `task_personas.rs` / `skills.rs` | 人设、任务人设与技能库 |
 | `detection.rs` | 扫描注册表/开始菜单/进程识别已安装 Agent |
@@ -214,19 +224,29 @@ node scripts/sync-version.mjs 0.12.1
 
 ## IDE 派单
 
-Qoder CN、CodeBuddy CN 等桌面 Agent 没有稳定的外部 CLI，Log Trace 通过 Windows UI Automation 定位聊天输入框，再粘贴任务并回车。每次派单都会记录真实阶段：
+桌面 Agent（Trae CN、Trae、Qoder CN、Qoder、CodeBuddy CN、豆包、WorkBuddy、WorkBuddy AI、Cursor、Windsurf、Antigravity、Cindy、Zed、Kiro 等，进程名映射见 `ide_dispatch.rs`）启动后，Log Trace 把待办直接送进它们的聊天输入框：
+
+1. **顺序**：Qoder CN / CodeBuddy CN 先走 Windows UI Automation（实测可写入）；其余 GUI Agent 默认视觉优先，视觉不可用或没定位到时再退回 UIA。
+2. **视觉定位**（`vision_dispatch.ps1`）：截目标窗口（PrintWindow 失败/黑图时在窗口前台改用屏幕抓取）→ 视觉模型（设置 → API 助理，需支持图片的模型）定位聊天输入框与发送按钮 → 点击输入框粘贴 → 视觉复核已写入 → 点击发送，找不到可信发送按钮时改为按 Enter → 视觉复核输入框已清空。
+3. **UIA 兜底**（`ide_dispatch.ps1`）：定位 Edit 控件 → 粘贴 → 回车 → 读输入框是否清空。
+
+每次派单都会记录真实阶段：
 
 | 阶段 | 含义 |
 |---|---|
-| 已确认接收 | 回车后输入框被清空，消息已提交 |
-| 已发送，未确认 | 回车成功，但读不到输入框状态 |
-| 已写入，未发送 | 文字已进入输入框，回车失败（多为失焦） |
-| 找不到输入框，已回退 | 该 Agent 不暴露 Edit 控件（如 Trae CN、豆包） |
+| 已确认接收 | UIA 回车后输入框被清空，消息已提交 |
+| 已按回车，未确认 | 已回车，但读不到输入框状态 |
+| 已写入，未发送 | 文字已进入输入框，但没能发送（多为失焦） |
+| 已确认接收（视觉） | 视觉定位写入并发送，视觉复核输入框已清空 |
+| 已发送，未确认（视觉） | 视觉定位完成发送，但未能确认输入框已清空 |
+| 未暴露可写入的输入框，已复制到剪贴板 | UIA 读不到输入框，且视觉也未成功 |
+| 不支持自动输入，已复制到剪贴板 | 该 Agent 无本地窗口映射或暂不支持 |
 | 未找到窗口 | 程序未运行或窗口尚未出现 |
+| 派单失败，已回退 | 脚本或视觉定位失败（消息里带具体原因），已复制任务 |
 
-只有「已确认接收」会显示为派单成功。其余情况一律退回「打开项目 + 复制任务」，任务同时留在剪贴板，阶段也会显示在待办卡片上。多开 IDE 时，优先匹配窗口标题里带项目名的那一个。
+只有「已确认接收」与「已确认接收（视觉）」会显示为派单成功。其余情况一律退回「打开项目 + 复制任务」，任务同时留在剪贴板，阶段也会显示在待办卡片上。多开 IDE 时，优先匹配窗口标题里带项目名的那一个。
 
-UI Automation 的天然局限仍然存在：IDE 更新可能改变控件结构、输入框可能失焦、弹窗与输入法可能干扰。任何一步失败都不会盲贴到代码编辑器里。
+视觉定位依赖「设置 → API 助理」已启用并配置支持图片的模型；一次派单包含多次视觉调用（通常 3 次左右），耗时会比 UIA 长十几到二十秒。UIA 与视觉的天然局限仍然存在：IDE 更新可能改变控件结构、输入框可能失焦、弹窗与输入法可能干扰；任何一步失败都不会盲贴到代码编辑器里。
 
 ## 上下文版本
 
@@ -306,7 +326,8 @@ GitHub Actions：
 - 当前仅支持 **Windows 10/11 x64**；Linux/macOS 已暂停构建与发布，源码中的相关分支未经验证
 - 安装包与 APK 尚未做发布者代码签名，Windows SmartScreen 可能提示「未知发布者」
 - 手机端目前仅提供 arm64 APK；同一时间只允许一台手机在线，新设备首次认证会让旧设备下线，需要重新扫码
-- Trae CN、豆包等不向 UI Automation 暴露聊天输入框的 Agent 只能回退「打开项目 + 复制任务」
+- GUI 派单中仅 Qoder CN、CodeBuddy CN 走实测的 UIA 路径；其余桌面 Agent 依赖视觉定位，需要「设置 → API 助理」已启用并配置支持图片的模型，且一次派单会多次调用视觉模型（较慢）；视觉也不可用时仍回退剪贴板
+- IDE 派单只写入目标程序当前打开的输入框，不会自动切换工作区或历史会话
 - 纯云端会话没有本地 Token 日志，只能统计账本时长，不会伪造 Token
 - 只能计量支持自定义 Base URL 的客户端
 - 依赖图只做「谁阻塞谁」的调度，不做跨 Agent 的自动冲突合并
@@ -322,7 +343,7 @@ GitHub Actions：
 | P1 | 上下文版本管理（快照/回滚） | ✅ 人设/技能快照与还原 |
 | P1 | 多 Agent 调度（依赖图、冲突检测、失败恢复） | ✅ 依赖校验 + 阻塞/就绪 + 失败重试 |
 | P1 | 手机实时同步（SSE/重连/确认） | ✅ 事件长轮询 + 指数退避重连 |
-| P1 | IDE 派单阶段与回退 | ✅ 五阶段状态 + 打开项目/剪贴板回退 |
+| P1 | IDE 派单阶段与回退 | ✅ UIA + 视觉定位（含 Enter 兜底）+ 阶段回报 + 剪贴板回退 |
 | P2 | 正式发布工程（签名、自动更新、备份恢复） | ✅ 静默更新 + SHA-256 校验，代码签名待补 |
 | P2 | 本地崩溃日志、诊断包与 Issue 反馈 | ✅ 崩溃/前端错误落盘、诊断包导出、Issue 模板 |
 | P2 | 跨平台抽象层（Windows / macOS / Linux） | ⏸ 当前只交付 Windows，其余平台暂停 |

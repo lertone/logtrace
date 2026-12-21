@@ -46,7 +46,12 @@ if ([string]::IsNullOrWhiteSpace($text)) { Write-Result "NO_TEXT"; exit 2 }
 # helper processes with no window at all. When the caller knows the project
 # name, prefer the window whose title mentions it so a second IDE window does
 # not receive another project's task.
-$candidates = @(Get-Process -Name $ProcName -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+# ProcName 可以是逗号分隔的多个候选进程名（兼容新旧安装包，如 WorkBuddy,WorkBuddy-app）。
+$procNames = @($ProcName -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$candidates = @()
+foreach ($pn in $procNames) {
+  $candidates += @(Get-Process -Name $pn -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+}
 if ($candidates.Count -eq 0) { Write-Result "NO_WINDOW"; exit 1 }
 $proc = $candidates[0]
 if (-not [string]::IsNullOrWhiteSpace($TitleHint)) {

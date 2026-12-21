@@ -55,22 +55,33 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
   先退回会话列表。
 - **网关**：接管只改写已有 baseURL，不再往 `opencode.json` 插 provider；上游返回
   「HTTP 200 + error body」会按失败记账。
-- **IDE 派单**：`ide_dispatch` 用 UI Automation 找聊天输入框 → 真实粘贴 → 回车，
-  并回报五阶段（已定位窗口 / 已写入 / 已发送 / 已确认接收 / 回退）。Qoder CN、
-  CodeBuddy CN 实测可输入并发送；Trae CN、豆包不暴露输入框，固定回退
-  「打开项目 + 复制到剪贴板」。
+- **IDE 派单**：`ide_dispatch` 找聊天输入框 → 真实粘贴 → 回车/点发送，并回报阶段
+  （已定位窗口 / 已写入 / 已发送 / 已确认接收 / 视觉确认 / 回退）。Qoder CN、
+  CodeBuddy CN 先走 UI Automation，UIA 读不到输入框或失败时所有 GUI Agent 都走视觉模型兜底
+  （`vision_dispatch.ps1`：截窗口 → 视觉模型定位输入框/发送按钮 → 点击粘贴 → 视觉复核
+  → 点击发送或 Enter 兜底 → 复核输入框清空）；Trae CN、Trae、豆包、WorkBuddy、Cursor、
+  Windsurf 等先视觉定位，视觉不可用再退回 UIA，仍失败才回退「打开项目 + 复制到剪贴板」。
 - **会话阅读**：长 JSONL 只从文件尾部读 4MB，打开会话看到的是最近 400 条消息；
-  电脑端会话默认贴底，用户上翻后暂停跟随。
-- **跨端会话同步**：手机和电脑共用同一份 run 注册表，`chat-activity` 按 700ms 节流推送，
-  电脑端（以及手机长轮询）都能显示「思考中」和实时正文；关闭对话面板不再杀掉 CLI。
+  同一轮里连续的助手片段（OpenCode 多步 text part、Claude/Codex 工具步骤、Kimi wire
+  步骤等）会合并成一条连续回复；电脑端会话默认贴底，用户上翻后暂停跟随。
+- **跨端会话同步**：手机和电脑共用同一份 run 注册表与事件缓冲区（所有 run 都保留），
+  两端都按 runId 拉完整事件流（桌面 `poll_session_chat`、手机 `chat/poll`），不再依赖
+  快照里截断的 200 字预览；快照带 `chatRevision` 兜底，run 在两次快照之间开始又结束时
+  也重读会话文件；回读落盘历史带重试，手机回到前台会重扫列表并重读当前会话。
+  `chat-activity` 仍按节流推送，关闭对话面板不再杀掉 CLI。
 - **对话附件**：对话面板是 rawPaths 拖放区，拖进来的文件保留原路径、只作为待发送附件，
   不会落到 `drop_paths` 被记成账本附件或新项目。
 - **进度图口径**：没有 diff 行数的项目按天记录条数绘制，Y 轴自动放大，图下写明口径。
 - **常驻会话进程（0.13.0，0.13.5 扩展）**：Claude 用 `--input-format stream-json`、Codex 用
-  `app-server`，OpenCode 用 `opencode acp`、Copilot 用 `copilot --acp`（ACP 协议，握手后
-  `session/load` 恢复、`session/new` 新建、`session/prompt` 多轮复用同一进程）。同一会话复用
-  进程；空闲 15 分钟回收，停止按钮会杀进程、下次按会话 id 恢复。桌面与手机对话入口为
-  claude-code / codex / opencode / copilot-cli 四个。
+  `app-server`；其余走 ACP 协议（握手后 `session/load` 恢复、`session/new` 新建、
+  `session/prompt` 多轮复用同一进程）。ACP CLI 登记在 `session_chat.rs` 的 `ACP_AGENTS`：
+  opencode `opencode acp`、copilot-cli `copilot --acp`、gemini-cli `gemini --acp`、
+  qwen-code `qwen --acp`、kimi-cli `kimi acp`、iflow `iflow --experimental-acp`、
+  cursor `cursor-agent acp`。同一会话复用进程；空闲 15 分钟回收，停止按钮会杀进程、
+  下次按会话 id 恢复。新接入的 ACP CLI 没有一次性进程解析器，`session/load` 失败时
+  直接报错而不是默默新开会话。桌面与手机对话入口为 claude-code / codex / opencode /
+  copilot-cli / gemini-cli / qwen-code / cursor / kimi-cli / iflow 九个；对应会话扫描在
+  `sessions/{agents.rs,mod.rs}`，历史解析在 `sessions/messages.rs`。
 - **会话内切换模型（0.13.5）**：对话输入框上方可选模型，桌面与手机共用 companion 的
   `/companion/v1/chat/models`（读）与 `/companion/v1/chat/model`（切）。Claude 走
   `set_model` 控制请求 / `--model`，Codex 走 `model/list` + `turn/start.model`，OpenCode /
@@ -111,7 +122,10 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 6. **opencode 续聊**：`run --format json --session <id>`，正文在 `text` 事件的
    `part.text`，token 在 `step_finish.part.tokens`；只读档用 `--agent plan`。
 7. **Trae CN / 豆包不向 UI Automation 暴露任何 Edit**（按 Ctrl+U 打开 Chat 后仍是 0 个），
-   所以自动派单只能回退「打开项目 + 复制到剪贴板」，**不要**改成盲贴（会污染代码文件）。
+   自动派单对它们视觉优先（`vision_dispatch.ps1`：截图 → 视觉模型定位聊天输入框/发送按钮 →
+   点击粘贴 → 视觉复核 → 发送或 Enter → 复核清空）；其余 GUI Agent 在 UIA 读不到输入框或
+   执行失败时也走同一套视觉兜底。视觉需要「设置 → API 助理」启用并配置支持图片的模型；
+   视觉也不可用才回退「打开项目 + 复制到剪贴板」。**不要**改成在代码编辑器里盲贴（会污染源码文件）。
 8. **守卫开关要尊重用户选择**：`uninstall_guard` 会写 `project.guard_disabled = true`，
    启动时的自动安装必须跳过这类项目；新增任何「自动修复守卫」路径也要检查这个标记，
    否则用户关了守卫、重启又被装回来。
@@ -158,10 +172,18 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 | 续聊（桌面 + 远程） | `src-tauri/src/commands/session_chat.rs`、`src/components/SessionChat.tsx`、`mobile-app/src/app/chat.tsx` |
 | 手机通道 | `src-tauri/src/companion.rs`、`mobile-app/src/lib/api.ts`（加密 + 签名） |
 | 网关 / 接管 | `src-tauri/src/gateway.rs`、`src-tauri/src/gateway_hijack.rs` |
-| 派单 | `src-tauri/src/commands/mod.rs`（`run_todo_inner`）、`platform.rs`、`ide_dispatch.rs` + `ide_dispatch.ps1` |
+| 派单 | `src-tauri/src/commands/mod.rs`（`run_todo_inner`）、`platform.rs`、`ide_dispatch.rs` + `ide_dispatch.ps1` + `vision_dispatch.ps1` |
 | 派单阶段落库 | `todos::record_dispatch`、`TodoView.dispatchStage` |
 | 会话尾部读取 | `src-tauri/src/sessions/messages.rs`（`tail_lines`） |
 | 模型识别 / 引导 | `src-tauri/src/detection.rs`、`agent_profiles.rs`、`injector.rs` |
+
+## 7. 执行可靠性
+
+后续所有 Agent 会话（含 AI 自动执行待办）必须遵守以下三条：
+
+1. **长脚本必须拆步，禁止单次超长写入**：批量文件操作（收集图标、生成清单/画廊、打包等）必须拆成多步短命令，每步一条 `run_shell`；禁止用 `write_file` 写入超长脚本，避免单次写入被截断导致执行不完整。
+2. **先验证落盘，再汇报完成**：任何写文件、复制、打包动作，必须在 `run_shell` 返回成功并验证产物真实存在（`ls` / `stat` / 校验和）之后，才可向用户汇报完成；禁止在动作未落盘时下结论或声称完成。
+3. **权限被拦截时如实提示，不要误报工具未启用**：当 `run_shell`、`write_file` 等执行权限工具被拦截时，应明确提示用户点击输入框底部切换到「执行」权限后重试，而不是声称当前对话未启用工具或无法执行。
 
 <!-- agent-ledger:contract v5 -->
 ## Agent Ledger 记账契约（自动记录 · v5）
