@@ -6,6 +6,7 @@
 
 ### 2026-12-21 补充
 
+- **修复公网端到端中继失效**：本机直接执行 `npm run tauri build` 时不会读取 CI secrets，安装包里的 `DEFAULT_RELAY_BASE` 回退到已废弃的 `workers.dev`，桌面连不上公共中继、二维码里的公网地址也失效。构建时显式注入 `LOGTRACE_RELAY_BASE` / `LOGTRACE_RELAY_CA_B64` 后重新打包；应用启动时 `ensure_room` 会保留原房间口令并把地址迁移到自有中继，桌面自动连上，手机重新扫码（或粘贴新中继地址）即可恢复公网连接。AGENTS.md 已补充本机构建检查项。
 - **Agent 工作台扩展到 9 种 CLI**：新增 Gemini CLI（`gemini --acp`）、Qwen Code（`qwen --acp`）、Cursor CLI（`cursor-agent acp`）、Kimi CLI（`kimi acp`）、iFlow CLI（`iflow --experimental-acp`）五个 ACP 常驻会话适配；补齐会话扫描与历史读取（Gemini/Qwen 的 `tmp` 与 `projects` JSONL、Kimi `state.json` + `wire.jsonl`、iFlow `acp/sessions` 等实际布局），已有会话通过 `session/load` 恢复，恢复失败会明确报错而不会默默新开会话。
 - **同一轮回复不再分批显示**：历史解析把同一轮连续的助手片段合并成一条完整回复（OpenCode 每调用一次工具就新建 assistant 消息、Claude/Codex 多步工具调用、Kimi wire 步骤等）；流式阶段跨步骤自动补空行；过滤 Gemini `session_context`、Qwen/iFlow `system-reminder` 等注入块，不再被当成用户消息或标题。
 - **跨端消息真正同步**：所有 run（含电脑端和手机端发起）都保留完整事件缓冲区，手机端 `chat/poll` 与桌面端 `poll_session_chat` 拉同一份完整事件流，不再依赖快照里截断的 200 字预览；快照新增 `chatRevision`，回复在两次快照之间开始又结束时也会重读会话文件；回读落盘历史带重试与去重，手机回到前台自动刷新会话列表和当前会话，任务栏随回复开始/结束刷新并显示「回复中」。

@@ -146,7 +146,12 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
     否则服务端快照一回就把没同步的速记抹掉，看起来像丢失。
 15. **中继只转发密文**：`relay-worker` 不要加任何解密/落盘逻辑；房间口令放 URL 里是因为
     手机只能配一个 baseURL，真正的安全来自 companion 的签名 + 加密。
-16. **本机新版要真的装进 `%LOCALAPPDATA%\Log Trace`**：桌面与开始菜单快捷方式都指向
+16. **本机构建桌面端必须注入公共中继配置**：`LOGTRACE_RELAY_BASE` 与 `LOGTRACE_RELAY_CA_B64`
+    只在构建时注入（与 CI secrets 一致；本机 CA 可从
+    `mobile-app/android/app/src/main/res/raw/logtrace_ca.pem` 取 base64）。漏注入时
+    `DEFAULT_RELAY_BASE` 会回退到已废弃的 `workers.dev`，桌面中继连不上、二维码里的公网地址
+    也是失效地址。构建后可用 `Log Trace.exe` 里是否还含 `workers.dev` 自查。
+17. **本机新版要真的装进 `%LOCALAPPDATA%\Log Trace`**：桌面与开始菜单快捷方式都指向
     `C:\Users\HP\AppData\Local\Log Trace\Log Trace.exe`；只跑 `npm run tauri build` 只会更新
     `src-tauri\target\release\Log Trace.exe` 和 `bundle\`，用户点快捷方式看到的还是旧版。
     每次改完桌面端并构建后必须执行 `agent-workbench` 下的 `npm run install:local`
