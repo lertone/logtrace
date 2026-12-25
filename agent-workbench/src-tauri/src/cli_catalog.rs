@@ -328,3 +328,113 @@ fn run_cli_text(def: &CatalogDef, args: &[&str], timeout: Duration) -> Option<(b
                 status = Some(code);
                 break;
             }
+            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+            Err(_) => break,
+        }
+    }
+    if status.is_none() {
+        kill_probe_tree(&mut child);
+        return None;
+    }
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut err = String::new();
+        let _ = stderr.read_to_string(&mut err);
+        if out.trim().is_empty() {
+            out = err;
+        } else if !err.trim().is_empty() {
+            out.push('\n');
+            out.push_str(&err);
+        }
+    }
+    Some((status.map(|s| s.success()).unwrap_or(false), out))
+}
+
+fn env_nonempty(key: &str) -> bool {
+    std::env::var(key)
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn auth_cache_file() -> std::path::PathBuf {
+    crate::paths::ledger_home().join("cli-auth-cache.json")
+}
+
+fn read_auth_cache() -> std::collections::HashMap<String, String> {
+    std::fs::read_to_string(auth_cache_file())
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// 某些 CLI 没有登录状态命令（如 CodeBuddy Code），对话成功一次即可视为已登录。
+pub fn record_auth_success(agent_id: &str) {
+    if agent_id.trim().is_empty() {
+        return;
+    }
+    let mut map = read_auth_cache();
+    map.insert(agent_id.to_string(), crate::paths::now_iso());
+    if let Some(parent) = auth_cache_file().parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&map) {
+        let _ = std::fs::write(auth_cache_file(), text);
+    }
+}
+
+fn cached_auth(agent_id: &str) -> Option<String> {
+    read_auth_cache().get(agent_id).cloned()
+}
+
+fn home_text(rel: &str) -> Option<String> {
+    std::fs::read_to_string(crate::paths::home().join(rel)).ok()
+}
+
+fn creds_count(text: &str, noun: &str) -> usize {
+    text.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if !trimmed.to_lowercase().contains(noun) {
+                return None;
+            }
+            trimmed
+                .split_whitespace()
+                .find_map(|word| word.parse::<usize>().ok())
+        })
+        .sum()
+}
+
+/// 探测 CLI 登录状态。能调官方状态命令的走命令，其余看本机配置/凭据文件。
+/// 返回 (state, detail)，state 为 logged_in / logged_out / unknown。
+fn probe_auth(def: &CatalogDef, installed: bool) -> (String, String) {
+    if !installed {
+        return ("unknown".into(), String::new());
+    }
+    let log = |state: &str, detail: &str| (state.to_string(), detail.to_string());
+    match def.id {
+        "claude-code" => {
+            if let Some((_, text)) = run_cli_text(def, &["auth", "status"], Duration::from_secs(3)) {
+                if text.contains("\"loggedIn\": true") || text.contains("\"loggedIn\":true") {
+                    return log("logged_in", "已登录 Anthropic 账号");
+                }
+                if text.contains("\"loggedIn\": false") || text.contains("\"loggedIn\":false") {
+                    return log("logged_out", "未登录");
+                }
+            }
+            if env_nonempty("ANTHROPIC_API_KEY") {
+                return log("logged_in", "已配置 API Key");
+            }
+            log("unknown", "登录状态未知")
+        }
+        "codex" => {
+            let status = run_cli_text(def, &["login", "status"], Duration::from_secs(3));
+            if let Some((_, text)) = &status {
+                if text.to_lowercase().contains("logged in") && !text.to_lowercase().contains("not logged in") {
+                    return log("logged_in", "已登录");
+                }
+            }
+            let key_in_file = home_text(".codex/auth.json")
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
