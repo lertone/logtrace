@@ -1608,13 +1608,92 @@ export function SessionChat({
                   ) : null}
                   {modelInfo && modelInfo.models.length > 0 ? (
                     <div className="chat-model-list" role="listbox">
+                      {filteredModels.map((option) => {
+                        const isActive = option.value === modelInfo.selected;
+                        const applying = modelSaving === option.value;
+                        return (
+                          <button
+                            type="button"
+                            key={option.value}
+                            role="option"
+                            aria-selected={isActive}
+                            className={`chat-model-item${isActive ? " is-active" : ""}`}
+                            disabled={Boolean(modelSaving) || modelLocked}
+                            onClick={() => void pickModel(option.value)}
+                          >
+                            <span className="chat-model-item-main">
+                              <span className="chat-model-item-label">
+                                {option.label}
+                                {isActive ? " ✓" : ""}
+                              </span>
+                              {option.description ? (
+                                <span className="chat-model-item-desc">
+                                  {option.description}
+                                </span>
+                              ) : null}
+                              {showModelValue(option) ? (
+                                <span className="chat-model-item-id mono">
+                                  {option.value}
+                                </span>
+                              ) : null}
+                            </span>
+                            {applying ? <Loader2 size={12} className="spin" /> : null}
+                          </button>
+                        );
+                      })}
+                      {filteredModels.length === 0 ? (
+                        <div className="chat-model-hint">没有匹配的模型</div>
+                      ) : null}
+                    </div>
+                  ) : !modelLoading && !modelError && modelInfo ? (
+                    <div className="chat-model-hint">这个 Agent 没有提供可切换的模型。</div>
+                  ) : null}
+                  <div className="chat-model-foot">
+                    {claudePlanLocked
+                      ? "只读模式（Plan）下 Claude 固定使用 Opus 模型；切回「可改文件」后可切换。"
+                      : "切换只影响当前会话；回复进行中需等本轮结束后再切换。"}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {shownControls.map((control) => {
+              const opening = optionOpen === control.id;
+              const live = activeOption && activeOption.id === control.id ? activeOption : null;
+              const disabled =
+                !supported ||
+                optionLocked ||
+                (live ? live.editable === false : false);
+              const Icon =
+                control.kind === "effort"
+                  ? Brain
+                  : control.kind === "subagent"
+                    ? Users
+                    : SlidersHorizontal;
+              return (
+                <div className="chat-control" key={control.id}>
                   <button
                     type="button"
-                    className="icon-btn"
-                    onClick={() => setModelOpen(false)}
-                    aria-label="关闭模型列表"
+                    className={`chip chat-model-btn${opening ? " accent" : " muted"}`}
+                    onClick={() => toggleOption(control.id)}
+                    disabled={disabled}
+                    title={
+                      !supported
+                        ? "这个 Agent 不支持在对话里调整选项"
+                        : optionLocked
+                          ? "回复进行中，结束后可调整"
+                          : control.kind === "subagent"
+                            ? "调整当前会话是否允许子 Agent 参与"
+                            : control.kind === "effort"
+                              ? "调整当前会话的思考强度"
+                              : `切换当前会话的${control.label}`
+                    }
                   >
-                    <X size={12} />
+                    <Icon size={11} />
+                    <span className="chat-model-label">
+                      {control.label}：{control.current}
+                    </span>
+                    <ChevronDown size={11} />
                   </button>
                 </div>
                 {modelLoading ? (
