@@ -1553,31 +1553,61 @@ export function SessionChat({
 
         <footer className="chat-composer">
           <div className="chat-model-bar">
-            <button
-              type="button"
-              className={`chip chat-model-btn${modelOpen ? " accent" : " muted"}`}
-              onClick={toggleModels}
-              disabled={!supported || modelLocked}
-              title={
-                !supported
-                  ? "这个 Agent 不支持在对话里切换模型"
-                  : claudePlanLocked
-                    ? "只读模式（Plan）下 Claude 固定使用 Opus 模型；切回「可改文件」后可切换模型"
-                    : modelLocked
-                      ? "回复进行中，结束后可切换模型"
-                      : "切换当前会话使用的模型"
-              }
-            >
-              <Sparkles size={11} />
-              <span className="chat-model-label">
-                {modelInfo?.current || modelLabel || "模型"}
-              </span>
-              <ChevronDown size={11} />
-            </button>
-            {modelOpen ? (
-              <div className="chat-model-pop" role="dialog" aria-label="切换模型">
-                <div className="chat-model-pop-head">
-                  <strong>切换模型</strong>
+            <div className="chat-control">
+              <button
+                type="button"
+                className={`chip chat-model-btn${modelOpen ? " accent" : " muted"}`}
+                onClick={toggleModels}
+                disabled={!supported || modelLocked}
+                title={
+                  !supported
+                    ? "这个 Agent 不支持在对话里切换模型"
+                    : claudePlanLocked
+                      ? "只读模式（Plan）下 Claude 固定使用 Opus 模型；切回「可改文件」后可切换模型"
+                      : modelLocked
+                        ? "回复进行中，结束后可切换模型"
+                        : "切换当前会话使用的模型"
+                }
+              >
+                <Sparkles size={11} />
+                <span className="chat-model-label">
+                  {modelInfo?.current || modelLabel || "模型"}
+                </span>
+                <ChevronDown size={11} />
+              </button>
+              {modelOpen ? (
+                <div className="chat-model-pop" role="dialog" aria-label="切换模型">
+                  <div className="chat-model-pop-head">
+                    <strong>切换模型</strong>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setModelOpen(false)}
+                      aria-label="关闭模型列表"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                  {modelLoading ? (
+                    <div className="chat-model-hint">
+                      <Loader2 size={12} className="spin" /> 正在读取可用模型…
+                    </div>
+                  ) : null}
+                  {modelError ? <div className="chat-model-error">{modelError}</div> : null}
+                  {modelInfo && modelInfo.models.length > 8 ? (
+                    <input
+                      className="chat-model-search"
+                      value={modelQuery}
+                      onChange={(event) => setModelQuery(event.target.value)}
+                      placeholder="搜索模型…"
+                      autoFocus
+                    />
+                  ) : null}
+                  {modelInfo?.note ? (
+                    <div className="chat-model-hint">{modelInfo.note}</div>
+                  ) : null}
+                  {modelInfo && modelInfo.models.length > 0 ? (
+                    <div className="chat-model-list" role="listbox">
                   <button
                     type="button"
                     className="icon-btn"
