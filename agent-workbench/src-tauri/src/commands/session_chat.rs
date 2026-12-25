@@ -4732,6 +4732,116 @@ fn handle_codex_approval_request(
             register_permission(
                 warm,
                 "Codex 请求执行命令".into(),
+                "命令审批".into(),
+                detail,
+                codex_approval_choices(true),
+                move |picked| {
+                    let decision = match picked.as_deref() {
+                        Some("accept") => "accept",
+                        Some("accept_session") => "acceptForSession",
+                        _ => "decline",
+                    };
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"decision": decision},
+                    })
+                },
+            );
+            true
+        }
+        "item/fileChange/requestApproval" => {
+            let reason = params.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+            let grant = params.get("grantRoot").and_then(|v| v.as_str()).unwrap_or("");
+            let detail = codex_detail(&[("原因：", reason), ("目录：", grant)], Some(&params));
+            register_permission(
+                warm,
+                "Codex 请求修改文件".into(),
+                "文件修改审批".into(),
+                detail,
+                codex_approval_choices(true),
+                move |picked| {
+                    let decision = match picked.as_deref() {
+                        Some("accept") => "accept",
+                        Some("accept_session") => "acceptForSession",
+                        _ => "decline",
+                    };
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"decision": decision},
+                    })
+                },
+            );
+            true
+        }
+        "execCommandApproval" => {
+            let command = match params.get("command") {
+                Some(serde_json::Value::Array(list)) => list
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                Some(serde_json::Value::String(text)) => text.clone(),
+                _ => String::new(),
+            };
+            let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            let reason = params.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+            let detail = codex_detail(
+                &[
+                    ("原因：", reason),
+                    ("命令：", &command),
+                    ("目录：", cwd),
+                ],
+                None,
+            );
+            register_permission(
+                warm,
+                "Codex 请求执行命令".into(),
+                "命令审批".into(),
+                detail,
+                codex_approval_choices(true),
+                move |picked| {
+                    let result = match picked.as_deref() {
+                        Some("accept") => serde_json::json!({"decision": "approved"}),
+                        Some("accept_session") => {
+                            serde_json::json!({"decision": "approved_for_session"})
+                        }
+                        _ => serde_json::json!({
+                            "decision": {"denied": {"rejection": "用户在 Log Trace 中拒绝了这次操作"}}
+                        }),
+                    };
+                    serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result})
+                },
+            );
+            true
+        }
+        "applyPatchApproval" => {
+            let files = params
+                .get("fileChanges")
+                .and_then(|v| v.as_object())
+                .map(|map| map.keys().cloned().collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default();
+            let reason = params.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+            let detail = codex_detail(&[("原因：", reason), ("文件：", &files)], None);
+            register_permission(
+                warm,
+                "Codex 请求修改文件".into(),
+                "文件修改审批".into(),
+                detail,
+                codex_approval_choices(true),
+                move |picked| {
+                    let result = match picked.as_deref() {
+                        Some("accept") => serde_json::json!({"decision": "approved"}),
+                        Some("accept_session") => {
+                            serde_json::json!({"decision": "approved_for_session"})
+                        }
+                        _ => serde_json::json!({
+                            "decision": {"denied": {"rejection": "用户在 Log Trace 中拒绝了这次修改"}}
+                        }),
+                    };
+                    serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result})
+                },
         .get("method")
         .and_then(|m| m.as_str())
         .unwrap_or("")
