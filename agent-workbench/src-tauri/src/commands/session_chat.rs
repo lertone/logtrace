@@ -6361,5 +6361,115 @@ mod model_tests {
         let text = "model_reasoning_effort = \"ultra\"\nmodel_provider = \"xiaoye\"\nmodel = \"gpt-6.3-astra\"\n[model_providers.x]\nmodel = \"ignored\"\n";
         assert_eq!(codex_config_model_from(text).as_deref(), Some("gpt-6.3-astra"));
         assert_eq!(codex_config_model_from("[x]\nmodel = \"ignored\"\n"), None);
+        assert_eq!(codex_config_reasoning_effort_from(text).as_deref(), Some("ultra"));
+        assert_eq!(
+            codex_config_reasoning_effort_from("[x]\nmodel_reasoning_effort = \"low\"\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn acp_config_parses_thinking_mode_and_permissions() {
+        let value = serde_json::json!({
+            "configOptions": [
+                {
+                    "id": "model",
+                    "currentValue": "sensenova-6.9-flash(openai)",
+                    "options": [{"value": "sensenova-6.9-flash(openai)", "name": "SenseNova"}]
+                },
+                {
+                    "id": "reasoning_effort",
+                    "name": "Reasoning effort",
+                    "category": "thought_level",
+                    "currentValue": "high",
+                    "options": [
+                        {"value": "low", "name": "Low"},
+                        {"value": "high", "name": "High", "description": "Apply to next request"}
+                    ]
+                },
+                {
+                    "id": "mode",
+                    "name": "Mode",
+                    "category": "mode",
+                    "currentValue": "plan",
+                    "options": [
+                        {"value": "plan", "name": "Plan"},
+                        {"value": "default", "name": "Default"}
+                    ]
+                },
+                {
+                    "id": "allow_all",
+                    "name": "Permissions",
+                    "category": "permissions",
+                    "currentValue": "off",
+                    "options": [
+                        {"value": "off", "name": "Manual"},
+                        {"value": "on", "name": "Allow All"}
+                    ]
+                },
+                {
+                    "id": "workflow_mode",
+                    "name": "Workflow mode",
+                    "currentValue": "off",
+                    "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}],
+                    "_meta": {"qwen.workflowMode": {"available": false}}
+                }
+            ]
+        });
+        let cfg = parse_acp_model_config(&value).expect("config options");
+        assert_eq!(cfg.current, "sensenova-6.9-flash(openai)");
+        assert_eq!(cfg.configs.len(), 3);
+        let effort = cfg.configs.iter().find(|c| c.id == "reasoning_effort").unwrap();
+        assert_eq!(effort.current, "high");
+        assert_eq!(effort.options.len(), 2);
+        assert_eq!(acp_config_kind(effort), "effort");
+        assert_eq!(acp_config_label(effort, "effort"), "思考强度");
+        let mode = cfg.configs.iter().find(|c| c.id == "mode").unwrap();
+        assert_eq!(acp_config_kind(mode), "mode");
+        assert_eq!(acp_config_label(mode, "mode"), "模式");
+        let perms = cfg.configs.iter().find(|c| c.id == "allow_all").unwrap();
+        assert_eq!(acp_config_label(perms, "select"), "工具权限");
+    }
+
+    #[test]
+    fn acp_modes_fallback_builds_mode_entry() {
+        let value = serde_json::json!({
+            "modes": {
+                "currentModeId": "yolo",
+                "availableModes": [
+                    {"id": "plan", "name": "Plan"},
+                    {"id": "yolo", "name": "YOLO"}
+                ]
+            },
+            "_meta": {
+                "models": {
+                    "currentModelId": "qwen3.8-flash",
+                    "availableModels": [{"id": "qwen3.8-flash", "name": "Qwen"}]
+                }
+            }
+        });
+        let cfg = parse_acp_model_config(&value).expect("iflow config");
+        let mode = cfg.configs.iter().find(|c| c.id == "mode").expect("mode entry");
+        assert_eq!(mode.current, "yolo");
+        assert_eq!(mode.options.len(), 2);
+        assert_eq!(mode.options[1].value, "yolo");
+    }
+
+    #[test]
+    fn merge_acp_config_keeps_unmentioned_options() {
+        let old = parse_acp_model_config(&serde_json::json!({
+            "configOptions": [
+                {"id": "model", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]},
+                {"id": "mode", "currentValue": "build", "options": [{"value": "build", "name": "Build"}, {"value": "plan", "name": "Plan"}]}
+            ]
+        }));
+        let new = parse_acp_model_config(&serde_json::json!({
+            "configOptions": [{"id": "model", "currentValue": "m2", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]}]
+        }));
+        let merged = merge_acp_config(old, new.expect("new model"));
+        assert_eq!(merged.current, "m2");
+        assert!(merged.configs.iter().any(|c| c.id == "mode" && c.current == "build"));
+    }
+
     }
 }
