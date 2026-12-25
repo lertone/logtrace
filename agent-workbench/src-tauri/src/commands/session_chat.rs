@@ -4512,6 +4512,116 @@ fn register_permission(
             .flatten();
         if let Ok(mut waiters) = permission_waiters().lock() {
             waiters.remove(&pending_id);
+        }
+        let reply = respond(picked);
+        let _ = warm_write(&warm_clone, &reply);
+        if let Some(app) = warm_clone.app.clone() {
+            use tauri::Emitter;
+            let _ = app.emit(
+                "chat-permission-done",
+                serde_json::json!({ "permissionId": pending_id }),
+            );
+        }
+    });
+}
+
+/// ACP 的 session/request_permission 审批。
+fn ask_permission(
+    warm: &Arc<WarmSession>,
+    request_id: serde_json::Value,
+    params: serde_json::Value,
+    options: Vec<serde_json::Value>,
+) {
+    // 工具名与参数摘要：前端弹窗第一行要让人一眼看出「要跑什么」。
+    let tool = params.get("toolCall").cloned().unwrap_or_else(|| params.clone());
+    let title = tool
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            tool.get("rawInput")
+                .and_then(|v| v.get("command"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| "工具调用".into());
+    let kind = tool
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let detail = tool
+        .get("rawInput")
+        .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_default()
+        .chars()
+        .take(1200)
+        .collect::<String>();
+    let choices: Vec<serde_json::Value> = options
+        .iter()
+        .filter_map(|option| {
+            let option_id = option.get("optionId").and_then(|v| v.as_str())?;
+            let kind = option.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let name = option
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(option_id);
+            Some(serde_json::json!({
+                "optionId": option_id,
+                "kind": kind,
+                "name": name,
+            }))
+        })
+        .collect();
+    register_permission(warm, title, kind, detail, choices, move |picked| {
+        let outcome = match picked {
+            Some(option_id) => serde_json::json!({"outcome": "selected", "optionId": option_id}),
+            None => serde_json::json!({"outcome": "cancelled"}),
+        };
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {"outcome": outcome},
+        })
+    });
+}
+
+/// Claude Code 的 can_use_tool 审批：回复 control_response，允许时原样放行工具输入。
+fn ask_claude_permission(warm: &Arc<WarmSession>, request_id: String, request: &serde_json::Value) {
+    let tool_name = request
+        .get("tool_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("工具");
+    let display = request
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(tool_name);
+    let title = format!("Claude 请求使用工具：{display}");
+    let kind = match request.get("tool_use_id").and_then(|v| v.as_str()) {
+        Some(id) if !id.trim().is_empty() => format!("{tool_name} · {id}"),
+        _ => tool_name.to_string(),
+    };
+    let mut detail = String::new();
+    if let Some(desc) = request
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        detail.push_str(desc);
+        detail.push_str("\n\n");
+    }
+    if let Some(input) = request.get("input") {
+        if let Ok(pretty) = serde_json::to_string_pretty(input) {
+            detail.push_str(&pretty);
+        }
+    }
+    let detail: String = detail.chars().take(1500).collect();
+    let suggestions = request
+        .get("permission_suggestions")
         .get("method")
         .and_then(|m| m.as_str())
         .unwrap_or("")
