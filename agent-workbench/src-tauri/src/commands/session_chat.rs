@@ -2710,6 +2710,116 @@ fn codex_approval_options() -> Vec<ModelOption> {
         ModelOption {
             value: "on-request".into(),
             label: "按需批准".into(),
+            description: "需要越权或联网时在对话里弹窗请你批准".into(),
+        },
+        ModelOption {
+            value: "untrusted".into(),
+            label: "不可信命令需批准".into(),
+            description: "只自动执行可信命令，其余弹窗询问".into(),
+        },
+        ModelOption {
+            value: "never".into(),
+            label: "不询问".into(),
+            description: "需要批准的命令直接拒绝".into(),
+        },
+    ]
+}
+
+fn codex_permission_option_info(sid: &str) -> SessionOptionInfo {
+    let options = codex_permission_mode_options();
+    let selected = option_pref("codex", sid, "permission_mode")
+        .filter(|value| options.iter().any(|option| option.value == *value))
+        .unwrap_or_else(|| "workspace-write".into());
+    SessionOptionInfo {
+        id: "permission_mode".into(),
+        label: "权限模式".into(),
+        kind: "mode".into(),
+        current: option_label(&options, &selected).unwrap_or_else(|| selected.clone()),
+        selected,
+        options,
+        note: String::new(),
+        editable: true,
+    }
+}
+
+fn codex_approval_option_info(sid: &str) -> SessionOptionInfo {
+    let options = codex_approval_options();
+    let selected = option_pref("codex", sid, "approval_policy")
+        .filter(|value| options.iter().any(|option| option.value == *value))
+        .unwrap_or_else(|| "on-request".into());
+    SessionOptionInfo {
+        id: "approval_policy".into(),
+        label: "审批策略".into(),
+        kind: "select".into(),
+        current: option_label(&options, &selected).unwrap_or_else(|| selected.clone()),
+        selected,
+        options,
+        note: String::new(),
+        editable: true,
+    }
+}
+
+fn codex_effective_approval_policy(session_id: &str, fresh: bool) -> String {
+    option_pref_for_spawn("codex", session_id, fresh, "approval_policy")
+        .filter(|value| matches!(value.as_str(), "on-request" | "untrusted" | "never"))
+        .unwrap_or_else(|| "on-request".into())
+}
+
+fn codex_effective_permission_mode(session_id: &str, fresh: bool, read_only: bool) -> String {
+    option_pref_for_spawn("codex", session_id, fresh, "permission_mode")
+        .filter(|value| {
+            matches!(
+                value.as_str(),
+                "workspace-write" | "read-only" | "danger-full-access"
+            )
+        })
+        .unwrap_or_else(|| if read_only { "read-only" } else { "workspace-write" }.into())
+}
+
+/// TurnStartParams.sandboxPolicy 的结构化写法，按轮下发即可即时切换权限模式。
+fn codex_sandbox_policy(mode: &str) -> serde_json::Value {
+    match mode {
+        "read-only" => serde_json::json!({"type": "readOnly", "networkAccess": false}),
+        "danger-full-access" => serde_json::json!({"type": "dangerFullAccess"}),
+        _ => serde_json::json!({
+            "type": "workspaceWrite",
+            "networkAccess": false,
+            "writableRoots": []
+        }),
+    }
+}
+
+fn codex_selected_model_value(
+    warm: Option<&WarmSession>,
+    sid: &str,
+    models: &[ModelOption],
+) -> String {
+    let pref = model_pref("codex", sid)
+        .filter(|value| models.is_empty() || models.iter().any(|m| m.value == *value));
+    if let Some(value) = pref {
+        return value;
+    }
+    let warm_model = warm
+        .and_then(|warm| warm.state.lock().ok().map(|state| state.current_model.clone()))
+        .unwrap_or_default();
+    if !warm_model.trim().is_empty() && (models.is_empty() || models.iter().any(|m| m.value == warm_model))
+    {
+        return warm_model;
+    }
+    if let Some(default) = codex_config_model() {
+        return default;
+    }
+    models
+        .first()
+        .map(|model| model.value.clone())
+        .unwrap_or_default()
+}
+
+fn codex_effort_option_info(
+    sid: &str,
+    efforts: Vec<ModelOption>,
+    default_effort: &str,
+) -> SessionOptionInfo {
 fn codex_model_list(warm: &WarmSession) -> Vec<ModelOption> {
     if let Ok(result) = warm_request(
         warm,
