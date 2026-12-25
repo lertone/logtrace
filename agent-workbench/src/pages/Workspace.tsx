@@ -133,6 +133,116 @@ export function Workspace({
   const [newOpen, setNewOpen] = useState(false);
   const [newProject, setNewProject] = useState("");
   const [newAgent, setNewAgent] = useState("claude-code");
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [catalog, setCatalog] = useState<CliCatalogItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogFilter, setCatalogFilter] = useState<"all" | "installed" | "available">("all");
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [installing, setInstalling] = useState<Record<string, boolean>>({});
+  const [installLog, setInstallLog] = useState<Record<string, string>>({});
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const refreshCatalog = useCallback(async (force = false) => {
+    setCatalogLoading(true);
+    try {
+      const list = await api.cliCatalog(force);
+      const items = Array.isArray(list) ? list : [];
+      setCatalog(items);
+      return items;
+    } catch {
+      // 浏览器 E2E / 旧后端没有该命令时退回空列表。
+      return [] as CliCatalogItem[];
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, []);
+
+  const installedCatalog = useMemo(
+    () => catalog.filter((item) => item.installed),
+    [catalog],
+  );
+  const loggedOutCount = useMemo(
+    () => installedCatalog.filter((item) => item.authState === "logged_out").length,
+    [installedCatalog],
+  );
+  // 登录状态默认收起：只在顶部留一行摘要，避免每次打开都被一整排「登录」吓到。
+  const [authStripOpen, setAuthStripOpen] = useState(false);
+
+  const agentOptions = useMemo(
+    () =>
+      CHAT_AGENTS.map((agent) => {
+        const item = catalog.find((entry) => entry.id === agent.id);
+        return {
+          id: agent.id,
+          label: item?.name ?? agent.label,
+          installed: item ? item.installed : true,
+        };
+      }).sort((a, b) => Number(b.installed) - Number(a.installed)),
+    [catalog],
+  );
+
+  const visibleCatalog = useMemo(() => {
+    const keyword = catalogQuery.trim().toLowerCase();
+    return catalog
+      .filter((item) => {
+        if (catalogFilter === "installed" && !item.installed) return false;
+        if (catalogFilter === "available" && item.installed) return false;
+        if (
+          keyword &&
+          !`${item.name} ${item.vendor} ${item.description} ${item.id}`
+            .toLowerCase()
+            .includes(keyword)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => Number(b.installed) - Number(a.installed));
+  }, [catalog, catalogFilter, catalogQuery]);
+
+  const installAgent = async (item: CliCatalogItem) => {
+    setInstalling((prev) => ({ ...prev, [item.id]: true }));
+    setInstallLog((prev) => ({
+      ...prev,
+      [item.id]: `准备安装 ${item.installPackage ?? item.name}…`,
+    }));
+    try {
+      const updated = await api.installCliAgent(item.id);
+      setCatalog((prev) => prev.map((entry) => (entry.id === item.id ? updated : entry)));
+      if (updated.installed) {
+        notify("ok", `${item.name} 已安装，可以直接新建对话`);
+        setNewAgent(item.id);
+      } else {
+        notify("info", `${item.name} 安装完成，但还没检测到命令，可点刷新重试`);
+      }
+      void load(true);
+    } catch (e) {
+      notify("error", errText(e));
+      setInstallLog((prev) => ({ ...prev, [item.id]: errText(e) }));
+    } finally {
+      setInstalling((prev) => ({ ...prev, [item.id]: false }));
+    }
+  };
+
+  const startChatWith = (item: CliCatalogItem) => {
+    if (!item.installed) {
+      notify("info", `${item.name} 尚未安装，请先一键安装`);
+      return;
+    }
+    setNewAgent(item.id);
+    setNewOpen(true);
+    setCatalogOpen(false);
+  };
+
+  /** 打开系统终端完成登录；不在应用内嵌终端，登录态交给 CLI 自己保存。 */
+  const loginAgent = async (item: CliCatalogItem) => {
+    try {
+      const command = await api.loginCliAgent(item.id);
+      notify("info", `已在终端执行 ${command}，按提示完成登录后点「重新检测」`);
+      setInstallLog((prev) => ({ ...prev, [item.id]: `已打开终端：${command}` }));
+    } catch (e) {
+      notify("error", errText(e));
+    }
 
   const load = useCallback(
     async (fresh = false) => {
