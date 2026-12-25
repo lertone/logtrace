@@ -1084,6 +1084,75 @@ export function Workspace({
                             disabled={Boolean(installing[item.id])}
                             onClick={() => void installAgent(item)}
                           >
+                            {installing[item.id] ? (
+                              <>
+                                <Loader2 size={12} className="spin" /> 安装中
+                              </>
+                            ) : (
+                              <>
+                                <Download size={12} /> 一键安装
+                              </>
+                            )}
+                          </button>
+                        ) : null}
+                        {!item.installed && item.installKind === "manual" ? (
+                          <button
+                            className="btn ghost sm"
+                            onClick={() => {
+                              if (item.docs) void api.openUrl(item.docs);
+                              else notify("info", item.loginHint);
+                            }}
+                          >
+                            <ExternalLink size={12} /> 安装文档
+                          </button>
+                        ) : null}
+                        {item.installed ? (
+                          <button className="btn sm" onClick={() => startChatWith(item)}>
+                            <MessageSquarePlus size={12} /> 新建对话
+                          </button>
+                        ) : null}
+                        {item.installed ? (
+                          <button
+                            className={`btn sm${item.authState === "logged_in" ? " ghost" : ""}`}
+                            title={item.loginHint || "在系统终端里完成登录"}
+                            onClick={() => void loginAgent(item)}
+                          >
+                            <LogIn size={12} />
+                            {item.authState === "logged_in" ? "重新登录" : "登录"}
+                          </button>
+                        ) : null}
+                        {item.installed && item.loginCommand ? (
+                          <button
+                            className="icon-btn"
+                            title={`复制登录命令：${item.loginCommand}`}
+                            onClick={() => void copyLoginCommand(item)}
+                          >
+                            <Copy size={13} />
+                          </button>
+                        ) : null}
+                        {item.docs ? (
+                          <button
+                            className="icon-btn"
+                            title="打开官方文档"
+                            onClick={() => void api.openUrl(item.docs!)}
+                          >
+                            <ExternalLink size={13} />
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                  {visibleCatalog.length === 0 ? (
+                    <p className="cli-empty">
+                      {catalogLoading ? "正在检测本机 CLI…" : "没有匹配的 CLI"}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
