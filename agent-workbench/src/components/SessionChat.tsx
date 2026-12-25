@@ -1021,6 +1021,30 @@ export function SessionChat({
       .toLowerCase()
       .includes(modelSearch);
   });
+  // 后端返回的 options 是实时结果；还没点开任何选择器时先用本地缓存显示上次选择。
+  const shownControls: SessionOptionInfo[] = modelInfo
+    ? (modelInfo.options ?? []).map((option) => ({
+        ...option,
+        current: option.current || controls[option.id]?.text || "默认",
+      }))
+    : Object.entries(controls).map(([id, meta]) => ({
+        id,
+        label: meta.label,
+        kind: meta.kind,
+        current: meta.text || "默认",
+        selected: "",
+        options: [],
+        note: "",
+        editable: false,
+      }));
+  const activeOption = modelInfo?.options?.find((option) => option.id === optionOpen) ?? null;
+  const optionSearch = optionQuery.trim().toLowerCase();
+  const filteredOptionValues = (activeOption?.options ?? []).filter((option) => {
+    if (!optionSearch) return true;
+    return `${option.label} ${option.value} ${option.description ?? ""}`
+      .toLowerCase()
+      .includes(optionSearch);
+  });
 
   useEffect(() => {
     if (!thinking) {
@@ -1091,7 +1115,7 @@ export function SessionChat({
         setHistory((prev) => [...prev, { role: "assistant", text: EMPTY_REPLY_HINT }]);
       }
       if (remotePollRef.current?.runId === remoteRunId) remotePollRef.current = null;
-      onDoneRef.current?.(sessionOut);
+      onDoneRef.current?.(sessionOut, agentId);
     };
     const step = async () => {
       if (cancelled) return;
@@ -1163,6 +1187,7 @@ export function SessionChat({
     () => () => {
       remotePollRef.current?.cancel();
       remotePollRef.current = null;
+      cancelScheduledStream();
     },
     [],
   );
@@ -1233,6 +1258,20 @@ export function SessionChat({
       }
     } catch (e) {
       notify("error", errText(e));
+    }
+  };
+
+  /** 回应 Agent 的工具审批：把选中的 optionId 回给后端，由它转给 CLI。 */
+  const answerPermission = async (optionId: string) => {
+    if (!permission || permissionBusy) return;
+    setPermissionBusy(optionId);
+    try {
+      await api.resolveChatPermission(permission.permissionId, optionId);
+      setPermission(null);
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setPermissionBusy("");
     }
   };
 
@@ -1315,7 +1354,9 @@ export function SessionChat({
         <header className="chat-head">
           <AgentIcon id={session.agentId} name={session.agent} size={30} />
           <div className="chat-head-main">
-            <strong title={session.title}>{prettyTitle(session.title)}</strong>
+            <strong title={displayTitle || session.title}>
+              {displayTitle || prettyTitle(session.title)}
+            </strong>
             <span className="chat-head-sub">
               {session.agent}
               {session.project ? ` · ${session.project}` : ""}
@@ -1328,8 +1369,15 @@ export function SessionChat({
           </div>
           <button
             className={`chip${readOnly ? " accent" : " muted"}`}
-            onClick={() => setReadOnly((value) => !value)}
-            title={readOnly ? "当前只读：不改文件、不跑命令" : "当前可改文件；命令仍需批准，-p 模式下会被拒绝"}
+            onClick={() => void toggleReadOnly()}
+            disabled={Boolean(busy || remoteRun)}
+            title={
+              permissionControl
+                ? `当前权限模式：${permissionControl.current}（点击快速切换）`
+                : readOnly
+                  ? "当前只读：不改文件、不跑命令"
+                  : "当前可改文件；命令仍需批准"
+            }
           >
             <Lock size={11} /> {readOnly ? "只读" : "可改文件"}
           </button>
@@ -1356,16 +1404,27 @@ export function SessionChat({
                 : "这个会话还没有可显示的消息，发一句试试。"}
             </div>
           ) : (
-            history.map((message, index) => (
-              <ChatHistoryRow
-                key={`${message.role}-${index}`}
-                message={message}
-                agentId={session.agentId}
-                agent={session.agent}
-                cwd={session.cwd}
-                notify={notify}
-              />
-            ))
+            <>
+              {visibleStart > 0 ? (
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={loadEarlier}
+                >
+                  加载更早消息（还有 {visibleStart} 条）
+                </button>
+              ) : null}
+              {visibleHistory.map((message, index) => (
+                <ChatHistoryRow
+                  key={`${message.role}-${visibleStart + index}`}
+                  message={message}
+                  agentId={session.agentId}
+                  agent={session.agent}
+                  cwd={session.cwd}
+                  notify={notify}
+                />
+              ))}
+            </>
           )}
 
           {showRemotePrompt && (
