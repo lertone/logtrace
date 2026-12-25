@@ -108,3 +108,113 @@ fn build_index() -> SearchIndex {
         let text: String = text.chars().take(MAX_TEXT_CHARS).collect();
         next.push(IndexedSession {
             agent_id: session.agent_id.clone(),
+            agent: session.agent.clone(),
+            session_id: session.id.clone(),
+            title: session.title.clone(),
+            project: session.project.clone(),
+            updated_at: session.updated_at.clone(),
+            stamp,
+            text,
+        });
+    }
+    SearchIndex { sessions: next }
+}
+
+/// 用会话的更新时间 + 条数当版本戳：这两个变了正文才可能变。
+fn session_stamp(session: &crate::models::AgentSession) -> String {
+    format!("{}|{}", session.updated_at, session.message_count)
+}
+
+fn key(agent_id: &str, session_id: &str) -> String {
+    format!("{agent_id}:{session_id}")
+}
+
+fn searchable_index() -> SearchIndex {
+    if let Ok(guard) = memory_index().lock() {
+        if let Some((at, index)) = guard.as_ref() {
+            if at.elapsed() < Duration::from_secs(INDEX_TTL_SECS) {
+                return SearchIndex {
+                    sessions: index.sessions.clone(),
+                };
+            }
+        }
+    }
+    let index = build_index();
+    save_index(&index);
+    if let Ok(mut guard) = memory_index().lock() {
+        *guard = Some((Instant::now(), SearchIndex {
+            sessions: index.sessions.clone(),
+        }));
+    }
+    index
+}
+
+/// 命中位置前后各取一段做预览，保留可读上下文。
+fn snippet_around(text: &str, needle: &str) -> String {
+    let lower = text.to_lowercase();
+    let Some(pos) = lower.find(needle) else {
+        return text.chars().take(120).collect();
+    };
+    let chars: Vec<char> = text.chars().collect();
+    // 字节位置换算成字符位置，避免切断中文。
+    let char_pos = lower[..pos].chars().count();
+    let start = char_pos.saturating_sub(40);
+    let end = (char_pos + needle.chars().count() + 80).min(chars.len());
+    let mut out: String = chars[start..end].iter().collect();
+    out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if start > 0 {
+        out.insert(0, '…');
+    }
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// 在会话正文里搜关键字。多个关键字按空格分开，需要全部命中。
+#[tauri::command]
+pub async fn search_chat_text(query: String, limit: Option<usize>) -> Vec<ChatSearchHit> {
+    let raw = query.trim().to_lowercase();
+    if raw.chars().count() < 2 {
+        return Vec::new();
+    }
+    let terms: Vec<String> = raw.split_whitespace().map(|s| s.to_string()).collect();
+    let max = limit.unwrap_or(30).min(100);
+    tauri::async_runtime::spawn_blocking(move || {
+        let index = searchable_index();
+        let mut hits = Vec::new();
+        for item in index.sessions {
+            let lower = item.text.to_lowercase();
+            let title_lower = item.title.to_lowercase();
+            // 标题命中但正文没有的情况也算一条，附上标题。
+            let body_matches = terms.iter().all(|term| lower.contains(term));
+            let title_hits = terms.iter().all(|term| title_lower.contains(term));
+            if !body_matches && !title_hits {
+                continue;
+            }
+            let matches = terms
+                .iter()
+                .map(|term| lower.matches(term.as_str()).count())
+                .sum::<usize>()
+                .max(1);
+            let snippet = if body_matches {
+                snippet_around(&item.text, &terms[0])
+            } else {
+                item.title.clone()
+            };
+            hits.push(ChatSearchHit {
+                agent: item.agent,
+                agent_id: item.agent_id,
+                session_id: item.session_id,
+                title: item.title,
+                project: item.project,
+                updated_at: item.updated_at,
+                snippet,
+                matches,
+            });
+        }
+        // 命中次数多的优先，其次按更新时间。
+        hits.sort_by(|a, b| {
+            b.matches
+                .cmp(&a.matches)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
