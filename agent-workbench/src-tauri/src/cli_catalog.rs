@@ -218,3 +218,113 @@ fn probe_command(target: &std::path::Path, kind: crate::commands::CliKind) -> Co
         .env("GH_PROMPT_DISABLED", "1")
         .env("BROWSER", "none")
         .env("NO_BROWSER", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(NO_WINDOW_FLAGS);
+    }
+    cmd
+}
+
+/// 超时后杀掉整棵进程树：只 kill 父进程会留下 CLI 自己拉起的登录子进程。
+fn kill_probe_tree(child: &mut std::process::Child) {
+    let pid = child.id().to_string();
+    if !crate::platform::kill_process_tree(&pid) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+/// 探测结果落盘缓存：打开工作台直接读缓存，不再逐个起 CLI 探测；
+/// 需要最新版本/登录状态时由用户点「重新检测」显式触发。
+#[derive(Serialize, Deserialize)]
+struct DiskCatalogCache {
+    updated_at: u64,
+    items: Vec<CliCatalogItem>,
+}
+
+fn disk_cache_file() -> std::path::PathBuf {
+    crate::paths::ledger_home().join("cli-catalog-cache.json")
+}
+
+fn read_disk_cache() -> Option<DiskCatalogCache> {
+    let text = std::fs::read_to_string(disk_cache_file()).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_disk_cache(items: &[CliCatalogItem]) {
+    let payload = DiskCatalogCache {
+        updated_at: now_secs(),
+        items: items.to_vec(),
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        let _ = std::fs::create_dir_all(crate::paths::ledger_home());
+        let _ = std::fs::write(disk_cache_file(), text);
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn probe_version(def: &CatalogDef) -> (Option<String>, Option<String>) {
+    let Some((_, target, kind)) = crate::commands::resolve_cli_any(def.binaries) else {
+        return (None, None);
+    };
+    let path = target.to_string_lossy().into_owned();
+    let mut cmd = probe_command(&target, kind);
+    cmd.arg("--version");
+    let Ok(mut child) = cmd.spawn() else {
+        return (Some(path), None);
+    };
+    let started = Instant::now();
+    let mut status = None;
+    while started.elapsed() < Duration::from_secs(3) {
+        match child.try_wait() {
+            Ok(Some(code)) => {
+                status = Some(code);
+                break;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+            Err(_) => break,
+        }
+    }
+    if status.is_none() {
+        kill_probe_tree(&mut child);
+        return (Some(path), None);
+    }
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut err = String::new();
+        let _ = stderr.read_to_string(&mut err);
+        if out.trim().is_empty() {
+            out = err;
+        }
+    }
+    let version = out
+        .lines()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(80).collect::<String>());
+    (Some(path), version)
+}
+
+fn run_cli_text(def: &CatalogDef, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
+    let (_, target, kind) = crate::commands::resolve_cli_any(def.binaries)?;
+    let mut cmd = probe_command(&target, kind);
+    cmd.args(args);
+    let mut child = cmd.spawn().ok()?;
+    let started = Instant::now();
+    let mut status = None;
+    while started.elapsed() < timeout {
+        match child.try_wait() {
+            Ok(Some(code)) => {
+                status = Some(code);
+                break;
+            }
