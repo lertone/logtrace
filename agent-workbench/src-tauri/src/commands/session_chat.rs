@@ -6471,5 +6471,115 @@ mod model_tests {
         assert!(merged.configs.iter().any(|c| c.id == "mode" && c.current == "build"));
     }
 
+    #[test]
+    fn codex_effort_options_parse_response_and_cache() {
+        let value = serde_json::json!({
+            "data": [
+                {
+                    "id": "gpt-5.2",
+                    "defaultReasoningEffort": "medium",
+                    "supportedReasoningEfforts": [
+                        {"reasoningEffort": "low", "description": "Fast"},
+                        {"reasoningEffort": "high", "description": "Deep"}
+                    ]
+                }
+            ]
+        });
+        let (options, default) = parse_codex_effort_options(&value, "gpt-5.2");
+        assert_eq!(default, "medium");
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[1].value, "high");
+        assert_eq!(options[1].label, "高");
+        assert_eq!(options[1].description, "Deep");
+        let (none, _) = parse_codex_effort_options(&value, "missing");
+        assert!(none.is_empty());
+
+        let cache = serde_json::json!({
+            "models": [{
+                "slug": "gpt-6.3-astra",
+                "default_reasoning_level": "low",
+                "supported_reasoning_levels": [
+                    {"effort": "low", "description": "Fast"},
+                    {"effort": "ultra", "description": "Delegate"}
+                ]
+            }]
+        })
+        .to_string();
+        let (cached, cached_default) = parse_codex_cached_effort_options(&cache, "gpt-6.3-astra");
+        assert_eq!(cached_default, "low");
+        assert_eq!(cached.len(), 2);
+        assert_eq!(cached[1].value, "ultra");
+        assert_eq!(cached[1].label, "超高");
+    }
+
+    #[test]
+    fn claude_extra_args_map_effort_and_subagent() {
+        assert_eq!(
+            claude_extra_args(Some("high"), false),
+            vec!["--effort".to_string(), "high".to_string()]
+        );
+        assert_eq!(
+            claude_extra_args(Some(""), true),
+            vec!["--disallowedTools".to_string(), "Agent".to_string()]
+        );
+        assert!(claude_extra_args(None, false).is_empty());
+        assert!(codex_feature_args(false).is_empty());
+        assert_eq!(
+            codex_feature_args(true),
+            vec![
+                "-c".to_string(),
+                "features.multi_agent=false".to_string(),
+                "-c".to_string(),
+                "features.multi_agent_v2=false".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn permission_and_approval_options_cover_native_modes() {
+        let claude = claude_permission_options();
+        for value in ["manual", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"] {
+            assert!(claude.iter().any(|o| o.value == value), "missing Claude mode {value}");
+        }
+        let codex_modes = codex_permission_mode_options();
+        assert!(codex_modes.iter().any(|o| o.value == "workspace-write"));
+        assert!(codex_modes.iter().any(|o| o.value == "read-only"));
+        assert!(codex_modes.iter().any(|o| o.value == "danger-full-access"));
+        let approvals = codex_approval_options();
+        assert!(approvals.iter().any(|o| o.value == "on-request"));
+        assert!(approvals.iter().any(|o| o.value == "never"));
+        assert_eq!(codex_sandbox_policy("read-only")["type"], "readOnly");
+        assert_eq!(codex_sandbox_policy("workspace-write")["type"], "workspaceWrite");
+        assert_eq!(codex_sandbox_policy("danger-full-access")["type"], "dangerFullAccess");
+    }
+
+    #[test]
+    fn session_alias_strips_control_chars_and_trims() {
+        assert_eq!(normalize_session_alias("  改名后的\n标题\t "), "改名后的标题");
+        assert_eq!(normalize_session_alias(""), "");
+        let long = "字".repeat(200);
+        assert_eq!(normalize_session_alias(&long).chars().count(), 120);
+    }
+
+    #[test]
+    fn draft_option_preferences_move_to_real_session() {
+        let mut map = HashMap::new();
+        map.insert("claude-code||effort".to_string(), "high".to_string());
+        map.insert("claude-code||subagent".to_string(), "off".to_string());
+        map.insert("codex|real|effort".to_string(), "low".to_string());
+        move_draft_option_prefs_in_map(&mut map, "claude-code", "sess-1");
+        assert_eq!(
+            map.get("claude-code|sess-1|effort").map(String::as_str),
+            Some("high")
+        );
+        assert_eq!(
+            map.get("claude-code|sess-1|subagent").map(String::as_str),
+            Some("off")
+        );
+        assert!(!map.contains_key("claude-code||effort"));
+        assert!(!map.contains_key("claude-code||subagent"));
+        // 已有真实会话偏好不被草稿覆盖。
+        map.insert("codex||effort".to_string(), "high".to_string());
+        move_draft_option_prefs_in_map(&mut map, "codex", "real");
     }
 }
