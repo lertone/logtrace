@@ -1630,39 +1630,99 @@ fn valid_option_value(value: &str) -> bool {
 
 fn parse_model_options(items: Option<&Vec<serde_json::Value>>) -> Vec<ModelOption> {
     let mut options: Vec<ModelOption> = Vec::new();
-    if let Some(items) = model_opt.get("options").and_then(|v| v.as_array()) {
-        for item in items {
-            let value = item
-                .get("value")
+    for item in items.into_iter().flatten() {
+        let value = item
+            .get("value")
+            .or_else(|| item.get("modelId"))
+            .or_else(|| item.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if value.is_empty() {
+            continue;
+        }
+        let label = item
+            .get("name")
+            .or_else(|| item.get("displayName"))
+            .or_else(|| item.get("label"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| value.clone());
+        let description = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if let Some(existing) = options.iter_mut().find(|o| o.value == value) {
+            if existing.description.is_empty() && !description.is_empty() {
+                existing.description = description;
+            }
+            continue;
+        }
+        options.push(ModelOption {
+            value,
+            label,
+            description,
+        });
+    }
+    options
+}
+
+/// ACP 选项的 `_meta` 若明确标了 available=false（例如 Qwen 当前供应商不支持 workflow），
+/// 就不放进界面，避免用户点了才发现不可用。
+fn acp_option_unavailable(opt: &serde_json::Value) -> bool {
+    opt.get("_meta")
+        .and_then(|meta| meta.as_object())
+        .map(|map| {
+            map.values()
+                .any(|value| value.get("available").and_then(|v| v.as_bool()) == Some(false))
+        })
+        .unwrap_or(false)
+}
+
+/// 解析 ACP 返回里除模型外的配置项（模式、思考强度、权限等）。
+/// OpenCode/Copilot/Qwen/Kimi 走 `configOptions`；iFlow 只返回 `modes`，这里一并补成 mode 选项。
+fn parse_acp_config_entries(result: &serde_json::Value) -> Vec<AcpConfigEntry> {
+    let mut out = Vec::new();
+    if let Some(items) = result.get("configOptions").and_then(|v| v.as_array()) {
+        for opt in items {
+            let id = opt
+                .get("id")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            if value.is_empty() {
+            if id.is_empty() || id == "model" || acp_option_unavailable(opt) {
                 continue;
             }
-            let label = item
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| value.clone());
-            let description = item
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if let Some(existing) = options.iter_mut().find(|o| o.value == value) {
-                if existing.description.is_empty() && !description.is_empty() {
-                    existing.description = description;
-                }
+            let options = parse_model_options(opt.get("options").and_then(|v| v.as_array()));
+            if options.is_empty() {
                 continue;
             }
-            options.push(ModelOption {
-                value,
-                label,
-                description,
+            out.push(AcpConfigEntry {
+                id,
+                name: opt
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+                category: opt
+                    .get("category")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+                current: opt
+                    .get("currentValue")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+                options,
             });
         }
     }
