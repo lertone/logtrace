@@ -3079,7 +3079,24 @@ fn codex_models_info(
         models: models.to_vec(),
         note: String::new(),
         editable: !models.is_empty(),
+        options: vec![
+            codex_permission_option_info(sid),
+            codex_approval_option_info(sid),
+            codex_effort_option_info(sid, efforts, default_effort),
+            subagent_option_info("codex", sid),
+        ],
     }
+}
+
+/// 收集 Codex 的模型列表 + 当前模型对应的思考强度；没有常驻进程时只读本地缓存。
+fn codex_full_info(
+    warm: Option<&WarmSession>,
+    sid: &str,
+    models: Vec<ModelOption>,
+) -> SessionModelInfo {
+    let selected_model = codex_selected_model_value(warm, sid, &models);
+    let (efforts, default_effort) = codex_effort_options(warm, &selected_model);
+    codex_models_info(warm, sid, &models, efforts, &default_effort)
 }
 
 /// OpenCode 把模型调用错误只写进自己的日志（ACP 通道什么都不发）。这里记录
@@ -3140,6 +3157,41 @@ fn opencode_new_stream_error(mark: u64, session_id: &str) -> Option<String> {
     parse_opencode_stream_error(&String::from_utf8_lossy(&bytes), session_id)
 }
 
+fn acp_config_kind(entry: &AcpConfigEntry) -> String {
+    if entry.category == "thought_level"
+        || matches!(
+            entry.id.as_str(),
+            "reasoning_effort" | "thinking" | "thinkingEffort" | "effort" | "thought_level"
+        )
+    {
+        "effort".into()
+    } else if entry.id.eq_ignore_ascii_case("mode") || entry.category == "mode" {
+        "mode".into()
+    } else {
+        "select".into()
+    }
+}
+
+fn acp_config_label(entry: &AcpConfigEntry, kind: &str) -> String {
+    match kind {
+        "effort" => "思考强度".into(),
+        "mode" => "模式".into(),
+        _ => match entry.id.as_str() {
+            "allow_all" | "_permissions" | "permissionMode" => "工具权限".into(),
+            "workflow_mode" => "工作流".into(),
+            "contextWindow" => "上下文窗口".into(),
+            _ => {
+                let name = entry.name.trim();
+                if name.is_empty() {
+                    entry.id.clone()
+                } else {
+                    name.to_string()
+                }
+            }
+        },
+    }
+}
+
 fn acp_models_info(warm: &WarmSession, agent_id: &str, sid: &str) -> SessionModelInfo {
     let cfg = warm
         .acp_model
@@ -3180,6 +3232,33 @@ fn acp_models_info(warm: &WarmSession, agent_id: &str, sid: &str) -> SessionMode
     } else {
         String::new()
     };
+    let options = cfg
+        .configs
+        .iter()
+        .filter(|entry| !entry.options.is_empty())
+        .map(|entry| {
+            let kind = acp_config_kind(entry);
+            let label = acp_config_label(entry, &kind);
+            let selected = entry.current.trim().to_string();
+            let current = option_label(&entry.options, &selected).unwrap_or_else(|| {
+                if selected.is_empty() {
+                    "默认".into()
+                } else {
+                    selected.clone()
+                }
+            });
+            SessionOptionInfo {
+                id: entry.id.clone(),
+                label,
+                kind,
+                current,
+                selected,
+                options: entry.options.clone(),
+                note: String::new(),
+                editable: true,
+            }
+        })
+        .collect();
     SessionModelInfo {
         agent_id: agent_id.to_string(),
         current,
@@ -3187,6 +3266,7 @@ fn acp_models_info(warm: &WarmSession, agent_id: &str, sid: &str) -> SessionMode
         models,
         note,
         editable: true,
+        options,
     }
 }
 
