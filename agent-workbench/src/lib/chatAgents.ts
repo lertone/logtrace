@@ -14,6 +14,16 @@ export const CHAT_AGENTS: ChatAgent[] = [
   { id: "cursor", label: "Cursor CLI" },
   { id: "kimi-cli", label: "Kimi CLI" },
   { id: "iflow", label: "iFlow CLI" },
+  { id: "doubao", label: "豆包 CLI" },
+  { id: "minimax-code", label: "MiniMax Code" },
+  { id: "qoder-cli", label: "Qoder CLI" },
+  { id: "codebuddy-code", label: "CodeBuddy Code" },
+  { id: "trae-cli", label: "Trae CLI" },
+  { id: "cline", label: "Cline CLI" },
+  { id: "kilo-code", label: "Kilo Code CLI" },
+  { id: "auggie", label: "Augment Code (Auggie)" },
+  { id: "goose", label: "Goose" },
+  { id: "openhands", label: "OpenHands" },
 ];
 
 export const CHAT_AGENT_IDS = new Set(CHAT_AGENTS.map((agent) => agent.id));

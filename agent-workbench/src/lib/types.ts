@@ -169,6 +169,32 @@ export interface DetectedAgent {
   description: string;
 }
 
+/** 工作台「发现 / 安装 CLI」目录条目。 */
+export interface CliCatalogItem {
+  id: string;
+  name: string;
+  vendor: string;
+  region: string;
+  description: string;
+  chat: boolean;
+  installed: boolean;
+  path: string | null;
+  version: string | null;
+  installKind: "npm" | "manual" | null;
+  installPackage: string | null;
+  loginHint: string;
+  loginCommand: string | null;
+  authState: "logged_in" | "logged_out" | "unknown";
+  authDetail: string;
+  docs: string | null;
+}
+
+export interface CliInstallProgress {
+  id: string;
+  stage: "running" | "done" | "error";
+  message: string;
+}
+
 export interface ProposalView {
   id: string;
   project: string;
@@ -526,6 +552,29 @@ export interface SearchHit {
   entryId?: string;
 }
 
+/** Agent 请求工具审批：用户在对话页里点「允许 / 拒绝」。 */
+export interface ChatPermissionRequest {
+  permissionId: string;
+  agentId: string;
+  sessionId: string;
+  title: string;
+  kind: string;
+  detail: string;
+  options: { optionId: string; kind: string; name: string }[];
+}
+
+/** 会话正文检索命中。 */
+export interface ChatSearchHit {
+  agentId: string;
+  agent: string;
+  sessionId: string;
+  title: string;
+  project: string;
+  updatedAt: string;
+  snippet: string;
+  matches: number;
+}
+
 export interface AgentSession {
   id: string;
   agentId: string;
@@ -560,6 +609,18 @@ export interface ModelOption {
   description?: string;
 }
 
+/** 模型之外的原生会话选项：思考强度、子 Agent、ACP 模式/权限等。 */
+export interface SessionOptionInfo {
+  id: string;
+  label: string;
+  kind: "effort" | "subagent" | "mode" | "select" | string;
+  current: string;
+  selected: string;
+  options: ModelOption[];
+  note?: string;
+  editable?: boolean;
+}
+
 export interface SessionModelInfo {
   agentId: string;
   current: string;
@@ -567,6 +628,7 @@ export interface SessionModelInfo {
   models: ModelOption[];
   note?: string;
   editable?: boolean;
+  options?: SessionOptionInfo[];
 }
 
 export interface AppUpdate {
@@ -598,6 +660,29 @@ export interface Snapshot {
   chatRuns?: ChatRunView[];
   /// 对话事件版本号：变化说明有会话产生了新回复。
   chatRevision?: number;
+  /// 电脑与手机共享的会话改名 / 移除元数据，键为 `agentId|sessionId`。
+  chatSessionMeta?: Record<string, ChatSessionMeta>;
+  /// 最近的任务完成/失败通知事件（按时间升序）。
+  notifications?: AppNotification[];
+}
+
+/** 任务结束/失败等共享通知事件；手机端按 id 去重后弹系统通知。 */
+export interface AppNotification {
+  id: string;
+  kind: "chat_done" | "chat_failed" | "todo_done" | "todo_failed" | string;
+  title: string;
+  body: string;
+  createdAt?: string;
+  agentId?: string;
+  sessionId?: string;
+  url?: string;
+}
+
+/** 会话改名、从两端列表移除等共享元数据（不删除 CLI 原始会话文件）。 */
+export interface ChatSessionMeta {
+  alias: string;
+  hidden: boolean;
+  updatedAt: string;
 }
 
 /// 正在流式回复的会话；退出对话窗口后仍可在列表里看到状态。
