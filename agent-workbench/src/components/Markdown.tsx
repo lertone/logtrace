@@ -160,6 +160,100 @@ function inlineNodes(text: string): ReactNode[] {
   });
 }
 
+function blockValueEqual(a: Block, b: Block): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "divider" || b.kind === "divider") return true;
+  if (a.kind === "heading" && b.kind === "heading") {
+    return a.level === b.level && a.text === b.text;
+  }
+  if (a.kind === "code" && b.kind === "code") {
+    return a.text === b.text && a.lang === b.lang;
+  }
+  if (a.kind === "list" && b.kind === "list") {
+    return (
+      a.ordered === b.ordered &&
+      a.index === b.index &&
+      a.text === b.text &&
+      a.depth === b.depth
+    );
+  }
+  if (a.kind === "quote" && b.kind === "quote") return a.text === b.text;
+  if (a.kind === "table" && b.kind === "table") {
+    if (a.rows.length !== b.rows.length) return false;
+    for (let i = 0; i < a.rows.length; i += 1) {
+      const rowA = a.rows[i];
+      const rowB = b.rows[i];
+      if (rowA.length !== rowB.length) return false;
+      for (let j = 0; j < rowA.length; j += 1) {
+        if (rowA[j] !== rowB[j]) return false;
+      }
+    }
+    return true;
+  }
+  if (a.kind === "paragraph" && b.kind === "paragraph") return a.text === b.text;
+  return false;
+}
+
+/** 单块渲染：流式追加时已稳定的块直接复用，只有正在生长的最后一块重算。 */
+const MarkdownBlock = memo(
+  function MarkdownBlock({ block }: { block: Block }) {
+    if (block.kind === "heading") {
+      const Tag = (`h${Math.min(6, block.level + 2)}`) as "h3";
+      return (
+        <Tag className={`md-heading md-h${block.level}`}>
+          {inlineNodes(block.text)}
+        </Tag>
+      );
+    }
+    if (block.kind === "divider") return <hr className="md-hr" />;
+    if (block.kind === "code") {
+      return (
+        <pre className="md-code">
+          <code>{block.text || " "}</code>
+        </pre>
+      );
+    }
+    if (block.kind === "quote") {
+      return <blockquote className="md-quote">{inlineNodes(block.text)}</blockquote>;
+    }
+    if (block.kind === "table") {
+      return (
+        <div className="md-table-wrap">
+          <table className="md-table">
+            <tbody>
+              {block.rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {row.map((cell, cellIndex) =>
+                    rowIndex === 0 ? (
+                      <th key={cellIndex}>{inlineNodes(cell)}</th>
+                    ) : (
+                      <td key={cellIndex}>{inlineNodes(cell)}</td>
+                    ),
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+    if (block.kind === "list") {
+      const Tag = block.ordered ? "ol" : "ul";
+      return (
+        <Tag
+          className="md-list"
+          start={block.ordered ? Number(block.index) || 1 : undefined}
+          style={{ marginLeft: block.depth * 14 }}
+        >
+          <li>{inlineNodes(block.text)}</li>
+        </Tag>
+      );
+    }
+    return <p className="md-paragraph">{inlineNodes(block.text)}</p>;
+  },
+  (prev, next) => blockValueEqual(prev.block, next.block),
+);
+
 /**
  * 桌面端 Markdown：标题、列表、引用、代码块、表格与行内样式。
  * 不引入第三方解析器，保持渲染轻量。
