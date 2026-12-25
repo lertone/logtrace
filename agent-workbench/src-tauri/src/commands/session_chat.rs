@@ -2179,6 +2179,75 @@ fn claude_permission_option_info(sid: &str) -> SessionOptionInfo {
         note: String::new(),
         editable: true,
     }
+}
+
+fn claude_effort_option_info(sid: &str) -> SessionOptionInfo {
+    let options = claude_effort_options();
+    let selected = option_pref("claude-code", sid, "effort")
+        .filter(|value| options.iter().any(|option| option.value == *value))
+        .unwrap_or_default();
+    let current = if selected.is_empty() {
+        "默认".into()
+    } else {
+        option_label(&options, &selected).unwrap_or_else(|| selected.clone())
+    };
+    SessionOptionInfo {
+        id: "effort".into(),
+        label: "思考强度".into(),
+        kind: "effort".into(),
+        current,
+        selected,
+        options,
+        note: String::new(),
+        editable: true,
+    }
+}
+
+fn subagent_option_info(agent_id: &str, sid: &str) -> SessionOptionInfo {
+    let options = subagent_toggle_options();
+    let selected = option_pref(agent_id, sid, "subagent")
+        .filter(|value| options.iter().any(|option| option.value == *value))
+        .unwrap_or_else(|| "on".into());
+    SessionOptionInfo {
+        id: "subagent".into(),
+        label: "子 Agent".into(),
+        kind: "subagent".into(),
+        current: option_label(&options, &selected).unwrap_or_else(|| selected.clone()),
+        selected,
+        options,
+        note: String::new(),
+        editable: true,
+    }
+}
+
+/// Claude 的 --effort / --disallowedTools 只能启动时传入，改完重启空闲进程即可。
+fn claude_extra_args(effort: Option<&str>, subagent_off: bool) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(level) = effort.map(str::trim).filter(|value| !value.is_empty()) {
+        args.push("--effort".into());
+        args.push(level.to_string());
+    }
+    if subagent_off {
+        args.push("--disallowedTools".into());
+        args.push("Agent".into());
+    }
+    args
+}
+
+/// Codex 的子 Agent 开关通过 features.multi_agent / multi_agent_v2 启动参数控制。
+fn codex_feature_args(subagent_off: bool) -> Vec<String> {
+    if subagent_off {
+        vec![
+            "-c".into(),
+            "features.multi_agent=false".into(),
+            "-c".into(),
+            "features.multi_agent_v2=false".into(),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
 fn claude_models_info(warm: Option<&WarmSession>, sid: &str) -> SessionModelInfo {
     let (models, default_model) = claude_model_options();
     let pref = model_pref("claude-code", sid).filter(|p| models.iter().any(|m| m.value == *p));
@@ -2211,6 +2280,11 @@ fn claude_models_info(warm: Option<&WarmSession>, sid: &str) -> SessionModelInfo
         models,
         note: String::new(),
         editable: true,
+        options: vec![
+            claude_permission_option_info(sid),
+            claude_effort_option_info(sid),
+            subagent_option_info("claude-code", sid),
+        ],
     }
 }
 
