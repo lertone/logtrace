@@ -367,13 +367,19 @@ export function SessionChat({
     }
   };
   const scheduleStream = () => {
-    if (flushRef.current) return;
-    flushRef.current = true;
-    requestAnimationFrame(() => {
-      flushRef.current = false;
-      setStreamText(streamRef.current);
-    });
+    if (flushTimerRef.current !== null || flushRafRef.current !== null) return;
+    flushTimerRef.current = window.setTimeout(() => {
+      flushTimerRef.current = null;
+      flushRafRef.current = requestAnimationFrame(() => {
+        flushRafRef.current = null;
+        setStreamText(streamRef.current);
+      });
+    }, 48);
   };
+  // 历史窗口化：默认只挂最近 80 条，向上每次多展开 120 条。
+  const [visibleCount, setVisibleCount] = useState(80);
+  const historyAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  const roRafRef = useRef<number | null>(null);
   const startedRef = useRef(0);
   // 另一端起跑的回复：按 runId 轮询完整事件流，不再只依赖快照里的 200 字预览。
   const remotePollRef = useRef<{ runId: string; cancel: () => void } | null>(null);
@@ -410,7 +416,11 @@ export function SessionChat({
           .getSessionMessages(agentId, sid, source, 400)
           .then((list) => {
             if (reloadKeyRef.current !== token || sessionKeyRef.current !== key) return;
-            setHistory(list);
+            // CLI 落盘读取偶尔会短暂返回空列表：不要拿空结果抹掉已经显示的历史。
+            if (list.length > 0) {
+              setHistory(list);
+              writeHistoryCache(agentId, sid, list);
+            }
             if (!target) return;
             const merged = compactText(
               list
@@ -464,11 +474,24 @@ export function SessionChat({
 
   const supported = CHAT_AGENT_IDS.has(session.agentId);
 
+  // 报错里出现登录/鉴权字样时给出可点击的登录入口，不必再让用户自己找命令。
+  const needsLogin =
+    Boolean(error) && /登录|auth|Authentication|Unauthorized|401|余额/i.test(error);
+  const openLogin = async () => {
+    try {
+      const command = await api.loginCliAgent(session.agentId);
+      notify("info", `已在终端执行 ${command}，完成后重新发送即可`);
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
   useEffect(() => {
     let alive = true;
-    // 切换会话时清掉上一个会话残留的思考/流式状态，避免前一个项目的回复状态串过来；
-    // 原会话如果仍在后台跑，会通过 runs 快照重新显示为「回复中」。
+    // 切换会话（尤其不同项目/不同 Agent）时先清空历史与流式状态，避免上一个会话的
+    // 消息或回复状态残留到当前会话；原会话仍在后台跑时由 runs 快照重新显示「回复中」。
     sessionKeyRef.current = `${session.agentId}:${session.id}`;
+    agentIdRef.current = session.agentId;
     reloadKeyRef.current += 1;
     remotePollRef.current?.cancel();
     remotePollRef.current = null;
@@ -478,6 +501,11 @@ export function SessionChat({
     awaitingRef.current = false;
     streamRef.current = "";
     errorRef.current = "";
+    const cachedHistory = readHistoryCache(session.agentId, session.id) ?? [];
+    setHistory(cachedHistory);
+    setLoading(true);
+    setInput("");
+    setAttachments([]);
     setRunId(null);
     setPending(false);
     setStreamText("");
@@ -499,7 +527,10 @@ export function SessionChat({
     api
       .getSessionMessages(session.agentId, session.id, session.source, 400)
       .then((list) => {
-        if (alive) setHistory(list);
+        if (!alive) return;
+        if (list.length === 0 && cachedHistory.length > 0) return;
+        setHistory(list);
+        writeHistoryCache(session.agentId, session.id, list);
       })
       .catch((e) => {
         if (alive) setError(errText(e));
@@ -512,10 +543,34 @@ export function SessionChat({
     };
   }, [session.agentId, session.id, session.source]);
 
+  // 切换会话时重置历史窗口，重新从最近 80 条开始显示。
+  useEffect(() => {
+    setVisibleCount(80);
+    historyAnchorRef.current = null;
+  }, [session.agentId, session.id]);
+
+  const visibleStart = Math.max(0, history.length - visibleCount);
+  const visibleHistory = history.slice(visibleStart);
+  const loadEarlier = () => {
+    const body = bodyRef.current;
+    if (!body) return;
+    historyAnchorRef.current = { height: body.scrollHeight, top: body.scrollTop };
+    setVisibleCount((prev) => prev + 120);
+  };
+  // 展开更早消息后补偿 scrollTop，保证正在阅读的消息位置不跳动。
+  useLayoutEffect(() => {
+    const anchor = historyAnchorRef.current;
+    const body = bodyRef.current;
+    if (!anchor || !body) return;
+    historyAnchorRef.current = null;
+    body.scrollTop = anchor.top + (body.scrollHeight - anchor.height);
+  }, [visibleStart, visibleHistory.length]);
+
   // 切换会话时重置模型选择器，并用上次记住的标签做初始显示。
   useEffect(() => {
     const normalizedId = session.id.startsWith("draft-") ? "" : session.id;
-    const cached = readModelLabels()[`${session.agentId}:${normalizedId}`] || "";
+    const key = `${session.agentId}:${normalizedId}`;
+    const cached = readModelLabels()[key] || "";
     setModelInfo(null);
     setModelOpen(false);
     setModelLoading(false);
@@ -523,6 +578,19 @@ export function SessionChat({
     setModelQuery("");
     setModelSaving("");
     setModelLabel(cached);
+    const cachedControls = readCachedSessionControls(key);
+    setControls(cachedControls);
+    const permissionValue = cachedControls.permission_mode?.value;
+    if (session.agentId === "claude-code") {
+      setReadOnly(permissionValue === "plan");
+    } else if (session.agentId === "codex") {
+      setReadOnly(permissionValue === "read-only");
+    } else {
+      setReadOnly(false);
+    }
+    setOptionOpen(null);
+    setOptionQuery("");
+    setOptionSaving("");
   }, [session.agentId, session.id]);
 
   useEffect(() => {
@@ -552,6 +620,12 @@ export function SessionChat({
     return () => timers.forEach((id) => window.clearTimeout(id));
   }, [loading, session.agentId, session.id, history.length]);
 
+  // 回复追加、重读历史后同步更新本地缓存，下次打开先显示最近内容。
+  useEffect(() => {
+    if (loading) return;
+    writeHistoryCache(session.agentId, session.id, history);
+  }, [history, loading, session.agentId, session.id]);
+
   useEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
@@ -567,10 +641,17 @@ export function SessionChat({
     const body = bodyRef.current;
     if (!inner || !body) return;
     const observer = new ResizeObserver(() => {
-      if (pinnedRef.current) body.scrollTop = body.scrollHeight;
+      if (!pinnedRef.current || roRafRef.current !== null) return;
+      roRafRef.current = requestAnimationFrame(() => {
+        roRafRef.current = null;
+        if (pinnedRef.current) body.scrollTop = body.scrollHeight;
+      });
     });
     observer.observe(inner);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (roRafRef.current !== null) cancelAnimationFrame(roRafRef.current);
+    };
   }, []);
 
   useEffect(() => {
