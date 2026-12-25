@@ -1437,13 +1437,15 @@ fn dispatch(
                 respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
                 return;
             }
-            match commands::build_snapshot() {
-                Ok(snapshot) => respond_json(
-                    request,
-                    200,
-                    Some(auth),
-                    serde_json::to_value(snapshot).unwrap_or_else(|_| json!({})),
-                ),
+            // 手机快照复用桌面端 3 秒缓存，并去掉手机不消费的技能全文数组，
+            // 避免流式期间反复冷算快照、传输大 JSON 和写 AsyncStorage。
+            match commands::companion_snapshot() {
+                Ok(mut snapshot) => {
+                    if let Some(obj) = snapshot.as_object_mut() {
+                        obj.remove("skills");
+                    }
+                    respond_json(request, 200, Some(auth), snapshot)
+                }
                 Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
@@ -1470,6 +1472,49 @@ fn dispatch(
                 Some(auth),
                 serde_json::to_value(sessions).unwrap_or_else(|_| json!([])),
             );
+        }
+        ("POST", "/companion/v1/chat/session/meta") => {
+            if !auth.allows("run") {
+                respond_json(
+                    request,
+                    403,
+                    Some(auth),
+                    json!({ "error": "device cannot manage sessions" }),
+                );
+                return;
+            }
+            let agent_id = value
+                .get("agentId")
+                .or_else(|| value.get("agent_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let session_id = value
+                .get("sessionId")
+                .or_else(|| value.get("session_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let alias = value
+                .get("alias")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let hidden = value.get("hidden").and_then(|v| v.as_bool());
+            match commands::update_chat_session_meta(agent_id, session_id, alias.as_deref(), hidden)
+            {
+                Ok(meta) => {
+                    // 手机改名/删除后让桌面端快照也立刻刷新。
+                    if let Some(app) = app_slot().get().cloned() {
+                        use tauri::Emitter;
+                        let _ = app.emit("ledger-changed", ());
+                    }
+                    respond_json(
+                        request,
+                        200,
+                        Some(auth),
+                        json!({ "ok": true, "meta": meta, "items": commands::chat_session_metas() }),
+                    )
+                }
+                Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e })),
+            }
         }
         ("POST", "/companion/v1/search") => {
             if !auth.allows("read") {

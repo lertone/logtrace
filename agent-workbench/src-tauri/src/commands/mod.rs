@@ -1187,10 +1187,15 @@ fn watch_manual_todo_exit(
                 "todo-failed",
                 serde_json::json!({ "id": todo_id, "exitCode": code }),
             );
-            notify_user(
-                &app,
+            crate::notifications::push_and_notify(
+                Some(&app),
+                Some(&format!("todo:failed:{todo_id}:exit:{code}")),
+                "todo_failed",
                 "待办执行失败",
-                &format!("{}：Agent 退出码 {code}", project_name),
+                &format!("{project_name}：Agent 退出码 {code}"),
+                "",
+                "",
+                "/todos",
             );
             let content = todos::build(&ledger::load_entries())
                 .into_iter()
@@ -1880,6 +1885,16 @@ fn start_todo_supervisor(
                             "agent": agent
                         }),
                     );
+                    crate::notifications::push_and_notify(
+                        Some(&app),
+                        Some(&format!("todo:done:{todo_id}")),
+                        "todo_done",
+                        "待办已完成",
+                        &format!("{project_name}：{content}"),
+                        &agent,
+                        "",
+                        "/todos",
+                    );
                     return;
                 }
                 None => {
@@ -1911,6 +1926,16 @@ fn start_todo_supervisor(
                                 "Agent 已退出（exit {code}），但没有回写 todo_update done；请查看终端输出或改为手动执行。"
                             ),
                         );
+                        crate::notifications::push_and_notify(
+                            Some(&app),
+                            Some(&format!("todo:failed:{todo_id}:exit:{code}")),
+                            "todo_failed",
+                            "待办执行失败",
+                            &format!("{project_name}：{content}（Agent 退出码 {code}，未回写完成）"),
+                            &agent,
+                            "",
+                            "/todos",
+                        );
                         let _ = app.emit("ledger-changed", ());
                         return;
                     }
@@ -1924,6 +1949,16 @@ fn start_todo_supervisor(
             "timeout",
             None,
             "24 小时内没有收到 todo_update done",
+        );
+        crate::notifications::push_and_notify(
+            Some(&app),
+            Some(&format!("todo:failed:{todo_id}:timeout")),
+            "todo_failed",
+            "待办执行超时",
+            &format!("{project_name}：{content}（24 小时内没有回写完成）"),
+            &agent,
+            "",
+            "/todos",
         );
     });
 }
