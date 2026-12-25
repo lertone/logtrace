@@ -328,3 +328,113 @@ impl AcpProc {
 }
 
 fn parse_meta(agent_id: &str, value: &Value) -> Option<AcpSessionMeta> {
+    let session_id = value
+        .get("sessionId")
+        .or_else(|| value.get("session_id"))
+        .and_then(|v| v.as_str())?
+        .trim()
+        .to_string();
+    if session_id.is_empty() {
+        return None;
+    }
+    let cwd = value
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let title = value
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let updated_at = value
+        .get("updatedAt")
+        .or_else(|| value.get("updated_at"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some(AcpSessionMeta {
+        agent_id: agent_id.to_string(),
+        session_id,
+        cwd: normalize_cwd(&cwd),
+        title: if title.is_empty() {
+            "（无标题会话）".to_string()
+        } else {
+            title
+        },
+        updated_at,
+    })
+}
+
+/// 通过 ACP `session/list` 向 CLI 要会话列表（支持该能力的 Agent 才调用）。
+pub fn list_sessions(agent_id: &str) -> Vec<AcpSessionMeta> {
+    if !crate::commands::acp_supports_list(agent_id) {
+        return Vec::new();
+    }
+    if crate::commands::resolve_cli_any(
+        crate::commands::acp_launch_spec(agent_id)
+            .map(|(commands, _)| commands)
+            .unwrap_or(&[]),
+    )
+    .is_none()
+    {
+        return Vec::new();
+    }
+    let Ok(mut proc) = AcpProc::start(agent_id) else {
+        return Vec::new();
+    };
+    if proc.initialize().is_err() {
+        return Vec::new();
+    }
+    let Ok(result) = proc.call(2, "session/list", serde_json::json!({}), Duration::from_secs(8))
+    else {
+        return Vec::new();
+    };
+    result
+        .get("sessions")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| parse_meta(agent_id, item))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn chunk_text(update: &Value) -> String {
+    let content = update.get("content");
+    if let Some(text) = content.and_then(|c| c.get("text")).and_then(|v| v.as_str()) {
+        return text.to_string();
+    }
+    if let Some(text) = content.and_then(|c| c.as_str()) {
+        return text.to_string();
+    }
+    if let Some(arr) = content.and_then(|c| c.as_array()) {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+                parts.push(text);
+            }
+        }
+        return parts.join("\n");
+    }
+    String::new()
+}
+
+/// 通过 ACP `session/load` 回放历史消息；适用于没有本地会话文件、但会回放历史的 CLI。
+pub fn load_messages(agent_id: &str, session_id: &str, cwd: &str, limit: usize) -> Vec<ChatMessage> {
+    if session_id.trim().is_empty() || cwd.trim().is_empty() {
+        return Vec::new();
+    }
+    if crate::commands::resolve_cli_any(
+        crate::commands::acp_launch_spec(agent_id)
+            .map(|(commands, _)| commands)
+            .unwrap_or(&[]),
+    )
+    .is_none()
+    {
+        return Vec::new();
+    }
+    let Ok(mut proc) = AcpProc::start(agent_id) else {
