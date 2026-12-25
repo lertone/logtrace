@@ -3691,6 +3691,47 @@ pub fn set_session_model(
     switch_session_model(Some(app), &agent_id, &session_id, &cwd, &model)
 }
 
+#[tauri::command]
+pub fn set_session_option(
+    app: tauri::AppHandle,
+    agent_id: String,
+    session_id: String,
+    cwd: String,
+    option_id: String,
+    value: String,
+) -> Result<SessionModelInfo, String> {
+    crate::permissions::require(crate::permissions::Capability::Execute)?;
+    switch_session_option(Some(app), &agent_id, &session_id, &cwd, &option_id, &value)
+}
+
+/// 启动前先确认登录状态，别让「未登录」表现成卡住。
+///
+/// Gemini CLI 是个反例：`gemini --acp` 在未登录时不会报错，而是往 stdout
+/// 打印 OAuth 授权链接并等用户输入授权码，握手就一直不返回。以前表现为
+/// 打开会话转圈 30 秒，甚至像「弹了个登录页」。这里提前拦下并说清怎么办。
+fn preflight_auth(agent_id: &str) -> Result<(), String> {
+    if agent_id != "gemini-cli" {
+        return Ok(());
+    }
+    let has_key = std::env::var("GEMINI_API_KEY")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+        || std::env::var("GOOGLE_API_KEY")
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+    let has_creds = std::env::var("USERPROFILE")
+        .ok()
+        .map(|home| PathBuf::from(home).join(".gemini").join("oauth_creds.json"))
+        .map(|path| path.is_file())
+        .unwrap_or(false);
+    if has_key || has_creds {
+        return Ok(());
+    }
+    Err("Gemini CLI 还没登录：点工作台里的「登录」（会在终端打开 gemini），\
+按提示完成 Google 授权；或设置 GEMINI_API_KEY 后重试。"
+        .into())
+}
+
 fn warm_spawn(
     app: Option<tauri::AppHandle>,
     agent_id: &str,
@@ -3699,9 +3740,15 @@ fn warm_spawn(
     read_only: bool,
     fresh: bool,
 ) -> Result<Arc<WarmSession>, String> {
+    preflight_auth(agent_id)?;
     let (mut cmd, _name) = cli_command(agent_id)?;
     match agent_id {
         "claude-code" => {
+            let permission_mode =
+                option_pref_for_spawn(agent_id, session_id, fresh, "permission_mode")
+                    .unwrap_or_else(|| {
+                        if read_only { "plan" } else { "acceptEdits" }.to_string()
+                    });
             cmd.arg("-p")
                 .arg("--input-format")
                 .arg("stream-json")
@@ -3709,8 +3756,10 @@ fn warm_spawn(
                 .arg("stream-json")
                 .arg("--verbose")
                 .arg("--include-partial-messages")
+                .arg("--permission-prompt-tool")
+                .arg("stdio")
                 .arg("--permission-mode")
-                .arg(if read_only { "plan" } else { "acceptEdits" });
+                .arg(permission_mode);
             if !session_id.trim().is_empty() {
                 cmd.arg(if fresh { "--session-id" } else { "--resume" })
                     .arg(session_id);
@@ -3718,9 +3767,22 @@ fn warm_spawn(
             if let Some(model) = model_pref_for_spawn(agent_id, session_id, fresh) {
                 cmd.arg("--model").arg(model);
             }
+            let effort = option_pref_for_spawn(agent_id, session_id, fresh, "effort");
+            let subagent_off = option_pref_for_spawn(agent_id, session_id, fresh, "subagent")
+                .as_deref()
+                == Some("off");
+            for arg in claude_extra_args(effort.as_deref(), subagent_off) {
+                cmd.arg(arg);
+            }
         }
         "codex" => {
             cmd.arg("app-server");
+            let subagent_off = option_pref_for_spawn(agent_id, session_id, fresh, "subagent")
+                .as_deref()
+                == Some("off");
+            for arg in codex_feature_args(subagent_off) {
+                cmd.arg(arg);
+            }
         }
         _ => {
             if let Some(spec) = acp_spec(agent_id) {
@@ -4231,6 +4293,7 @@ fn finish_acp_prompt(warm: &WarmSession, value: &serde_json::Value) {
 fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
     let mut state = warm.state.lock().ok()?;
     let active = state.active.take()?;
+    let had_error = error.is_some();
     let cancelled = cancelled_runs().lock().unwrap().contains(&active.run_id);
     if cancelled {
         // 用户点了停止：保留已经产出的部分，不再补一条「进程退出」的噪音错误。
@@ -4270,6 +4333,25 @@ fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
             active.collected.trim_end(),
             &active.session_out,
             active.usage,
+        );
+    }
+    let prompt_preview = runs()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&active.run_id).map(|run| run.prompt.clone()))
+        .unwrap_or_default();
+    // ACP 会话不一定有本地文件；在发出 done 之前记一条元数据（不存正文），
+    // 这样前端收到 done 后立刻重扫时，扫描器已经能把新会话列出来。
+    if is_acp_agent(&warm.agent_id)
+        && crate::acp_sessions::tracks_metadata(&warm.agent_id)
+        && !cancelled
+        && !active.session_out.trim().is_empty()
+    {
+        crate::acp_sessions::record_session(
+            &warm.agent_id,
+            &active.session_out,
+            &warm.cwd,
+            &prompt_preview,
         );
     }
     emit(
