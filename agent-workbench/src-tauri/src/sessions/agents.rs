@@ -1878,6 +1878,92 @@ fn parse_trae_cli_rollout(path: &Path) -> Option<AgentSession> {
     }
     let project = Path::new(&cwd)
         .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(AgentSession {
+        id,
+        agent_id: "trae-cli".into(),
+        agent: "Trae CLI".into(),
+        title: if title.is_empty() {
+            format!("新会话 · {project}")
+        } else {
+            title
+        },
+        project,
+        cwd,
+        updated_at: iso_mtime(path),
+        message_count: count,
+        source: path.to_string_lossy().into_owned(),
+        tokens: 0,
+    })
+}
+
+fn acp_display_name(agent_id: &str) -> &'static str {
+    match agent_id {
+        "doubao" => "豆包 CLI",
+        "minimax-code" => "MiniMax Code",
+        "qoder-cli" => "Qoder CLI",
+        "codebuddy-code" => "CodeBuddy Code",
+        "trae-cli" => "Trae CLI",
+        "cline" => "Cline",
+        "kilo-code" => "Kilo Code",
+        "auggie" => "Augment Code (Auggie)",
+        "goose" => "Goose",
+        "openhands" => "OpenHands",
+        _ => "ACP Agent",
+    }
+}
+
+fn acp_meta_to_session(meta: &crate::acp_sessions::AcpSessionMeta, name: &str) -> AgentSession {
+    let cwd = meta.cwd.trim().to_string();
+    let project = Path::new(&cwd)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    AgentSession {
+        id: meta.session_id.clone(),
+        agent_id: meta.agent_id.clone(),
+        agent: name.to_string(),
+        title: if meta.title.trim().is_empty() {
+            "（无标题会话）".to_string()
+        } else {
+            meta.title.clone()
+        },
+        project,
+        cwd,
+        updated_at: meta.updated_at.clone(),
+        message_count: 0,
+        source: format!("acp://{}", meta.agent_id),
+        tokens: 0,
+    }
+}
+
+/// ACP 会话列表：只读本地元数据索引与上次显式同步的落盘结果，不在这里启动任何 CLI。
+/// 外部会话同步由用户在「发现 CLI → 重新检测」里显式触发。
+pub(super) fn scan_acp_sessions(out: &mut Vec<AgentSession>) {
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    for meta in crate::acp_sessions::listed_sessions() {
+        if meta.cwd.trim().is_empty() {
+            continue;
+        }
+        if !seen.insert((meta.agent_id.clone(), meta.session_id.clone())) {
+            continue;
+        }
+        let name = acp_display_name(&meta.agent_id);
+        out.push(acp_meta_to_session(&meta, name));
+    }
+    for meta in crate::acp_sessions::recorded_sessions() {
+        if !crate::acp_sessions::tracks_metadata(&meta.agent_id) || meta.cwd.trim().is_empty() {
+            continue;
+        }
+        if !seen.insert((meta.agent_id.clone(), meta.session_id.clone())) {
+            continue;
+        }
+        let name = acp_display_name(&meta.agent_id);
+        out.push(acp_meta_to_session(&meta, name));
+    }
+}
+
 fn decode_file_uri(raw: &str) -> String {
     let trimmed = raw
         .strip_prefix("file://")
