@@ -1768,6 +1768,116 @@ pub(super) fn scan_qoder(out: &mut Vec<AgentSession>) {
     }
 }
 
+/// Trae CLI 2.0 把会话写成 Codex 风格 rollout：
+/// `~/.trae/cli/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl`（也可能是 .zst）。
+pub(super) fn scan_trae_cli(out: &mut Vec<AgentSession>) {
+    let trae_home = std::env::var("TRAE_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| paths::home().join(".trae"));
+    let cli_dir = std::env::var("TRAECLI_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| trae_home.join("cli"));
+    let root = cli_dir.join("sessions");
+    for file in newest_files(&root, "jsonl", 60) {
+        if let Some(session) = parse_trae_cli_rollout(&file) {
+            out.push(session);
+        }
+    }
+}
+
+fn parse_trae_cli_rollout(path: &Path) -> Option<AgentSession> {
+    let handle = File::open(path).ok()?;
+    let mut reader = BufReader::new(handle.take(512 * 1024));
+    let mut session_id = String::new();
+    let mut cwd = String::new();
+    let mut title = String::new();
+    let mut count = 0usize;
+    let mut line = String::new();
+    let mut lines = 0usize;
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        lines += 1;
+        if lines > 800 {
+            break;
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(&line) {
+            if let Some(payload) = value.get("payload") {
+                let typ = payload.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                match typ {
+                    "session_meta" => {
+                        if session_id.is_empty() {
+                            if let Some(id) = payload
+                                .get("id")
+                                .or_else(|| payload.get("session_id"))
+                                .and_then(|x| x.as_str())
+                            {
+                                session_id = id.to_string();
+                            }
+                        }
+                        if cwd.is_empty() {
+                            if let Some(c) = payload.get("cwd").and_then(|x| x.as_str()) {
+                                cwd = c.to_string();
+                            }
+                        }
+                    }
+                    "message" => {
+                        let role = payload.get("role").and_then(|x| x.as_str()).unwrap_or("");
+                        if role == "user" || role == "assistant" {
+                            count += 1;
+                        }
+                        if role == "user" && title.is_empty() {
+                            if let Some(text) = payload.get("content").and_then(text_of) {
+                                let cleaned = super::messages::clean_chat_text(&text, "user");
+                                // TRAE 会把环境/进程限制提示也写成 user response_item；
+                                // 取不到可读标题时继续等真正的 event_msg 用户消息。
+                                let t = clean_title(&cleaned);
+                                if !t.is_empty() && !t.contains("<environment_context>") {
+                                    title = t;
+                                }
+                            }
+                        }
+                    }
+                    "user_message" => {
+                        // event_msg 里的 user_message 才是真实用户输入。
+                        let text = payload
+                            .get("message")
+                            .and_then(|m| m.as_str().or_else(|| m.get("text").and_then(|x| x.as_str())))
+                            .or_else(|| payload.get("text").and_then(|x| x.as_str()))
+                            .unwrap_or("");
+                        if !text.trim().is_empty() {
+                            count += 1;
+                            if title.is_empty() {
+                                let t = clean_title(&super::messages::clean_chat_text(text, "user"));
+                                if !t.is_empty() {
+                                    title = t;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        line.clear();
+    }
+    let id = if session_id.trim().is_empty() {
+        path.file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        session_id
+    };
+    if cwd.is_empty() || id.is_empty() {
+        return None;
+    }
+    if title.is_empty() && count == 0 {
+        return None;
+    }
+    let project = Path::new(&cwd)
+        .file_name()
 fn decode_file_uri(raw: &str) -> String {
     let trimmed = raw
         .strip_prefix("file://")
