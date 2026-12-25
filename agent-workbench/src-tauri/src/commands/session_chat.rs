@@ -5998,19 +5998,9 @@ fn codex_key_from_auth() -> Option<String> {
     None
 }
 
-/// 解析 CLI 并拼好启动命令（Node / .cmd / exe 三种形态）。
-/// 一次性进程和常驻进程共用这一份解析，避免两套 PATH 逻辑走偏。
-fn cli_command(agent_id: &str) -> Result<(Command, &'static str), String> {
-    let name = if let Some(spec) = acp_spec(agent_id) {
-        spec.command
-    } else if agent_id == "claude-code" {
-        "claude"
-    } else {
-        "codex"
-    };
-    let (target, kind) = resolve_cli(name)
-        .ok_or_else(|| format!("没有找到 {name} 命令，请先确认它已安装并在 PATH 里"))?;
-    let cmd = match kind {
+/// 把已解析的 CLI 目标包成 Command（Node / .cmd / exe 三种形态）。
+pub(crate) fn cli_target_command(target: &Path, kind: CliKind) -> Command {
+    match kind {
         CliKind::Node => {
             let node = std::env::var("APPDATA")
                 .ok()
@@ -6027,8 +6017,37 @@ fn cli_command(agent_id: &str) -> Result<(Command, &'static str), String> {
             cmd
         }
         CliKind::Exe => Command::new(target),
+    }
+}
+
+/// 在候选命令名里找到第一个已安装的。
+pub(crate) fn resolve_cli_any(names: &[&'static str]) -> Option<(&'static str, PathBuf, CliKind)> {
+    for name in names {
+        if let Some((target, kind)) = resolve_cli(name) {
+            return Some((*name, target, kind));
+        }
+    }
+    None
+}
+
+/// 按 Agent id 拼启动命令（不附加任何子命令参数）。
+pub(crate) fn agent_cli_command(agent_id: &str) -> Result<(Command, &'static str), String> {
+    let names: &[&str] = if let Some(spec) = acp_spec(agent_id) {
+        spec.commands
+    } else if agent_id == "claude-code" {
+        &["claude"]
+    } else {
+        &["codex"]
     };
-    Ok((cmd, name))
+    let (name, target, kind) = resolve_cli_any(names)
+        .ok_or_else(|| format!("没有找到 {} 命令，请先确认它已安装并在 PATH 里", names.join(" / ")))?;
+    Ok((cli_target_command(&target, kind), name))
+}
+
+/// 解析 CLI 并拼好启动命令（Node / .cmd / exe 三种形态）。
+/// 一次性进程和常驻进程共用这一份解析，避免两套 PATH 逻辑走偏。
+fn cli_command(agent_id: &str) -> Result<(Command, &'static str), String> {
+    agent_cli_command(agent_id)
 }
 
 fn spawn_cli(
@@ -6048,16 +6067,30 @@ fn spawn_cli(
         "claude-code" => {
             cmd.arg("-p");
             // 新建会话用 --session-id 指定 UUID，续聊才用 --resume。
+            let permission_mode =
+                option_pref_for_spawn(agent_id, session_id, fresh, "permission_mode")
+                    .unwrap_or_else(|| {
+                        if read_only { "plan" } else { "acceptEdits" }.to_string()
+                    });
             cmd.arg(if fresh { "--session-id" } else { "--resume" })
                 .arg(session_id)
                 .arg("--output-format")
                 .arg("stream-json")
                 .arg("--verbose")
                 .arg("--include-partial-messages")
+                .arg("--permission-prompt-tool")
+                .arg("stdio")
                 .arg("--permission-mode")
-                .arg(if read_only { "plan" } else { "acceptEdits" });
+                .arg(permission_mode);
             if let Some(model) = pref_model.as_deref() {
                 cmd.arg("--model").arg(model);
+            }
+            let effort = option_pref_for_spawn(agent_id, session_id, fresh, "effort");
+            let subagent_off =
+                option_pref_for_spawn(agent_id, session_id, fresh, "subagent").as_deref()
+                    == Some("off");
+            for arg in claude_extra_args(effort.as_deref(), subagent_off) {
+                cmd.arg(arg);
             }
         }
         "opencode" => {
@@ -6096,6 +6129,16 @@ fn spawn_cli(
             }
         }
         _ => {
+            let subagent_off =
+                option_pref_for_spawn(agent_id, session_id, fresh, "subagent").as_deref()
+                    == Some("off");
+            for arg in codex_feature_args(subagent_off) {
+                cmd.arg(arg);
+            }
+            if let Some(effort) = option_pref_for_spawn(agent_id, session_id, fresh, "effort") {
+                cmd.arg("-c")
+                    .arg(format!("model_reasoning_effort={effort}"));
+            }
             cmd.arg("exec")
                 .arg("--json")
                 .arg("--skip-git-repo-check")
@@ -6141,6 +6184,25 @@ mod model_tests {
     use super::*;
 
     #[test]
+    fn permission_choice_reaches_the_waiting_turn() {
+        // 前端点「允许」后，等待中的线程必须收到同一个 optionId；
+        // 拿不到就说明审批通道断了，回合会一直挂到超时。
+        let id = next_permission_id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        permission_waiters().lock().unwrap().insert(
+            id.clone(),
+            PendingPermission {
+                sender: tx,
+                payload: serde_json::json!({ "permissionId": id }),
+            },
+        );
+        resolve_chat_permission(id.clone(), "allow_once".into()).unwrap();
+        assert_eq!(rx.recv().unwrap(), Some("allow_once".to_string()));
+        // 已经处理过的 id 再点一次要给出明确错误，而不是静默成功。
+        assert!(resolve_chat_permission(id, "allow_once".into()).is_err());
+    }
+
+    #[test]
     fn poll_drains_every_event_before_reporting_done() {
         let run_id = format!("test-drain-{}", std::process::id());
         remember_run(&run_id);
@@ -6179,6 +6241,7 @@ mod model_tests {
         assert!(valid_model_value("dashscope/qwen3.8-flash"));
         assert!(valid_model_value("gpt-6.3-astra"));
         assert!(valid_model_value("opus[1m]"));
+        assert!(valid_model_value("sensenova-6.9-flash(openai)"));
         assert!(!valid_model_value(""));
         assert!(!valid_model_value("haiku --evil"));
         assert!(!valid_model_value("a\nb"));
