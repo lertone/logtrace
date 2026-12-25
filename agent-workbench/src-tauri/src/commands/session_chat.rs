@@ -2600,6 +2600,116 @@ fn parse_codex_effort_options(
                     })
             } else {
                 None
+            }
+        });
+    let Some(item) = matched else {
+        return (Vec::new(), String::new());
+    };
+    let default = item
+        .get("defaultReasoningEffort")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let options = item
+        .get("supportedReasoningEfforts")
+        .and_then(|v| v.as_array())
+        .map(|list| parse_codex_effort_entries(list))
+        .unwrap_or_default();
+    (options, default)
+}
+
+/// 从 Codex 本地 models_cache.json 文本里取指定模型的思考强度（离线兜底）。
+fn parse_codex_cached_effort_options(
+    text: &str,
+    model_id: &str,
+) -> (Vec<ModelOption>, String) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return (Vec::new(), String::new());
+    };
+    let items = value
+        .get("models")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let target = model_id.trim();
+    let matched = items
+        .iter()
+        .find(|item| {
+            !target.is_empty()
+                && (item.get("slug").and_then(|v| v.as_str()) == Some(target)
+                    || item.get("id").and_then(|v| v.as_str()) == Some(target)
+                    || item.get("model").and_then(|v| v.as_str()) == Some(target))
+        })
+        .or_else(|| {
+            items.iter().find(|item| {
+                item.get("supported_reasoning_levels")
+                    .and_then(|v| v.as_array())
+                    .map(|list| !list.is_empty())
+                    .unwrap_or(false)
+            })
+        });
+    let Some(item) = matched else {
+        return (Vec::new(), String::new());
+    };
+    let default = item
+        .get("default_reasoning_level")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let options = item
+        .get("supported_reasoning_levels")
+        .and_then(|v| v.as_array())
+        .map(|list| parse_codex_effort_entries(list))
+        .unwrap_or_default();
+    (options, default)
+}
+
+fn codex_effort_options(warm: Option<&WarmSession>, model_id: &str) -> (Vec<ModelOption>, String) {
+    if let Some(warm) = warm {
+        if let Ok(result) = warm_request(
+            warm,
+            "model/list",
+            serde_json::json!({"includeHidden": false, "limit": 200}),
+            20_000,
+        ) {
+            let (options, default) = parse_codex_effort_options(&result, model_id);
+            if !options.is_empty() {
+                return (options, default);
+            }
+        }
+    }
+    let text = fs::read_to_string(paths::home().join(".codex").join("models_cache.json"))
+        .unwrap_or_default();
+    parse_codex_cached_effort_options(&text, model_id)
+}
+
+fn codex_permission_mode_options() -> Vec<ModelOption> {
+    vec![
+        ModelOption {
+            value: "workspace-write".into(),
+            label: "可写工作区".into(),
+            description: "只能修改当前工作区，跨目录/联网操作按审批策略处理".into(),
+        },
+        ModelOption {
+            value: "read-only".into(),
+            label: "只读".into(),
+            description: "不改文件，不执行写操作".into(),
+        },
+        ModelOption {
+            value: "danger-full-access".into(),
+            label: "完全访问".into(),
+            description: "跳过沙盒限制，可直接改任意目录（谨慎使用）".into(),
+        },
+    ]
+}
+
+fn codex_approval_options() -> Vec<ModelOption> {
+    vec![
+        ModelOption {
+            value: "on-request".into(),
+            label: "按需批准".into(),
 fn codex_model_list(warm: &WarmSession) -> Vec<ModelOption> {
     if let Ok(result) = warm_request(
         warm,
