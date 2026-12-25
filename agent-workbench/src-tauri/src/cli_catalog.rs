@@ -438,3 +438,113 @@ fn probe_auth(def: &CatalogDef, installed: bool) -> (String, String) {
             }
             let key_in_file = home_text(".codex/auth.json")
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .map(|value| {
+                    ["OPENAI_API_KEY", "openai_api_key", "CODEX_API_KEY"]
+                        .iter()
+                        .any(|key| {
+                            value
+                                .get(*key)
+                                .and_then(|v| v.as_str())
+                                .map(|s| !s.trim().is_empty())
+                                .unwrap_or(false)
+                        })
+                })
+                .unwrap_or(false);
+            if key_in_file || env_nonempty("OPENAI_API_KEY") {
+                return log("logged_in", "已配置 API Key");
+            }
+            if let Some((_, text)) = status {
+                if text.to_lowercase().contains("not logged in") {
+                    return log("logged_out", "未登录");
+                }
+            }
+            log("unknown", "登录状态未知")
+        }
+        "opencode" => {
+            if let Some((_, text)) = run_cli_text(def, &["auth", "list"], Duration::from_secs(3)) {
+                let creds = creds_count(&text, "credential");
+                let envs = creds_count(&text, "environment");
+                if creds > 0 || envs > 0 {
+                    return log("logged_in", "已配置模型/凭据");
+                }
+                if text.to_lowercase().contains("credential") {
+                    return log("logged_out", "未配置凭据");
+                }
+            }
+            log("unknown", "登录状态未知")
+        }
+        "doubao" => {
+            if let Some((_, text)) = run_cli_text(def, &["auth", "status"], Duration::from_secs(3)) {
+                if text.contains("登录成功") || text.contains("已登录") || text.contains("logged in") {
+                    return log("logged_in", "已登录");
+                }
+                if text.contains("未登录") || text.to_lowercase().contains("not logged in") {
+                    return log("logged_out", "未登录");
+                }
+            }
+            log("unknown", "登录状态未知")
+        }
+        "qoder-cli" => {
+            if let Some((_, text)) = run_cli_text(def, &["status", "-o", "json"], Duration::from_secs(3)) {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(text.trim()) {
+                    match value.get("logged_in").and_then(|v| v.as_bool()) {
+                        Some(true) => return log("logged_in", "已登录 Qoder 账号"),
+                        Some(false) => return log("logged_out", "未登录"),
+                        None => {}
+                    }
+                }
+                if text.contains("\"logged_in\": true") || text.contains("\"logged_in\":true") {
+                    return log("logged_in", "已登录 Qoder 账号");
+                }
+                if text.contains("\"logged_in\": false") || text.contains("\"logged_in\":false") {
+                    return log("logged_out", "未登录");
+                }
+            }
+            log("unknown", "登录状态未知")
+        }
+        "gemini-cli" => {
+            let file_ok = home_text(".gemini/oauth_creds.json")
+                .map(|t| t.len() > 2)
+                .unwrap_or(false);
+            if file_ok || env_nonempty("GEMINI_API_KEY") {
+                log("logged_in", "已配置 Google 登录/API Key")
+            } else {
+                log("logged_out", "未登录")
+            }
+        }
+        "qwen-code" => {
+            let mut configured = env_nonempty("DASHSCOPE_API_KEY")
+                || env_nonempty("OPENAI_API_KEY")
+                || env_nonempty("QWEN_API_KEY");
+            if let Some(text) = home_text(".qwen/settings.json") {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                    let selected = value
+                        .pointer("/security/auth/selectedType")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let env_ok = value
+                        .get("env")
+                        .and_then(|v| v.as_object())
+                        .map(|map| {
+                            map.values()
+                                .any(|item| item.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false))
+                        })
+                        .unwrap_or(false);
+                    configured = configured || !selected.trim().is_empty() || env_ok;
+                }
+            }
+            if configured {
+                log("logged_in", "已配置模型/凭据")
+            } else {
+                log("logged_out", "未配置登录或 API Key")
+            }
+        }
+        "iflow" => {
+            let mut configured = false;
+            if let Some(text) = home_text(".iflow/settings.json") {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                    let key_ok = value
+                        .get("apiKey")
+                        .and_then(|v| v.as_str())
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false);
