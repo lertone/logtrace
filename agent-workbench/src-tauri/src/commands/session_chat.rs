@@ -971,8 +971,55 @@ fn warm_write(warm: &WarmSession, value: &serde_json::Value) -> Result<(), Strin
         .map_err(|e| format!("写入常驻进程失败：{e}"))
 }
 
-fn warm_notify(warm: &WarmSession, method: &str, params: serde_json::Value) -> Result<(), String> {
-    warm_write(
+/// 用户等待审批的上限：超时按「取消」回给 Agent，避免回合永久挂起。
+const PERMISSION_TIMEOUT_SECS: u64 = 180;
+
+/// 一条待审批记录：前端可能当时不在对话页，所以连同弹窗内容一起存着。
+struct PendingPermission {
+    sender: std::sync::mpsc::Sender<Option<String>>,
+    payload: serde_json::Value,
+}
+
+/// 待审批的工具调用：permission_id → 等待中的回合 + 弹窗内容。
+fn permission_waiters() -> &'static Mutex<HashMap<String, PendingPermission>> {
+    static WAITERS: OnceLock<Mutex<HashMap<String, PendingPermission>>> = OnceLock::new();
+    WAITERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_permission_id() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    format!("perm{}", SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+/// 前端点了「允许 / 拒绝」：把选中的 optionId 交给等待中的回合。
+#[tauri::command]
+pub fn resolve_chat_permission(permission_id: String, option_id: String) -> Result<(), String> {
+    let pending = permission_waiters()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&permission_id)
+        .ok_or_else(|| "这个审批已经结束，Agent 可能已超时或换了一步".to_string())?;
+    pending
+        .sender
+        .send(Some(option_id))
+        .map_err(|_| "审批通道已关闭".to_string())
+}
+
+/// 复制当前仍待处理的审批：对话页重新打开时不必等新事件。
+#[tauri::command]
+pub fn list_chat_permissions() -> Vec<serde_json::Value> {
+    permission_waiters()
+        .lock()
+        .map(|waiters| {
+            waiters
+                .values()
+                .map(|pending| pending.payload.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn warm_notify(warm: &WarmSession, method: &str, params: serde_json::Value) -> Result<(), String> {    warm_write(
         warm,
         &serde_json::json!({"jsonrpc":"2.0","method":method,"params":params}),
     )
@@ -1188,6 +1235,28 @@ pub struct ModelOption {
     pub description: String,
 }
 
+/// 模型之外的原生会话选项：思考强度、子 Agent 开关、ACP 模式/权限等。
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOptionInfo {
+    /// 选项标识：effort / subagent 或 ACP 的 configId（mode、reasoning_effort 等）。
+    pub id: String,
+    /// 界面上的中文控件名，例如「思考强度」「子 Agent」。
+    pub label: String,
+    /// effort / subagent / mode / select，前端据此选图标。
+    pub kind: String,
+    /// 当前生效值的显示名。
+    pub current: String,
+    /// 与 `options` 中某项的 value 对应。
+    pub selected: String,
+    #[serde(default)]
+    pub options: Vec<ModelOption>,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub editable: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionModelInfo {
@@ -1203,12 +1272,25 @@ pub struct SessionModelInfo {
     /// 是否有可切换的模型。
     #[serde(default)]
     pub editable: bool,
+    /// 其它可在当前对话里内联切换的原生选项。
+    #[serde(default)]
+    pub options: Vec<SessionOptionInfo>,
+}
+
+#[derive(Clone, Default)]
+struct AcpConfigEntry {
+    id: String,
+    name: String,
+    category: String,
+    current: String,
+    options: Vec<ModelOption>,
 }
 
 #[derive(Clone, Default)]
 struct AcpModelConfig {
     current: String,
     options: Vec<ModelOption>,
+    configs: Vec<AcpConfigEntry>,
 }
 
 /// 草稿会话（`draft-*` 或空 id）统一按空串处理，和 warm 进程的会话键一致。
@@ -1228,10 +1310,10 @@ fn pref_key(agent_id: &str, session_id: &str) -> String {
 fn valid_model_value(model: &str) -> bool {
     let trimmed = model.trim();
     !trimmed.is_empty()
-        && trimmed.chars().count() <= 120
+        && trimmed.chars().count() <= 160
         && trimmed
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ".-_:/@[]+".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || ".-_:/@[]+()#,~".contains(c))
 }
 
 fn model_prefs_loaded() -> &'static Mutex<Option<HashMap<String, String>>> {
