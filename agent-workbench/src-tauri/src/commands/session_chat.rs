@@ -18,25 +18,47 @@ pub fn is_chattable(agent_id: &str) -> bool {
     matches!(agent_id, "claude-code" | "codex") || acp_spec(agent_id).is_some()
 }
 
-/// ACP 协议的 CLI 登记表：命令 + 启动参数。新增支持时只要在这里加一行。
+/// ACP 协议的 CLI 登记表：命令（可多个候选名）+ 启动参数。
+/// 新增支持时在这里加一行，再补会话扫描/历史解析即可接入工作台。
 struct AcpSpec {
     agent_id: &'static str,
-    command: &'static str,
+    commands: &'static [&'static str],
     args: &'static [&'static str],
+    /// 支持 ACP `session/list`，可以直接向 CLI 要会话列表（不用扫本地文件）。
+    list_sessions: bool,
 }
 
 const ACP_AGENTS: &[AcpSpec] = &[
-    AcpSpec { agent_id: "opencode", command: "opencode", args: &["acp"] },
-    AcpSpec { agent_id: "copilot-cli", command: "copilot", args: &["--acp"] },
-    AcpSpec { agent_id: "gemini-cli", command: "gemini", args: &["--acp"] },
-    AcpSpec { agent_id: "qwen-code", command: "qwen", args: &["--acp"] },
-    AcpSpec { agent_id: "kimi-cli", command: "kimi", args: &["acp"] },
-    AcpSpec { agent_id: "iflow", command: "iflow", args: &["--experimental-acp"] },
-    AcpSpec { agent_id: "cursor", command: "cursor-agent", args: &["acp"] },
+    AcpSpec { agent_id: "opencode", commands: &["opencode"], args: &["acp"], list_sessions: false },
+    AcpSpec { agent_id: "copilot-cli", commands: &["copilot"], args: &["--acp"], list_sessions: false },
+    AcpSpec { agent_id: "gemini-cli", commands: &["gemini"], args: &["--acp"], list_sessions: false },
+    AcpSpec { agent_id: "qwen-code", commands: &["qwen"], args: &["--acp"], list_sessions: false },
+    AcpSpec { agent_id: "kimi-cli", commands: &["kimi"], args: &["acp"], list_sessions: false },
+    AcpSpec { agent_id: "iflow", commands: &["iflow"], args: &["--experimental-acp"], list_sessions: false },
+    AcpSpec { agent_id: "cursor", commands: &["cursor-agent"], args: &["acp"], list_sessions: false },
+    AcpSpec { agent_id: "doubao", commands: &["doubao"], args: &["acp", "serve"], list_sessions: true },
+    AcpSpec { agent_id: "minimax-code", commands: &["mcode"], args: &["acp"], list_sessions: true },
+    AcpSpec { agent_id: "qoder-cli", commands: &["qodercli", "qoder"], args: &["--acp"], list_sessions: true },
+    AcpSpec { agent_id: "codebuddy-code", commands: &["codebuddy", "cbc"], args: &["--acp"], list_sessions: false },
+    AcpSpec { agent_id: "trae-cli", commands: &["traecli", "traex"], args: &["acp", "serve"], list_sessions: true },
+    AcpSpec { agent_id: "cline", commands: &["cline"], args: &["--acp"], list_sessions: false },
+    AcpSpec { agent_id: "kilo-code", commands: &["kilo"], args: &["acp"], list_sessions: false },
+    AcpSpec { agent_id: "auggie", commands: &["auggie"], args: &["--acp"], list_sessions: false },
+    AcpSpec { agent_id: "goose", commands: &["goose"], args: &["acp"], list_sessions: false },
+    AcpSpec { agent_id: "openhands", commands: &["openhands"], args: &["acp"], list_sessions: false },
 ];
 
 fn acp_spec(agent_id: &str) -> Option<&'static AcpSpec> {
     ACP_AGENTS.iter().find(|spec| spec.agent_id == agent_id)
+}
+
+/// 供 CLI 目录/会话扫描复用：返回 ACP CLI 的候选命令与参数。
+pub(crate) fn acp_launch_spec(agent_id: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    acp_spec(agent_id).map(|spec| (spec.commands, spec.args))
+}
+
+pub(crate) fn acp_supports_list(agent_id: &str) -> bool {
+    acp_spec(agent_id).map(|spec| spec.list_sessions).unwrap_or(false)
 }
 
 /// 只有这四个 CLI 有一次性进程解析器；其余接入的 CLI 只走常驻 ACP 进程。
@@ -45,7 +67,7 @@ fn supports_one_shot(agent_id: &str) -> bool {
 }
 
 /// 走 ACP 协议的常驻会话。
-fn is_acp_agent(agent_id: &str) -> bool {
+pub(crate) fn is_acp_agent(agent_id: &str) -> bool {
     acp_spec(agent_id).is_some()
 }
 
@@ -183,13 +205,18 @@ fn new_session_id() -> String {
 /// 只读读取某个会话的历史消息。Agent 自己的会话文件是唯一真相，Log Trace
 /// 只解析、不复制。
 #[tauri::command]
-pub fn get_session_messages(
+pub async fn get_session_messages(
     agent_id: String,
     session_id: String,
     source: String,
     limit: Option<usize>,
 ) -> Vec<ChatMessage> {
-    read_session_messages(&agent_id, &session_id, &source, limit.unwrap_or(400))
+    // ACP 回放历史要起 CLI 子进程（数秒），放到阻塞线程，别卡住主线程。
+    tauri::async_runtime::spawn_blocking(move || {
+        read_session_messages(&agent_id, &session_id, &source, limit.unwrap_or(400))
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// 手机端与桌面共用：只读解析会话历史。
@@ -456,9 +483,9 @@ pub fn poll_session_chat(
     ChatPoll { events, done }
 }
 
-/// 桌面端与手机端刷新的节流表：对话没有账本写入，靠轻量事件同步「正在思考」与正文。
-/// 286ms 既能让两端接近实时，又不会把快照接口打爆。
-const CHAT_PING_MS: u64 = 280;
+/// 桌面端与手机端刷新的节流表：对话没有账本写入，靠轻量事件同步「正在思考」与工具状态。
+/// 1.5 秒足够让桌面端看到进度，又不会在高频流式输出时把快照接口打爆。
+const CHAT_PING_MS: u64 = 1500;
 
 fn chat_pings() -> &'static Mutex<HashMap<String, u64>> {
     static PINGS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
@@ -527,12 +554,13 @@ fn emit(
         use tauri::Emitter;
         let _ = app.emit(CHAT_EVENT, payload);
         // 对话事件不会写账本，但会改变快照里的 chatRuns；不让缓存失效的话，
-        // 桌面端刷新可能拿到 1.5 秒前的旧正文，看起来就像卡顿。
+        // 桌面端刷新可能拿到旧状态，看起来就像卡顿。
         crate::commands::invalidate_snapshot_cache();
-        // 工具和收尾事件立即刷新，正文增量按 CHAT_PING_MS 节流。
-        let pinged = ping_desktop(Some(app), run_id, matches!(kind, "tool" | "final" | "done" | "error"));
-        if pinged {
-            // 手机端的长轮询也靠同一条节流信号拿到最新正文。
+        let significant = matches!(kind, "tool" | "final" | "done" | "error");
+        // 工具和收尾事件立即刷新；纯文本增量只做桌面端节流预览，不唤醒全量快照。
+        let _ = ping_desktop(Some(app), run_id, significant);
+        if significant {
+            // 手机端正文通过 /chat/poll 直读事件缓冲区，只有状态类事件才唤醒快照。
             crate::companion::notify_change();
         }
     }
@@ -911,6 +939,7 @@ struct WarmSession {
     /// Claude Code 的控制请求响应等待表（request_id → 等待者）。
     control_waiters: Mutex<HashMap<String, std::sync::mpsc::Sender<serde_json::Value>>>,
     last_used: AtomicU64,
+
 }
 
 fn warms() -> &'static Mutex<HashMap<String, Arc<WarmSession>>> {
