@@ -1881,33 +1881,83 @@ fn acp_set_model(warm: &WarmSession, session_id: &str, model: &str) -> Result<Ac
             cfg.current = model.to_string();
             cfg
         }
-        *warm.acp_model.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
-        if let Ok(mut state) = warm.state.lock() {
-            state.current_model = cfg.current.clone();
-        }
-        return Ok(cfg);
-    }
-    let mut guard = warm.acp_model.lock().unwrap_or_else(|e| e.into_inner());
-    let cfg = match guard.as_mut() {
-        Some(cfg) => {
-            cfg.current = model.to_string();
-            cfg.clone()
-        }
-        None => AcpModelConfig {
-            current: model.to_string(),
-            options: Vec::new(),
-        },
     };
-    *guard = Some(cfg.clone());
-    drop(guard);
     if let Ok(mut state) = warm.state.lock() {
-        state.current_model = model.to_string();
+        state.current_model = cfg.current.clone();
     }
+    *guard = Some(cfg.clone());
     Ok(cfg)
 }
 
-/// ACP 的 session/load 或 session/new 之后：先记下可选模型，再应用用户偏好；
-/// 没有偏好时 OpenCode 仍走原来的自动选模型逻辑。
+/// 通过 ACP 的 `session/set_config_option` 切换思考强度/模式/权限等非模型选项。
+/// 模式类选项在不支持通用配置切换时回退到 `session/set_mode`。
+fn acp_set_config_entry(
+    warm: &WarmSession,
+    session_id: &str,
+    config_id: &str,
+    value: &str,
+) -> Result<AcpModelConfig, String> {
+    let response = match warm_request(
+        warm,
+        "session/set_config_option",
+        serde_json::json!({
+            "sessionId": session_id,
+            "configId": config_id,
+            "value": value,
+        }),
+        20_000,
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            if config_id == "mode" {
+                match warm_request(
+                    warm,
+                    "session/set_mode",
+                    serde_json::json!({ "sessionId": session_id, "modeId": value }),
+                    20_000,
+                ) {
+                    Ok(value) => value,
+                    Err(_) => return Err(error),
+                }
+            } else {
+                return Err(error);
+            }
+        }
+    };
+    let parsed = parse_acp_model_config(&response);
+    let response_mentions = parsed
+        .as_ref()
+        .map(|cfg| cfg.configs.iter().any(|entry| entry.id == config_id))
+        .unwrap_or(false);
+    let mut guard = warm.acp_model.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = guard.clone().unwrap_or_default();
+    if let Some(parsed) = parsed {
+        cfg = merge_acp_config(Some(cfg), parsed);
+    }
+    match cfg.configs.iter_mut().find(|entry| entry.id == config_id) {
+        Some(entry) => {
+            if !response_mentions {
+                if !entry.options.is_empty() && !entry.options.iter().any(|o| o.value == value) {
+                    return Err(format!("该 Agent 不支持这个取值：{value}"));
+                }
+                entry.current = value.to_string();
+            } else if entry.current != value {
+                return Err(format!("Agent 没有接受这个选项，当前仍是 {}", entry.current));
+            }
+        }
+        None => return Err(format!("这个 Agent 没有提供选项 {config_id}")),
+    }
+    if !cfg.current.trim().is_empty() {
+        if let Ok(mut state) = warm.state.lock() {
+            state.current_model = cfg.current.clone();
+        }
+    }
+    *guard = Some(cfg.clone());
+    Ok(cfg)
+}
+
+/// ACP 的 session/load 或 session/new 之后：先记下可选配置，再应用用户偏好；
+/// 没有模型偏好时 OpenCode 仍走原来的自动选模型逻辑。
 fn apply_acp_model(warm: &WarmSession, session_id: &str, pref_sid: &str, result: &serde_json::Value) {
     if let Some(cfg) = parse_acp_model_config(result) {
         if let Ok(mut state) = warm.state.lock() {
@@ -1915,11 +1965,16 @@ fn apply_acp_model(warm: &WarmSession, session_id: &str, pref_sid: &str, result:
                 state.current_model = cfg.current.clone();
             }
         }
-        *warm.acp_model.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
+        let merged = merge_acp_config(
+            warm.acp_model.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            cfg,
+        );
+        *warm.acp_model.lock().unwrap_or_else(|e| e.into_inner()) = Some(merged);
     }
+    let mut auto_opencode = warm.agent_id == "opencode";
     if let Some(model) = model_pref(&warm.agent_id, pref_sid) {
         match acp_set_model(warm, session_id, &model) {
-            Ok(_) => return,
+            Ok(_) => auto_opencode = false,
             Err(error) => {
                 // 记住的模型可能已下线：明确被拒绝时清掉偏好；仅超时不急着丢。
                 if !error.contains("超时") {
@@ -1928,7 +1983,7 @@ fn apply_acp_model(warm: &WarmSession, session_id: &str, pref_sid: &str, result:
             }
         }
     }
-    if warm.agent_id == "opencode" {
+    if auto_opencode {
         apply_opencode_model(warm, session_id, result);
     }
 }
