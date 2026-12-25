@@ -25,7 +25,7 @@ import { ConversationsButton } from '../components/ConversationsDrawer';
 import { extractArtifacts, fileBaseName } from '../lib/artifacts';
 import { downloadArtifactToFile, uploadFileFromUri } from '../lib/file-transfer';
 import { markChatSeen } from '../lib/chat-seen';
-import { readSessionCache, writeSessionCache } from '../lib/session-cache';
+import { readChatHistory, readSessionCache, writeChatHistory, writeSessionCache } from '../lib/session-cache';
 import * as Clipboard from 'expo-clipboard';
 import { prettySessionTitle } from '../lib/format';
 import * as DocumentPicker from 'expo-document-picker';
@@ -46,6 +46,16 @@ const CHAT_AGENTS = [
   { id: 'cursor', label: 'Cursor CLI' },
   { id: 'kimi-cli', label: 'Kimi CLI' },
   { id: 'iflow', label: 'iFlow CLI' },
+  { id: 'doubao', label: '豆包 CLI' },
+  { id: 'minimax-code', label: 'MiniMax Code' },
+  { id: 'qoder-cli', label: 'Qoder CLI' },
+  { id: 'codebuddy-code', label: 'CodeBuddy Code' },
+  { id: 'trae-cli', label: 'Trae CLI' },
+  { id: 'cline', label: 'Cline CLI' },
+  { id: 'kilo-code', label: 'Kilo Code CLI' },
+  { id: 'auggie', label: 'Augment Code (Auggie)' },
+  { id: 'goose', label: 'Goose' },
+  { id: 'openhands', label: 'OpenHands' },
 ];
 
 /** 比较落盘消息与流式正文时忽略空白差异。 */
@@ -97,19 +107,36 @@ const TOOL_NOISE_PATTERNS = [
   /^\s*Approval check\b/i,
   /session so the user can approve/i,
   /^\s*git (status|diff)\b/,
+  /^\s*\[(?:cli-chat|tool|debug)\]/i,
+  /^\s*\{"(?:type|sessionId|role|toolUseId|providerData)"\s*:/,
+  /^\s*\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/,
 ];
 
-/** 把 CLI 回显的命令行/JSON 噪声折叠起来，默认只显示人话。 */
+/** 去掉 ANSI 颜色码、回车覆盖与零宽控制字符，避免手机上出现乱码。 */
+function cleanMobileText(text: string): string {
+  return text
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001b\][^\u0007]*\u0007/g, '')
+    .replace(/\[\d{1,2}(?:;\d{1,2})*m/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** 把 CLI 回显的命令行/JSON 噪声折叠起来，默认只显示结论和真正的 AI 正文。 */
 function splitToolNoise(text: string): { visible: string; hidden: number } {
-  if (!text.includes('\n')) return { visible: text, hidden: 0 };
-  const lines = text.split('\n');
+  const cleanedInput = cleanMobileText(text);
+  if (!cleanedInput.includes('\n')) return { visible: cleanedInput, hidden: 0 };
+  const lines = cleanedInput.split('\n');
   let hidden = 0;
   const visible = lines.filter((line) => {
     const noise = TOOL_NOISE_PATTERNS.some((pattern) => pattern.test(line));
     if (noise) hidden += 1;
     return !noise;
   });
-  if (hidden < 3) return { visible: text, hidden: 0 };
+  if (hidden === 0) return { visible: cleanedInput, hidden: 0 };
   const cleaned = visible.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   return { visible: cleaned, hidden };
 }
@@ -119,7 +146,13 @@ function friendlyChatError(raw: string): string {
   if (/Exceeded limit on max bytes to request body|BadRequest\.TooLarge|16777216/i.test(raw)) {
     return '这条会话的上下文太大了（历史消息、图片或工具输出累计超过模型 16MB 的请求体上限），模型服务拒绝了本次请求。请新建对话或切换模型后重试。';
   }
-  return raw;
+  if (/insufficient balance|余额不足|\(1008\)/i.test(raw)) {
+    return `账号余额不足：${raw}\n请充值或在 CLI 里切换模型供应商。`;
+  }
+  if (/Authentication required|auth_required|not logged in|未登录|请先登录|Unauthorized|401/i.test(raw)) {
+    return `这个 CLI 尚未登录或登录已过期：${raw}\n请先在电脑端终端登录后重试。`;
+  }
+  return cleanMobileText(raw);
 }
 
 const ChatMessageRow = memo(function ChatMessageRow({
@@ -138,13 +171,14 @@ const ChatMessageRow = memo(function ChatMessageRow({
   onArtifact: (name: string, path: string) => void;
 }) {
   const isUser = message.role === 'user';
-  const artifacts = isUser ? [] : extractArtifacts(message.text, cwd);
+  const cleanText = useMemo(() => cleanMobileText(message.text), [message.text]);
+  const artifacts = isUser ? [] : extractArtifacts(cleanText, cwd);
   const [raw, setRaw] = useState(false);
   const noise = useMemo(
-    () => (isUser ? { visible: message.text, hidden: 0 } : splitToolNoise(message.text)),
-    [isUser, message.text],
+    () => (isUser ? { visible: cleanText, hidden: 0 } : splitToolNoise(cleanText)),
+    [isUser, cleanText],
   );
-  const shown = raw ? message.text : noise.visible;
+  const shown = raw ? cleanText : noise.visible;
   return (
     <View style={[styles.msgRow, isUser ? styles.msgRowUser : styles.msgRowAgent]}>
       <View
@@ -159,7 +193,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           <Text style={{ color: palette.faint, fontSize: 9.5 }}>
             {isUser ? '我' : agent}
           </Text>
-          <Pressable onPress={() => onCopy(message.text)} hitSlop={8}>
+          <Pressable onPress={() => onCopy(cleanText)} hitSlop={8}>
             <Ionicons name="copy-outline" size={12} color={palette.faint} />
           </Pressable>
         </View>
@@ -208,8 +242,11 @@ export default function ChatScreen() {
   const [input, setInput] = useState('');
   const [streamText, setStreamText] = useState('');
   const [tools, setTools] = useState<string[]>([]);
+  const [showTools, setShowTools] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // 长时间没有任何增量时给一句提示：多半是 Agent 在电脑端等工具授权。
+  const [slow, setSlow] = useState(false);
   const [usage, setUsage] = useState({ input: 0, output: 0 });
   // 会话已有的累计 token（来自桌面端扫描），加上本次打开的增量。
   const [baseTokens, setBaseTokens] = useState(0);
@@ -223,8 +260,12 @@ export default function ChatScreen() {
   const [newAgent, setNewAgent] = useState('claude-code');
   const [newProject, setNewProject] = useState('');
   const [attachments, setAttachments] = useState<{ name: string; path: string }[]>([]);
-  // 用户上滑离开底部后，流式输出不再把列表拽回底部。
+  // 用户上滑离开底部后，流式输出不再把列表拽回底部；打开长对话时先自动贴底。
   const atBottomRef = useRef(true);
+  const initialPinRef = useRef(true);
+  const pinTokenRef = useRef(0);
+  const suppressScrollRef = useRef(false);
+  const scrollSuppressTokenRef = useRef(0);
   const [showJump, setShowJump] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [artifact, setArtifact] = useState<{ name: string; path: string } | null>(null);
@@ -267,6 +308,11 @@ export default function ChatScreen() {
     activeRef.current = active;
   }, [active]);
 
+  const activeMeta = active ? snapshot?.chatSessionMeta?.[`${active.agentId}|${active.id}`] : undefined;
+  const activeTitle = active
+    ? activeMeta?.alias?.trim() || prettySessionTitle(active.title)
+    : '';
+
   /**
    * 回复结束后重读 Agent 自己的会话文件（唯一真相），给 CLI 落盘留出余量：
    * 没读到本轮正文时自动重试，手机和电脑最终显示同一份历史。
@@ -281,22 +327,38 @@ export default function ChatScreen() {
         if (canonicalTokenRef.current !== token) return;
         const fire = () => {
           if (canonicalTokenRef.current !== token) return;
-          if (activeRef.current?.id !== session.id) return;
+          if (
+            activeRef.current?.id !== session.id ||
+            activeRef.current?.agentId !== session.agentId
+          ) {
+            return;
+          }
           api
             .sessionMessages(session.agentId, session.id, session.source, 300)
             .then((list) => {
               if (canonicalTokenRef.current !== token) return;
-              if (activeRef.current?.id !== session.id) return;
-              setMessages(list);
-              if (!target) return;
+              if (
+                activeRef.current?.id !== session.id ||
+                activeRef.current?.agentId !== session.agentId
+              ) {
+                return;
+              }
+              // 落盘读取短暂返回空列表时，保留本机缓存/当前正文，不把界面清空。
               const merged = compactText(
                 list
                   .filter((item) => item.role === 'assistant')
                   .map((item) => item.text)
                   .join('\n'),
               );
-              if (!merged.includes(target) && index + 1 < delays.length) {
+              const missingExpected = Boolean(target) && !merged.includes(target);
+              if (missingExpected && index + 1 < delays.length) {
+                // CLI 还没把本轮回复落盘：先保留刚显示的正文，等下一次重试再替换。
                 attempt(index + 1);
+                return;
+              }
+              if (list.length > 0) {
+                setMessages(list);
+                void writeChatHistory(session.agentId, session.id, list);
               }
             })
             .catch(() => {
@@ -317,6 +379,18 @@ export default function ChatScreen() {
     timerRef.current = null;
     runRef.current = null;
   }, []);
+
+  // 另一端删除了当前会话：同步退出对话页，避免继续查看已移除的对话。
+  useEffect(() => {
+    if (!active || !active.id || active.id.startsWith('draft-')) return;
+    if (!activeMeta?.hidden) return;
+    stopPolling();
+    setBusy(false);
+    activeRef.current = null;
+    setActive(null);
+    setMessages([]);
+    show('这个对话已在另一端删除', 'info');
+  }, [activeMeta?.hidden, active?.agentId, active?.id, stopPolling, show]);
 
   useEffect(() => () => stopPolling(), [stopPolling]);
 
