@@ -519,10 +519,25 @@ fn kimi_messages_uncached(path: &Path, limit: usize) -> Vec<ChatMessage> {
 /// （`~/.codex/sessions/<年>/<月>/<日>/rollout-<时间>-<会话 id>.jsonl`），
 /// 因此按会话 id 匹配文件名再解析消息。
 fn codex_messages(session_id: &str, limit: usize) -> Vec<ChatMessage> {
+    let Some(path) = find_codex_rollout(session_id) else {
+        return Vec::new();
+    };
+    codex_rollout_messages(&path, limit)
+}
+
+/// 在 `~/.codex/sessions` 里按会话 id 找最新的 rollout 文件；命中的路径缓存 20s。
+fn find_codex_rollout(session_id: &str) -> Option<PathBuf> {
+    if let Ok(cache) = codex_path_cache().lock() {
+        if let Some((at, path)) = cache.get(session_id) {
+            if at.elapsed() < CODEX_PATH_TTL && path.is_file() {
+                return Some(path.clone());
+            }
+        }
+    }
     let root = paths::home().join(".codex").join("sessions");
     let mut stack = vec![root];
     let mut found: Option<PathBuf> = None;
-    let mut newest = std::time::SystemTime::UNIX_EPOCH;
+    let mut newest = SystemTime::UNIX_EPOCH;
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
@@ -541,16 +556,30 @@ fn codex_messages(session_id: &str, limit: usize) -> Vec<ChatMessage> {
             let modified = entry
                 .metadata()
                 .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                .unwrap_or(SystemTime::UNIX_EPOCH);
             if found.is_none() || modified > newest {
                 newest = modified;
                 found = Some(path);
             }
         }
     }
-    let Some(path) = found else { return Vec::new() };
+    if let Some(path) = &found {
+        if let Ok(mut cache) = codex_path_cache().lock() {
+            cache.retain(|_, (at, _)| at.elapsed() < CODEX_PATH_TTL);
+            cache.insert(session_id.to_string(), (Instant::now(), path.clone()));
+        }
+    }
+    found
+}
+
+/// Codex / Trae CLI 的 rollout JSONL 解析：每条 payload 是 message 时取 role + content。
+fn codex_rollout_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
+    cached_tail_messages(path, limit, codex_rollout_messages_uncached)
+}
+
+fn codex_rollout_messages_uncached(path: &Path, limit: usize) -> Vec<ChatMessage> {
     let mut out: VecDeque<ChatMessage> = VecDeque::new();
-    for line in tail_lines(&path) {
+    for line in tail_lines(path) {
         let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
         let Some(payload) = value.get("payload") else { continue };
         if payload.get("type").and_then(|x| x.as_str()) != Some("message") {
@@ -572,15 +601,51 @@ fn codex_messages(session_id: &str, limit: usize) -> Vec<ChatMessage> {
     out.into()
 }
 
+/// CodeBuddy / WorkBuddy 等 OpenAI Responses 风格的记录是否属于注入/压缩噪音。
+fn is_plumbing_record(value: &Value) -> bool {
+    let flag = |key: &str| value.get(key).and_then(|v| v.as_bool()) == Some(true);
+    if flag("isMeta")
+        || flag("isCompactInternal")
+        || flag("isCompacted")
+        || flag("isSummary")
+        || value.get("compactType").is_some()
+        || value.get("teammateMessage").is_some()
+    {
+        return true;
+    }
+    if let Some(provider) = value.get("providerData") {
+        if provider.get("skipRun").and_then(|v| v.as_bool()) == Some(true) {
+            return true;
+        }
+        if provider.get("agent").and_then(|v| v.as_str()) == Some("compact") {
+            return true;
+        }
+    }
+    false
+}
+
 fn jsonl_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
+    cached_tail_messages(path, limit, jsonl_messages_uncached)
+}
+
+fn jsonl_messages_uncached(path: &Path, limit: usize) -> Vec<ChatMessage> {
     let mut out: VecDeque<ChatMessage> = VecDeque::new();
     for line in tail_lines(path) {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let role = ["type", "role"]
-            .iter()
-            .find_map(|key| value.get(key).and_then(|x| x.as_str()))
+        if is_plumbing_record(&value) {
+            continue;
+        }
+        // CodeBuddy 记录同时带 type:"message" 与 role:"user"；Claude 记录没有顶层 role。
+        let role = value
+            .get("role")
+            .and_then(|x| x.as_str())
+            .or_else(|| {
+                ["type", "role"]
+                    .iter()
+                    .find_map(|key| value.get(key).and_then(|x| x.as_str()))
+            })
             .or_else(|| {
                 value
                     .get("message")

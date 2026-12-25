@@ -106,6 +106,7 @@ mod work;
 
 use agents::*;
 pub use messages::{read_messages, ChatMessage};
+pub(crate) use messages::collect_messages;
 pub use work::{work_spans_cached, work_spans_fast, SessionWork};
 
 /// 强制重扫：新建会话或回复结束后立刻拿到新条目，不等 30 秒缓存。
@@ -114,6 +115,16 @@ pub fn scan_fresh() -> Vec<AgentSession> {
         *c = None;
     }
     scan()
+}
+
+/// 从最近一次扫描结果里按 (agent_id, session_id) 找到完整会话（含 cwd）。
+/// 历史读取接口只带 agent/session/source，没有 cwd 时靠这里补齐。
+pub fn find_session(agent_id: &str, session_id: &str) -> Option<AgentSession> {
+    let guard = cache().lock().ok()?;
+    let (_, list) = guard.as_ref()?;
+    list.iter()
+        .find(|s| s.agent_id == agent_id && s.id == session_id)
+        .cloned()
 }
 
 pub fn scan() -> Vec<AgentSession> {
@@ -159,18 +170,18 @@ pub fn scan() -> Vec<AgentSession> {
         ),
         (
             paths::home().join(".codebuddy").join("projects"),
-            "codebuddy",
-            "CodeBuddy",
+            "codebuddy-code",
+            "CodeBuddy Code",
         ),
         (
             paths::expand("%APPDATA%/CodeBuddy/projects"),
-            "codebuddy",
-            "CodeBuddy",
+            "codebuddy-code",
+            "CodeBuddy Code",
         ),
         (
             paths::expand("%LOCALAPPDATA%/CodeBuddy/projects"),
-            "codebuddy",
-            "CodeBuddy",
+            "codebuddy-code",
+            "CodeBuddy Code",
         ),
     ] {
         if dir.is_dir() && workbuddy_dirs.insert(dir.to_string_lossy().to_lowercase()) {
@@ -225,9 +236,10 @@ pub fn scan() -> Vec<AgentSession> {
     scan_iflow(&mut out);
     scan_kimi(&mut out);
     scan_antigravity(&mut out);
-    scan_minimax(&mut out);
     scan_qoder(&mut out);
-    scan_doubao(&mut out);
+    scan_trae_cli(&mut out);
+    // 豆包 / MiniMax 等没有本地会话文件的 ACP CLI：通过 session/list 与元数据索引列会话。
+    scan_acp_sessions(&mut out);
     for (root, id, name) in [
         (
             paths::expand("%APPDATA%/Trae CN/User/workspaceStorage"),
@@ -263,6 +275,10 @@ pub fn scan() -> Vec<AgentSession> {
             scan_trae_trust(&mut out, &mut trae_seen, db, id, name);
         }
     }
+    // 同一会话可能同时来自本地会话文件、ACP session/list 和元数据索引：
+    // 保留先出现的（文件扫描优先，历史读取更快），去掉重复项。
+    let mut seen_sessions: HashSet<(String, String)> = HashSet::new();
+    out.retain(|session| seen_sessions.insert((session.agent_id.clone(), session.id.clone())));
     // Keep the displayed agent name in sync with its id. This prevents a
     // session from showing "Codex" (and the OpenAI logo) under ZCode/OpenCode
     // just because the underlying store used a shared schema.
