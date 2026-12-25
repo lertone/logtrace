@@ -878,3 +878,113 @@ fn install_cli_agent_sync(app: tauri::AppHandle, id: String) -> Result<CliCatalo
                     // 再给读取线程一点时间把最后几行送出来。
                     while let Ok(line) = rx.recv_timeout(Duration::from_millis(80)) {
                         log.push_str(&line);
+                        log.push('\n');
+                        pending.push_str(&line);
+                        pending.push('\n');
+                    }
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待 npm 安装结束失败：{e}"))?;
+    if !pending.trim().is_empty() {
+        let _ = app.emit(
+            "cli-install-progress",
+            serde_json::json!({ "id": id, "stage": "running", "message": last_lines(&pending, 4) }),
+        );
+    }
+    if !status.success() {
+        let _ = app.emit(
+            "cli-install-progress",
+            serde_json::json!({ "id": id, "stage": "error", "message": last_lines(&log, 4) }),
+        );
+        return Err(format!(
+            "安装 {} 失败：{}",
+            def.name,
+            last_lines(&log, 4)
+        ));
+    }
+    clear_cache();
+    let item = build_item(def);
+    upsert_disk_cache_item(&item);
+    if !item.installed {
+        // 有些包安装后命令名不同或需要重开终端刷新 PATH；给出明确提示。
+        let _ = app.emit(
+            "cli-install-progress",
+            serde_json::json!({ "id": id, "stage": "done", "message": "安装完成，但暂时没找到可执行命令，可点刷新重试" }),
+        );
+    } else {
+        let _ = app.emit(
+            "cli-install-progress",
+            serde_json::json!({ "id": id, "stage": "done", "message": format!("{} 已安装", def.name) }),
+        );
+    }
+    Ok(item)
+}
+
+
+
+/// 打开系统终端完成 CLI 登录。
+/// 不内置终端窗口：只把 `claude auth login` 这类命令交给 Windows Terminal / conhost 执行，
+/// 登录态由 CLI 自己落盘，完成后前端刷新目录即可看到「已登录」。
+#[tauri::command]
+pub fn login_cli_agent(id: String) -> Result<String, String> {
+    crate::permissions::require(crate::permissions::Capability::Execute)?;
+    let def = def(&id).ok_or_else(|| format!("未知的 CLI：{id}"))?;
+    let (name, _, _) = crate::commands::resolve_cli_any(def.binaries)
+        .ok_or_else(|| format!("{} 还没有安装，请先一键安装", def.name))?;
+    let args = def.login_args.unwrap_or(&[]);
+    let command = if args.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} {}", args.join(" "))
+    };
+    open_login_terminal(&command, def.name)?;
+    Ok(command)
+}
+
+/// 在新终端窗口里执行登录命令，并停在窗口里方便用户看提示。
+fn open_login_terminal(command: &str, agent_name: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // cmd /k 会保留窗口；start 让命令在独立控制台里跑，不阻塞 Tauri。
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C")
+            .arg("start")
+            .arg("")
+            .arg("cmd")
+            .arg("/k")
+            .arg(command)
+            .current_dir(home_dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.creation_flags(0x0800_0000);
+        cmd.spawn()
+            .map_err(|e| format!("打开终端失败：{e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (command, agent_name);
+        Err("当前系统暂不支持一键打开登录终端".into())
+    }
+}
+
+fn home_dir() -> std::path::PathBuf {
+    std::env::var("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_ids_are_unique_and_cover_existing_agents() {
