@@ -1394,11 +1394,92 @@ fn move_draft_pref_in_map(map: &mut HashMap<String, String>, agent_id: &str, rea
     }
 }
 
-/// 从 ACP 的 `configOptions` 里取出模型选项。OpenCode 与 Copilot 的返回结构一致。
-fn parse_acp_model_config(result: &serde_json::Value) -> Option<AcpModelConfig> {
-    let model_opt = result
-        .get("configOptions")
-        .and_then(|v| v.as_array())?
+fn option_prefs_loaded() -> &'static Mutex<Option<HashMap<String, String>>> {
+    static PREFS: OnceLock<Mutex<Option<HashMap<String, String>>>> = OnceLock::new();
+    PREFS.get_or_init(|| Mutex::new(None))
+}
+
+fn option_prefs_path() -> PathBuf {
+    paths::ledger_home().join("session-options.json")
+}
+
+fn ensure_option_prefs(guard: &mut Option<HashMap<String, String>>) {
+    if guard.is_none() {
+        let loaded = fs::read_to_string(option_prefs_path())
+            .ok()
+            .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
+            .unwrap_or_default();
+        *guard = Some(loaded);
+    }
+}
+
+fn with_option_prefs<T>(edit: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
+    let mut guard = option_prefs_loaded().lock().unwrap_or_else(|e| e.into_inner());
+    ensure_option_prefs(&mut guard);
+    let map = guard.as_mut().expect("option prefs initialized");
+    let out = edit(map);
+    if let Ok(text) = serde_json::to_string_pretty(&*map) {
+        let path = option_prefs_path();
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::write(&path, text);
+    }
+    out
+}
+
+fn option_pref_key(agent_id: &str, session_id: &str, option_id: &str) -> String {
+    format!("{agent_id}|{}|{option_id}", normalize_session_id(session_id))
+}
+
+fn option_pref(agent_id: &str, session_id: &str, option_id: &str) -> Option<String> {
+    let key = option_pref_key(agent_id, session_id, option_id);
+    let value = {
+        let mut guard = option_prefs_loaded().lock().unwrap_or_else(|e| e.into_inner());
+        ensure_option_prefs(&mut guard);
+        guard.as_ref().and_then(|map| map.get(&key).cloned())
+    };
+    value.filter(|v| !v.trim().is_empty())
+}
+
+/// 启动常驻进程时查偏好：全新会话读草稿键 `agent||option`，已有会话按会话 id。
+fn option_pref_for_spawn(
+    agent_id: &str,
+    session_id: &str,
+    fresh: bool,
+    option_id: &str,
+) -> Option<String> {
+    if fresh {
+        option_pref(agent_id, "", option_id)
+    } else {
+        option_pref(agent_id, session_id, option_id)
+    }
+}
+
+fn save_option_pref(agent_id: &str, session_id: &str, option_id: &str, value: Option<&str>) {
+    let key = option_pref_key(agent_id, session_id, option_id);
+    with_option_prefs(|map| match value {
+        Some(value) if !value.trim().is_empty() => {
+            map.insert(key, value.trim().to_string());
+        }
+        _ => {
+            map.remove(&key);
+        }
+    });
+}
+
+/// 新建会话拿到真实 id 后，把草稿键下的思考强度/子 Agent 等选择迁过去。
+fn move_draft_option_prefs_in_map(
+    map: &mut HashMap<String, String>,
+    agent_id: &str,
+    real_session_id: &str,
+) {
+    let real = normalize_session_id(real_session_id);
+    if real.is_empty() {
+        return;
+    }
+    let prefix = format!("{agent_id}||");
+    let moved: Vec<(String, String)> = map
         .iter()
         .find(|opt| opt.get("id").and_then(|v| v.as_str()) == Some("model"))?;
     let current = model_opt
