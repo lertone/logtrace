@@ -2891,7 +2891,61 @@ fn codex_model_list(warm: &WarmSession) -> Vec<ModelOption> {
     cached
 }
 
-fn codex_models_info(warm: &WarmSession, sid: &str, models: &[ModelOption]) -> SessionModelInfo {
+/// 读取 Codex 本地缓存的模型目录（~/.codex/models_cache.json）。
+fn codex_cached_models() -> Vec<ModelOption> {
+    let Ok(text) = fs::read_to_string(paths::home().join(".codex").join("models_cache.json")) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let mut out: Vec<ModelOption> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in value
+        .get("models")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        if item.get("visibility").and_then(|v| v.as_str()) == Some("hide") {
+            continue;
+        }
+        let slug = item
+            .get("slug")
+            .or_else(|| item.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if slug.is_empty() || !seen.insert(slug.clone()) {
+            continue;
+        }
+        let label = item
+            .get("display_name")
+            .or_else(|| item.get("displayName"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| slug.clone());
+        let description = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        out.push(ModelOption {
+            value: slug,
+            label,
+            description,
+        });
+        if out.len() >= 80 {
+            break;
+        }
+    }
+    out
+}
+
+/// 读取 Gemini CLI 官方模型列表（离线走缓存凭据；不依赖 ACP 会话）。
     let pref = model_pref("codex", sid)
         .filter(|value| models.is_empty() || models.iter().any(|m| m.value == *value));
     let warm_model = warm
