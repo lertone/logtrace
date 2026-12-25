@@ -1409,7 +1409,7 @@ export default function ChatScreen() {
                 ) : null}
                 {streamText ? (
                   <View style={styles.artifacts}>
-                    {extractArtifacts(streamText, active.cwd).map((path) => (
+                    {extractArtifacts(cleanMobileText(streamText), active.cwd).map((path) => (
                       <Pressable
                         key={path}
                         onPress={() => openArtifact(fileBaseName(path), path)}
@@ -1437,7 +1437,13 @@ export default function ChatScreen() {
           gap: 12,
         }}
         onContentSizeChange={() => {
-          if (atBottomRef.current) scrollDown();
+          if (initialPinRef.current || atBottomRef.current) scrollDown(false);
+        }}
+        onLayout={() => {
+          if (initialPinRef.current || atBottomRef.current) scrollDown(false);
+        }}
+        onScrollBeginDrag={() => {
+          initialPinRef.current = false;
         }}
         onScroll={handleScroll}
         scrollEventThrottle={80}

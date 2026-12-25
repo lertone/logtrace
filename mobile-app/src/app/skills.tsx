@@ -12,9 +12,10 @@ import {
   Sheet,
   useToast,
 } from '../components/ui';
+import { AttachmentPicker, type PickedAttachment } from '../components/AttachmentPicker';
 import { useApp } from '../lib/store';
 import { radius } from '../lib/theme';
-import type { AgentRef, SkillView } from '../lib/types';
+import type { AgentRef, SkillFile, SkillView } from '../lib/types';
 import {
   readPersonaCache,
   readSkillCache,
@@ -40,6 +41,8 @@ export default function SkillsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [draftFiles, setDraftFiles] = useState<SkillFile[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<PickedAttachment[]>([]);
   const [saving, setSaving] = useState(false);
   const [assignSkill, setAssignSkill] = useState<SkillView | null>(null);
 
@@ -105,10 +108,46 @@ export default function SkillsScreen() {
       triggers: skill.triggers,
       content: skill.content,
     });
+    setDraftFiles(skill.files ?? []);
+    setPendingFiles([]);
+  };
+
+  const openNew = () => {
+    setDraft(EMPTY);
+    setDraftFiles([]);
+    setPendingFiles([]);
+  };
+
+  const closeDraft = () => {
+    setDraft(null);
+    setDraftFiles([]);
+    setPendingFiles([]);
+  };
+
+  const removeExistingFile = async (name: string) => {
+    const skillId = draft?.original?.id;
+    if (!skillId || !api) return;
+    if (!online) {
+      show('离线时不能删除技能附件，联网后再试', 'error');
+      return;
+    }
+    try {
+      const next = await api.removeSkillFile(skillId, name);
+      setDraftFiles(next.files ?? []);
+      setSkills((prev) => prev.map((item) => (item.id === next.id ? next : item)));
+      setDraft((current) => (current ? { ...current, original: next } : current));
+      show(`已移除附件 ${name}`, 'ok');
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    }
   };
 
   const save = async () => {
     if (!api || !draft || !draft.name.trim()) return;
+    if (!online && pendingFiles.length > 0) {
+      show('离线时不能上传附件，请联网后再保存', 'error');
+      return;
+    }
     setSaving(true);
     const original = draft.original;
     const payload = {
@@ -122,9 +161,34 @@ export default function SkillsScreen() {
       updatedAt: original?.updatedAt || '',
     };
     try {
-      await api.saveSkill(payload);
-      show(original ? '技能已保存' : '技能已创建', 'ok');
-      setDraft(null);
+      let saved = await api.saveSkill(payload);
+      let attached = 0;
+      const failed: PickedAttachment[] = [];
+      for (const file of pendingFiles) {
+        try {
+          saved = await api.attachSkillFile(saved.id, file.path);
+          attached += 1;
+        } catch {
+          failed.push(file);
+        }
+      }
+      if (failed.length > 0) {
+        setPendingFiles(failed);
+        setDraft((current) => (current ? { ...current, original: saved } : current));
+        setDraftFiles(saved.files ?? []);
+        show(`技能已保存，但 ${failed.length} 个附件添加失败，请重试`, 'error');
+        reload();
+        return;
+      }
+      show(
+        attached > 0
+          ? `技能已${original ? '保存' : '创建'}，并添加 ${attached} 个附件`
+          : original
+            ? '技能已保存'
+            : '技能已创建',
+        'ok',
+      );
+      closeDraft();
       reload();
     } catch {
       if (online) {
@@ -146,7 +210,7 @@ export default function SkillsScreen() {
             ],
       );
       show('已离线保存，联网后同步', 'ok');
-      setDraft(null);
+      closeDraft();
     } finally {
       setSaving(false);
     }
@@ -230,7 +294,7 @@ export default function SkillsScreen() {
                 技能按 Agent 分配；保存后会同步到全局技能目录和契约索引。
               </Text>
             </View>
-            <Btn title="新建" icon="add" small variant="ghost" onPress={() => setDraft(EMPTY)} />
+            <Btn title="新建" icon="add" small variant="ghost" onPress={openNew} />
           </View>
 
           {skills.length === 0 ? (
@@ -309,7 +373,7 @@ export default function SkillsScreen() {
 
       <Sheet
         visible={Boolean(draft)}
-        onClose={() => setDraft(null)}
+        onClose={closeDraft}
         title={draft?.original ? '编辑技能' : '新建技能'}
       >
         <ScrollView style={{ maxHeight: 520 }} keyboardShouldPersistTaps="handled">
