@@ -548,3 +548,113 @@ fn probe_auth(def: &CatalogDef, installed: bool) -> (String, String) {
                         .and_then(|v| v.as_str())
                         .map(|s| !s.trim().is_empty())
                         .unwrap_or(false);
+                    let auth_ok = value
+                        .get("selectedAuthType")
+                        .and_then(|v| v.as_str())
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false);
+                    configured = key_ok || auth_ok;
+                }
+            }
+            if configured {
+                log("logged_in", "已配置登录/API Key")
+            } else {
+                log("logged_out", "未配置登录或 API Key")
+            }
+        }
+        "kimi-cli" => {
+            let mut configured = env_nonempty("MOONSHOT_API_KEY");
+            if let Some(text) = home_text(".kimi-code/config.toml") {
+                for line in text.lines() {
+                    if let Some((key, value)) = line.split_once('=') {
+                        if key.trim() == "api_key" {
+                            let value = value.trim().trim_matches('"');
+                            if !value.is_empty() {
+                                configured = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if configured {
+                log("logged_in", "已配置模型/凭据")
+            } else {
+                log("logged_out", "未配置登录或 API Key")
+            }
+        }
+        "minimax-code" => {
+            let auth_ok = home_text(".minimax/auth/prod/cn/mcode-public/auth.json")
+                .map(|t| t.len() > 2)
+                .unwrap_or(false)
+                || env_nonempty("MINIMAX_API_KEY");
+            if auth_ok {
+                log("logged_in", "已登录 MiniMax 账号")
+            } else {
+                log("logged_out", "未登录")
+            }
+        }
+        "copilot-cli" => {
+            if env_nonempty("GH_TOKEN")
+                || env_nonempty("GITHUB_TOKEN")
+                || std::process::Command::new("gh")
+                    .args(["auth", "status"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            {
+                log("logged_in", "已检测到 GitHub 登录")
+            } else {
+                log("unknown", "登录状态未知")
+            }
+        }
+        _ => {
+            if let Some(at) = cached_auth(def.id) {
+                let date = at.get(0..10).unwrap_or("").to_string();
+                return log("logged_in", &format!("最近对话成功（{date}）"));
+            }
+            log("unknown", "登录状态未知")
+        }
+    }
+}
+
+fn build_item(def: &CatalogDef) -> CliCatalogItem {
+    let (path, version) = probe_version(def);
+    let (auth_state, auth_detail) = probe_auth(def, path.is_some());
+    let login_command = def.login_args.map(|args| {
+        let mut parts = vec![def.binaries.first().copied().unwrap_or(def.id)];
+        parts.extend_from_slice(args);
+        parts.join(" ")
+    });
+    CliCatalogItem {
+        id: def.id.to_string(),
+        name: def.name.to_string(),
+        vendor: def.vendor.to_string(),
+        region: def.region.to_string(),
+        description: def.description.to_string(),
+        chat: true,
+        installed: path.is_some(),
+        path,
+        version,
+        install_kind: Some(if def.npm.is_some() { "npm" } else { "manual" }.to_string()),
+        install_package: def.npm.map(|s| s.to_string()),
+        login_hint: def.login_hint.to_string(),
+        login_command,
+        auth_state,
+        auth_detail,
+        docs: def.docs.map(|s| s.to_string()),
+    }
+}
+
+fn empty_item(def: &CatalogDef) -> CliCatalogItem {
+    CliCatalogItem {
+        id: def.id.to_string(),
+        name: def.name.to_string(),
+        vendor: def.vendor.to_string(),
+        region: def.region.to_string(),
+        description: def.description.to_string(),
+        chat: true,
+        installed: false,
+        path: None,
