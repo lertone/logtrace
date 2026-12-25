@@ -571,11 +571,19 @@ export function Workspace({
     }
   };
 
-  const hideSession = (session: AgentSession) => {
-    const next = [...hidden, session.id];
-    setHidden(next);
-    writeJson(HIDDEN_KEY, next);
-    if (active?.id === session.id) setActive(null);
+  const hideSession = async (session: AgentSession) => {
+    try {
+      const next = await api.setChatSessionMeta({
+        agentId: session.agentId,
+        sessionId: session.id,
+        hidden: true,
+      });
+      setMeta(next);
+      if (sameSession(active, session)) setActive(null);
+      notify("ok", "已删除对话，电脑和手机会同步移除");
+    } catch (e) {
+      notify("error", errText(e));
+    }
   };
 
   const createSession = () => {
@@ -584,7 +592,14 @@ export function Workspace({
       notify("error", "先选择一个项目");
       return;
     }
-    const agent = CHAT_AGENTS.find((item) => item.id === newAgent) ?? CHAT_AGENTS[0];
+    const option = agentOptions.find((item) => item.id === newAgent) ?? agentOptions[0];
+    const agent = { id: option?.id ?? newAgent, label: option?.label ?? newAgent };
+    if (option && !option.installed) {
+      notify("info", `${option.label} 还没有安装，已在「发现 CLI」里打开安装入口`);
+      setNewOpen(false);
+      setCatalogOpen(true);
+      return;
+    }
     const draft: AgentSession = {
       id: `draft-${Date.now()}`,
       agentId: agent.id,
@@ -604,10 +619,14 @@ export function Workspace({
   };
 
   /** 回复结束：强制重扫，并用真实会话替换草稿。 */
-  const handleDone = async (sessionId: string) => {
+  const handleDone = async (sessionId: string, agentId?: string) => {
     const list = await load(true);
     if (!sessionId) return;
-    const real = list.find((session) => session.id === sessionId);
+    // 必须同时匹配 agentId：不同 CLI/项目可能生成相同 id，只按 id 找会串到别的会话。
+    const real =
+      (agentId
+        ? list.find((session) => session.id === sessionId && session.agentId === agentId)
+        : undefined) ?? list.find((session) => session.id === sessionId);
     if (real) {
       // 草稿阶段选过的模型标签迁到真实会话 id 下，替换草稿后按钮不闪回“模型”。
       try {
@@ -620,8 +639,21 @@ export function Workspace({
       } catch {
         // 忽略本地缓存失败，仅影响标签初始显示。
       }
-      setActive(real);
-      const next = { ...seen, [real.id]: real.updatedAt || "" };
+      migrateDraftSessionControls(real.agentId, real.id);
+      setSessions((prev) =>
+        prev.filter(
+          (item) =>
+            !item.id.startsWith("draft-") ||
+            !(item.agentId === real.agentId || item.id === real.id),
+        ),
+      );
+      setActive((current) => {
+        if (!current) return real;
+        if (current.id.startsWith("draft-")) return real;
+        if (current.id === real.id && current.agentId === real.agentId) return real;
+        return current;
+      });
+      const next = { ...seen, [sessionKey(real)]: real.updatedAt || "" };
       setSeen(next);
       writeJson(SEEN_KEY, next);
     }
@@ -676,8 +708,16 @@ export function Workspace({
             >
               {railCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
             </button>
-            <button className="icon-btn" title="刷新" onClick={() => void load()}>
+            <button className="icon-btn" title="刷新会话" onClick={() => void load(true)}>
               {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+            </button>
+            <button
+              className="icon-btn"
+              title="发现 / 安装 CLI Agent"
+              aria-label="发现 / 安装 CLI Agent"
+              onClick={() => setCatalogOpen(true)}
+            >
+              <PackagePlus size={14} />
             </button>
             <button className="icon-btn" title="新建会话" onClick={() => setNewOpen(true)}>
               <MessageSquarePlus size={14} />
@@ -688,17 +728,59 @@ export function Workspace({
           </div>
         </header>
 
+        {installedCatalog.length > 0 ? (
+          <div className="workspace-auth-strip">
+            <button
+              type="button"
+              className="workspace-auth-toggle"
+              aria-expanded={authStripOpen}
+              onClick={() => setAuthStripOpen((v) => !v)}
+            >
+              <span className="workspace-auth-title">
+                已装 {installedCatalog.length} · 未登录 {loggedOutCount}
+              </span>
+              <ChevronDown size={12} className={authStripOpen ? "open" : ""} />
+            </button>
+            {loggedOutCount > 0 ? (
+              <span className="workspace-auth-hint">点右侧「登录」可在系统终端完成授权</span>
+            ) : null}
+            {authStripOpen ? (
+              <div className="workspace-auth-chips">
+                {installedCatalog.map((item) => (
+                  <button
+                    key={item.id}
+                    className={`workspace-auth-chip is-${item.authState}`}
+                    title={`${item.name} · ${authText(item)}${
+                      item.authState === "logged_out" ? "（点击登录）" : ""
+                    }`}
+                    aria-label={`${item.name}：${authText(item)}`}
+                    onClick={() =>
+                      item.authState === "logged_out"
+                        ? void loginAgent(item)
+                        : setCatalogOpen(true)
+                    }
+                  >
+                    <AgentIcon id={item.id} name={item.name} size={18} />
+                    <i className="workspace-auth-dot" />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <label className="workspace-search">
           <Search size={13} />
           <input
+            ref={searchRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索会话、项目或 Agent"
+            placeholder="搜索会话、项目或 Agent（Ctrl+K）"
           />
         </label>
 
         <div className="workspace-items">
-          {list.length === 0 ? (
+          {list.length === 0 && hits.length === 0 ? (
             <p className="workspace-empty">还没有会话。点右上角新建，或先在项目里跑一次 Agent。</p>
           ) : (
             list.map((session) => (
