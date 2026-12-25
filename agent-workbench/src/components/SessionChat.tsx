@@ -1503,7 +1503,51 @@ export function SessionChat({
             </div>
           )}
 
-          {error && <div className="chat-error">{error}</div>}
+          {permission ? (
+            <div className="chat-permission" role="alertdialog" aria-label="工具审批">
+              <div className="chat-permission-head">
+                <ShieldAlert size={13} />
+                <strong>{permission.title || "Agent 请求执行工具"}</strong>
+                {permission.kind ? (
+                  <span className="chat-permission-kind">{permission.kind}</span>
+                ) : null}
+              </div>
+              {permission.detail ? (
+                <pre className="chat-permission-detail">{permission.detail}</pre>
+              ) : null}
+              <div className="chat-permission-actions">
+                {permission.options.map((option) => {
+                  const reject = option.kind.startsWith("reject");
+                  return (
+                    <button
+                      key={option.optionId}
+                      className={`btn sm${reject ? " ghost" : ""}`}
+                      disabled={Boolean(permissionBusy)}
+                      onClick={() => void answerPermission(option.optionId)}
+                    >
+                      {permissionBusy === option.optionId
+                        ? "处理中…"
+                        : option.name || (reject ? "拒绝" : "允许")}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="chat-permission-hint">
+                3 分钟内不选择会自动取消这一步，Agent 会另想办法继续。
+              </p>
+            </div>
+          ) : null}
+
+          {error && (
+            <div className="chat-error">
+              <span>{error}</span>
+              {needsLogin && (
+                <button className="btn ghost sm" onClick={() => void openLogin()}>
+                  <LogIn size={12} /> 打开登录终端
+                </button>
+              )}
+            </div>
+          )}
           </div>
         </div>
 
