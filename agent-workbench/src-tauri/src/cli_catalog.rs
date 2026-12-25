@@ -988,3 +988,14 @@ mod tests {
 
     #[test]
     fn catalog_ids_are_unique_and_cover_existing_agents() {
+        let mut seen = std::collections::HashSet::new();
+        for item in CATALOG {
+            assert!(seen.insert(item.id), "duplicate catalog id {}", item.id);
+            assert!(!item.binaries.is_empty());
+        }
+        for id in ["claude-code", "codex", "opencode", "copilot-cli", "gemini-cli", "qwen-code", "kimi-cli", "iflow", "doubao"] {
+            let item = def(id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(item.login_args.is_some(), "{id} missing login entry");
+        }
+    }
+}
