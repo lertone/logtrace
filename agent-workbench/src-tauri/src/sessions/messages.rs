@@ -283,8 +283,44 @@ pub(super) fn kimi_wire_message(value: &Value) -> Option<(String, String)> {
     }
 }
 
+/// 去掉终端 ANSI 转义、回车覆盖与控制字符，避免手机/桌面历史里出现乱码。
+pub(super) fn strip_terminal_noise(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\u{1b}' => {
+                // CSI/OSC 等转义序列：跳到终止字节。
+                match chars.peek().copied() {
+                    Some('[') => {
+                        chars.next();
+                        while let Some(c) = chars.next() {
+                            if ('@'..='~').contains(&c) {
+                                break;
+                            }
+                        }
+                    }
+                    Some(']') => {
+                        chars.next();
+                        while let Some(c) = chars.next() {
+                            if c == '\u{7}' {
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            '\r' => {}
+            c if c.is_control() && c != '\n' && c != '\t' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 pub(super) fn clean_chat_text(text: &str, role: &str) -> String {
-    let mut body = text.to_string();
+    let mut body = strip_terminal_noise(text);
     if let Some(start) = body.find("<user_query>") {
         let rest = &body[start + "<user_query>".len()..];
         body = rest.split("</user_query>").next().unwrap_or(rest).to_string();
@@ -297,10 +333,12 @@ pub(super) fn clean_chat_text(text: &str, role: &str) -> String {
         }
         body.replace_range(start..end + "</system-reminder>".len(), "");
     }
-    // Gemini CLI / iFlow 会把工作区快照和 hook 上下文写进用户消息，不属于对话正文。
+    // Gemini CLI / iFlow / Codex / Trae CLI 会把工作区快照、环境提示写进用户消息，
+    // 这些不是对话正文，不能让它们混进历史或在续聊时重复喂给模型。
     for (open, close) in [
         ("<session_context>", "</session_context>"),
         ("<hook_context>", "</hook_context>"),
+        ("<environment_context>", "</environment_context>"),
     ] {
         while let (Some(start), Some(end)) = (body.find(open), body.find(close)) {
             if end <= start {
@@ -320,9 +358,29 @@ pub(super) fn clean_chat_text(text: &str, role: &str) -> String {
     out
 }
 
+#[cfg(test)]
+mod noise_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_escapes_and_control_chars_are_removed() {
+        let raw = "\u{1b}[32m构建成功\u{1b}[0m\r\n第二行\u{7}\u{8}";
+        assert_eq!(strip_terminal_noise(raw), "构建成功\n第二行");
+        assert_eq!(clean_chat_text("  \u{1b}[31m报错\u{1b}[0m  ", "assistant"), "报错");
+    }
+}
+
 /// Best-effort transcript reader for local session stores. Server-only agents
 /// (Trae cloud chats, Doubao) have no local message body and return empty.
 pub fn read_messages(session: &AgentSession, limit: usize) -> Vec<ChatMessage> {
+    // 历史读取入口不总带 cwd；ACP 回放（session/load）必须提供它。
+    let acp_cwd = if crate::commands::is_acp_agent(&session.agent_id)
+        && session.cwd.trim().is_empty()
+    {
+        crate::acp_sessions::resolve_cwd(&session.agent_id, &session.id)
+    } else {
+        session.cwd.clone()
+    };
     let source = Path::new(&session.source);
     let extension = source
         .extension()
@@ -349,7 +407,34 @@ pub fn read_messages(session: &AgentSession, limit: usize) -> Vec<ChatMessage> {
         }
         "iflow" if extension == "json" => gemini_messages(source, limit),
         "kimi-cli" if extension == "jsonl" => kimi_messages(source, limit),
-        "trae-cn" | "trae" | "doubao" | "minimax-code" => Vec::new(),
+        "trae-cli" if extension == "jsonl" => codex_rollout_messages(source, limit),
+        // 豆包 / MiniMax 的会话不落本地文件，直接通过 ACP session/load 回放历史。
+        "doubao" | "minimax-code" => {
+            let local = if extension == "jsonl" {
+                jsonl_messages(source, limit)
+            } else {
+                Vec::new()
+            };
+            if local.is_empty() {
+                crate::acp_sessions::load_messages(&session.agent_id, &session.id, &acp_cwd, limit)
+            } else {
+                local
+            }
+        }
+        "trae-cn" | "trae" => Vec::new(),
+        // 其他 ACP Agent：优先本地会话文件，读不到再让 CLI 回放历史。
+        _ if crate::commands::is_acp_agent(&session.agent_id) => {
+            let local = if extension == "jsonl" {
+                jsonl_messages(source, limit)
+            } else {
+                Vec::new()
+            };
+            if local.is_empty() {
+                crate::acp_sessions::load_messages(&session.agent_id, &session.id, &acp_cwd, limit)
+            } else {
+                local
+            }
+        }
         _ if extension == "jsonl" => jsonl_messages(source, limit),
         _ => Vec::new(),
     }
@@ -358,6 +443,17 @@ pub fn read_messages(session: &AgentSession, limit: usize) -> Vec<ChatMessage> {
 /// 读取 Gemini CLI / Qwen Code / iFlow 的会话文件：既有整份 JSON，也有首行
 /// 放元数据、后面逐行消息的 JSONL，统一兼容。
 fn gemini_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
+    let is_json = path
+        .extension()
+        .map(|e| e.to_string_lossy().eq_ignore_ascii_case("json"))
+        .unwrap_or(false);
+    if is_json {
+        return gemini_messages_uncached(path, limit);
+    }
+    cached_tail_messages(path, limit, gemini_messages_uncached)
+}
+
+fn gemini_messages_uncached(path: &Path, limit: usize) -> Vec<ChatMessage> {
     let extension = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -402,6 +498,10 @@ fn gemini_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
 }
 
 fn kimi_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
+    cached_tail_messages(path, limit, kimi_messages_uncached)
+}
+
+fn kimi_messages_uncached(path: &Path, limit: usize) -> Vec<ChatMessage> {
     let mut out: VecDeque<ChatMessage> = VecDeque::new();
     for line in tail_lines(path) {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
