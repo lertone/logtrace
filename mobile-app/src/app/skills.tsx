@@ -413,6 +413,77 @@ export default function SkillsScreen() {
               multiline
               style={[styles.content, { backgroundColor: palette.surface2, borderColor: palette.border, color: palette.text }]}
             />
+            <View
+              style={{
+                gap: 7,
+                padding: 10,
+                borderRadius: radius.md,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: palette.border,
+                backgroundColor: palette.surface2,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Ionicons name="folder-open-outline" size={13} color={palette.muted} />
+                <Text style={{ color: palette.text, fontSize: 11.5, fontWeight: '700' }}>
+                  技能附件
+                </Text>
+                <Text style={{ color: palette.faint, fontSize: 10 }}>
+                  {draftFiles.length + pendingFiles.length} 项
+                </Text>
+              </View>
+              {draftFiles.map((file) => (
+                <View key={`saved-${file.path}`} style={styles.attachRow}>
+                  <Ionicons
+                    name={file.isDir ? 'folder-outline' : 'document-outline'}
+                    size={12}
+                    color={palette.muted}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: palette.text, fontSize: 11, flex: 1 }}
+                  >
+                    {file.name}
+                  </Text>
+                  <Pressable
+                    hitSlop={6}
+                    onPress={() => void removeExistingFile(file.name)}
+                    style={styles.attachRemove}
+                  >
+                    <Ionicons name="close" size={12} color={palette.faint} />
+                  </Pressable>
+                </View>
+              ))}
+              {pendingFiles.map((file) => (
+                <View key={`pending-${file.path}`} style={styles.attachRow}>
+                  <Ionicons name="cloud-upload-outline" size={12} color={palette.accent} />
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: palette.text, fontSize: 11, flex: 1 }}
+                  >
+                    {file.name}
+                  </Text>
+                  <Pressable
+                    hitSlop={6}
+                    onPress={() =>
+                      setPendingFiles((prev) => prev.filter((item) => item.path !== file.path))
+                    }
+                    style={styles.attachRemove}
+                  >
+                    <Ionicons name="close" size={12} color={palette.faint} />
+                  </Pressable>
+                </View>
+              ))}
+              <AttachmentPicker
+                value={pendingFiles}
+                onChange={setPendingFiles}
+                max={20}
+                label="添加文件"
+              />
+              <Text style={{ color: palette.faint, fontSize: 10, lineHeight: 15 }}>
+                手机选中的文件会先传到电脑，保存技能后自动复制进技能目录，并同步给已分配的 Agent。
+              </Text>
+            </View>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <Btn
                 title={saving ? '保存中…' : '保存'}
@@ -481,6 +552,21 @@ const styles = StyleSheet.create({
   desc: { fontSize: 11.5, lineHeight: 17 },
   trigger: { fontSize: 10.5, lineHeight: 15 },
   fileRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  attachRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 24,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    backgroundColor: 'rgba(120,120,120,0.08)',
+  },
+  attachRemove: {
+    width: 20,
+    height: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   agentRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   agentTag: {
     flexDirection: 'row',

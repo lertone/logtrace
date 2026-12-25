@@ -15,9 +15,13 @@ export type PickedAttachment = { name: string; path: string };
 export function AttachmentPicker({
   value,
   onChange,
+  max = 5,
+  label = '添加附件',
 }: {
   value: PickedAttachment[];
   onChange: (next: PickedAttachment[]) => void;
+  max?: number;
+  label?: string;
 }) {
   const { api, palette, online } = useApp();
   const [busy, setBusy] = useState(false);
@@ -51,7 +55,13 @@ export function AttachmentPicker({
           setError(e instanceof Error ? e.message : String(e));
         }
       }
-      if (uploaded.length) onChange([...value, ...uploaded].slice(0, 5));
+      if (uploaded.length) {
+        const merged = [...value];
+        for (const file of uploaded) {
+          if (!merged.some((item) => item.path === file.path)) merged.push(file);
+        }
+        onChange(merged.slice(0, max));
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -73,11 +83,13 @@ export function AttachmentPicker({
             <Ionicons name="attach" size={15} color={palette.muted} />
           )}
           <Text style={{ color: palette.muted, fontSize: 11, fontWeight: '600' }}>
-            {busy ? '上传中…' : '添加附件'}
+            {busy ? '上传中…' : label}
           </Text>
         </Pressable>
         {value.length > 0 ? (
-          <Text style={{ color: palette.faint, fontSize: 10 }}>{value.length}/5</Text>
+          <Text style={{ color: palette.faint, fontSize: 10 }}>
+            {value.length}/{max}
+          </Text>
         ) : null}
       </View>
       {value.length > 0 ? (
