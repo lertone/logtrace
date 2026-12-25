@@ -438,3 +438,113 @@ pub fn load_messages(agent_id: &str, session_id: &str, cwd: &str, limit: usize) 
         return Vec::new();
     }
     let Ok(mut proc) = AcpProc::start(agent_id) else {
+        return Vec::new();
+    };
+    if proc.initialize().is_err() {
+        return Vec::new();
+    }
+    if proc
+        .send(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/load",
+            "params": { "sessionId": session_id, "cwd": cwd, "mcpServers": [] }
+        }))
+        .is_err()
+    {
+        return Vec::new();
+    }
+    let mut updates: Vec<Value> = Vec::new();
+    let mut responded = false;
+    let mut failed = false;
+    let start = Instant::now();
+    loop {
+        if start.elapsed() > Duration::from_secs(12) {
+            break;
+        }
+        let wait = if responded {
+            Duration::from_millis(1000)
+        } else {
+            Duration::from_secs(12)
+        };
+        let Ok(msg) = proc.rx.recv_timeout(wait) else {
+            break;
+        };
+        if msg.get("id").and_then(|v| v.as_i64()) == Some(2) {
+            if msg.get("error").is_some() {
+                failed = true;
+                break;
+            }
+            responded = true;
+            continue;
+        }
+        if msg.get("method").and_then(|v| v.as_str()) == Some("session/update") {
+            if let Some(update) = msg.pointer("/params/update") {
+                updates.push(update.clone());
+            }
+        }
+    }
+    if failed {
+        return Vec::new();
+    }
+    replay_messages(&updates, limit)
+}
+
+/// 把 `session/load` 回放的流式 chunk 拼回完整消息；工具调用/计划切换后
+/// 给助手正文补段落空行，思考 chunk 等噪音直接忽略。
+fn replay_messages(updates: &[Value], limit: usize) -> Vec<ChatMessage> {
+    let mut items: Vec<(String, String)> = Vec::new();
+    let mut role = String::new();
+    let mut text = String::new();
+    let mut pending_break = false;
+    let flush = |role: &mut String, text: &mut String, items: &mut Vec<(String, String)>| {
+        if !role.is_empty() && !text.trim().is_empty() {
+            items.push((role.clone(), text.clone()));
+        }
+        text.clear();
+    };
+    for update in updates {
+        let kind = update.get("sessionUpdate").and_then(|v| v.as_str()).unwrap_or("");
+        match kind {
+            "user_message_chunk" => {
+                let chunk = chunk_text(update);
+                if chunk.is_empty() {
+                    continue;
+                }
+                if role == "assistant" {
+                    flush(&mut role, &mut text, &mut items);
+                }
+                role = "user".to_string();
+                text.push_str(&chunk);
+            }
+            "agent_message_chunk" => {
+                let chunk = chunk_text(update);
+                if chunk.is_empty() {
+                    continue;
+                }
+                if role != "assistant" {
+                    flush(&mut role, &mut text, &mut items);
+                    role = "assistant".to_string();
+                    pending_break = false;
+                }
+                if pending_break {
+                    if !text.ends_with('\n') {
+                        text.push_str("\n\n");
+                    }
+                    pending_break = false;
+                }
+                text.push_str(&chunk);
+            }
+            other if other.starts_with("tool_call") || other == "plan" => {
+                if role == "assistant" && !text.trim().is_empty() {
+                    pending_break = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(&mut role, &mut text, &mut items);
+    crate::sessions::collect_messages(items, limit)
+}
+
+#[cfg(test)]
