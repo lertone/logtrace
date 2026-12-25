@@ -1726,12 +1726,111 @@ fn parse_acp_config_entries(result: &serde_json::Value) -> Vec<AcpConfigEntry> {
             });
         }
     }
-    Some(AcpModelConfig { current, options })
+    if !out.iter().any(|entry| entry.id == "mode") {
+        if let Some(modes) = result.get("modes") {
+            let options = parse_model_options(modes.get("availableModes").and_then(|v| v.as_array()));
+            if !options.is_empty() {
+                out.push(AcpConfigEntry {
+                    id: "mode".into(),
+                    name: "Mode".into(),
+                    category: "mode".into(),
+                    current: modes
+                        .get("currentModeId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string(),
+                    options,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// 从 ACP 的 `configOptions.model` / `models` / `_meta.models` 里取出模型选项。
+/// OpenCode/Copilot/Qwen/Kimi 走 configOptions；Gemini/豆包/MiniMax 可能同时带
+/// models；iFlow 把模型放在 `_meta.models` 并用 `id` 作为模型值。
+fn parse_acp_model_config(result: &serde_json::Value) -> Option<AcpModelConfig> {
+    let mut current = String::new();
+    let mut options: Vec<ModelOption> = Vec::new();
+    if let Some(model_opt) = result
+        .get("configOptions")
+        .and_then(|v| v.as_array())
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|opt| opt.get("id").and_then(|v| v.as_str()) == Some("model"))
+        })
+    {
+        current = model_opt
+            .get("currentValue")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        options = parse_model_options(model_opt.get("options").and_then(|v| v.as_array()));
+    }
+    // 有些 CLI 只返回 models 或 `_meta.models`（iFlow），或者 configOptions 里没有选项。
+    let fallback = result.get("models").or_else(|| result.pointer("/_meta/models"));
+    if options.is_empty() {
+        if let Some(models) = fallback {
+            if current.is_empty() {
+                current = models
+                    .get("currentModelId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+            }
+            options = parse_model_options(models.get("availableModels").and_then(|v| v.as_array()));
+        }
+    }
+    let configs = parse_acp_config_entries(result);
+    if current.is_empty() && options.is_empty() && configs.is_empty() {
+        return None;
+    }
+    if !current.is_empty() && !options.is_empty() && !options.iter().any(|o| o.value == current) {
+        options.insert(
+            0,
+            ModelOption {
+                value: current.clone(),
+                label: current.clone(),
+                description: "当前模型".into(),
+            },
+        );
+    }
+    Some(AcpModelConfig {
+        current,
+        options,
+        configs,
+    })
+}
+
+/// 切换单个 ACP 配置项可能只返回该项：按 id 合并进旧缓存，避免冲掉其它选项。
+fn merge_acp_config(old: Option<AcpModelConfig>, new: AcpModelConfig) -> AcpModelConfig {
+    let Some(mut merged) = old else {
+        return new;
+    };
+    if !new.current.trim().is_empty() || !new.options.is_empty() {
+        merged.current = new.current;
+        if !new.options.is_empty() {
+            merged.options = new.options;
+        }
+    }
+    for entry in new.configs {
+        if let Some(existing) = merged.configs.iter_mut().find(|item| item.id == entry.id) {
+            *existing = entry;
+        } else {
+            merged.configs.push(entry);
+        }
+    }
+    merged
 }
 
 /// 通过 ACP 的 `session/set_config_option` 切换模型，并同步本地缓存的配置。
 fn acp_set_model(warm: &WarmSession, session_id: &str, model: &str) -> Result<AcpModelConfig, String> {
-    let value = warm_request(
+    let option_result = warm_request(
         warm,
         "session/set_config_option",
         serde_json::json!({
