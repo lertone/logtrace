@@ -262,70 +262,9 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
   const blocks = parseBlocks(text);
   return (
     <div className="md">
-      {blocks.map((block, index) => {
-        if (block.kind === "heading") {
-          const Tag = (`h${Math.min(6, block.level + 2)}`) as "h3";
-          return (
-            <Tag className={`md-heading md-h${block.level}`} key={index}>
-              {inlineNodes(block.text)}
-            </Tag>
-          );
-        }
-        if (block.kind === "divider") return <hr className="md-hr" key={index} />;
-        if (block.kind === "code") {
-          return (
-            <pre className="md-code" key={index}>
-              <code>{block.text || " "}</code>
-            </pre>
-          );
-        }
-        if (block.kind === "quote") {
-          return (
-            <blockquote className="md-quote" key={index}>
-              {inlineNodes(block.text)}
-            </blockquote>
-          );
-        }
-        if (block.kind === "table") {
-          return (
-            <div className="md-table-wrap" key={index}>
-              <table className="md-table">
-                <tbody>
-                  {block.rows.map((row, rowIndex) => (
-                    <tr key={rowIndex}>
-                      {row.map((cell, cellIndex) =>
-                        rowIndex === 0 ? (
-                          <th key={cellIndex}>{inlineNodes(cell)}</th>
-                        ) : (
-                          <td key={cellIndex}>{inlineNodes(cell)}</td>
-                        ),
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          );
-        }
-        if (block.kind === "list") {
-          const Tag = block.ordered ? "ol" : "ul";
-          return (
-            <Tag
-              className="md-list"
-              key={index}
-              start={block.ordered ? Number(block.index) || 1 : undefined}
-              style={{ marginLeft: block.depth * 14 }}
-            >
-              <li>{inlineNodes(block.text)}</li>
-            </Tag>
-          );
-        }
-        return (
-          <p className="md-paragraph" key={index}>
-            {inlineNodes(block.text)}
-          </p>
-        );
-      })}
+      {blocks.map((block, index) => (
+        <MarkdownBlock block={block} key={index} />
+      ))}
     </div>
   );
 });

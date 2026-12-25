@@ -1,26 +1,33 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   ArrowUp,
+  Brain,
   ChevronDown,
   Copy,
   FolderOpen,
   Loader2,
   Lock,
+  LogIn,
   Paperclip,
+  ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Square,
+  Users,
   X,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AgentSession,
   ChatMessage,
+  ChatPermissionRequest,
   ChatRunView,
   ModelOption,
   SessionChatEvent,
   SessionModelInfo,
+  SessionOptionInfo,
 } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { copyText } from "../lib/format";
@@ -46,7 +53,54 @@ function friendlyChatError(raw: string): string {
   if (/Exceeded limit on max bytes to request body|BadRequest\.TooLarge|16777216/i.test(raw)) {
     return "这条会话的上下文太大了（历史消息、图片或工具输出累计超过模型 16MB 的请求体上限），模型服务拒绝了本次请求。请新建对话或切换模型后重试。";
   }
+  if (/insufficient balance|余额不足|\(1008\)/i.test(raw)) {
+    return `账号余额不足，CLI 拒绝了本次请求：${raw}\n请充值或在该 CLI 里切换模型供应商。`;
+  }
+  if (/Authentication required|auth_required|not logged in|未登录|请先登录|Unauthorized|401/i.test(raw)) {
+    return `这个 CLI 尚未登录或登录已过期：${raw}\n点下面的「打开登录终端」，按提示完成后重新发送即可。`;
+  }
+  if (/没有找到 .* 命令|请先确认它已安装/.test(raw)) {
+    return `${raw}\n请回到工作台「发现 CLI」安装对应 CLI，或确认它已加入系统 PATH。`;
+  }
+  if (/ACP 握手超时|超时/.test(raw) && /登录|auth|ACP/i.test(raw)) {
+    return `${raw}\n通常是 CLI 等待登录、模型配置或网络超时，请先确认 CLI 已登录并能在终端正常启动。`;
+  }
   return raw;
+}
+
+/** 会话历史本地缓存：先渲染上次看到的内容，再去磁盘拉最新，打开不再空屏。 */
+const HISTORY_CACHE_PREFIX = "chat-history.v1";
+/** 只留最近这些条、每条截断，避免把 localStorage 撑爆。 */
+const HISTORY_CACHE_MAX = 60;
+const HISTORY_CACHE_TEXT = 4000;
+
+function historyCacheKey(agentId: string, sessionId: string): string {
+  return `${HISTORY_CACHE_PREFIX}:${agentId}:${sessionId}`;
+}
+
+function readHistoryCache(agentId: string, sessionId: string): ChatMessage[] | null {
+  if (!sessionId || sessionId.startsWith("draft-")) return null;
+  try {
+    const raw = localStorage.getItem(historyCacheKey(agentId, sessionId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ChatMessage[];
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeHistoryCache(agentId: string, sessionId: string, messages: ChatMessage[]) {
+  if (!sessionId || sessionId.startsWith("draft-") || messages.length === 0) return;
+  try {
+    const trimmed = messages.slice(-HISTORY_CACHE_MAX).map((message) => ({
+      ...message,
+      text: message.text.slice(0, HISTORY_CACHE_TEXT),
+    }));
+    localStorage.setItem(historyCacheKey(agentId, sessionId), JSON.stringify(trimmed));
+  } catch {
+    // 容量满了就放弃缓存，不影响正常使用。
+  }
 }
 
 function prettyTitle(title: string): string {
