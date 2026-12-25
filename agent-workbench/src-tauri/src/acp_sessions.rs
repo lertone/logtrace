@@ -218,3 +218,113 @@ impl Drop for AcpProc {
         let pid = self.child.id().to_string();
         if !crate::platform::kill_process_tree(&pid) {
             let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+impl AcpProc {
+    fn start(agent_id: &str) -> Result<Self, String> {
+        if !crate::commands::is_acp_agent(agent_id) {
+            return Err(format!("{agent_id} 不是 ACP Agent"));
+        }
+        let (mut cmd, _) = crate::commands::agent_cli_command(agent_id)?;
+        if let Some((_, args)) = crate::commands::acp_launch_spec(agent_id) {
+            for arg in args {
+                cmd.arg(arg);
+            }
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("启动 {agent_id} 失败：{e}"))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().ok_or("无法读取 ACP 输出")?;
+        let (tx, rx) = mpsc::channel::<Value>();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().flatten() {
+                let text = line.trim();
+                if !text.starts_with('{') {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(text) else {
+                    continue;
+                };
+                if tx.send(value).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            stdin,
+            rx,
+        })
+    }
+
+    fn send(&mut self, value: &Value) -> Result<(), String> {
+        let stdin = self.stdin.as_mut().ok_or("ACP 输入已关闭")?;
+        let mut line = value.to_string();
+        line.push('\n');
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| stdin.flush())
+            .map_err(|e| format!("写入 ACP 进程失败：{e}"))
+    }
+
+    fn initialize(&mut self) -> Result<Value, String> {
+        self.send(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientInfo": { "name": "logtrace", "version": env!("CARGO_PKG_VERSION") },
+                "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false }
+            }
+        }))?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(msg) = self.rx.recv_timeout(left) else {
+                return Err("ACP 握手超时（请确认已登录）".into());
+            };
+            if msg.get("id").and_then(|v| v.as_i64()) == Some(1) {
+                if let Some(error) = msg.get("error") {
+                    return Err(format!("ACP 握手失败：{error}"));
+                }
+                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
+
+    fn call(&mut self, id: u64, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        self.send(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(msg) = self.rx.recv_timeout(left) else {
+                return Err(format!("{method} 超时"));
+            };
+            if msg.get("id").and_then(|v| v.as_i64()) == Some(id as i64) {
+                if let Some(error) = msg.get("error") {
+                    return Err(format!("{method} 失败：{error}"));
+                }
+                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
+}
+
+fn parse_meta(agent_id: &str, value: &Value) -> Option<AcpSessionMeta> {
