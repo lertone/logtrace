@@ -3480,6 +3480,116 @@ pub fn switch_session_model(
     }
 }
 
+/// 回收空闲的常驻进程：思考强度/子 Agent 这类启动参数只能重启后生效。
+/// 调用方已经确认 session_is_busy 为假；这里再检查一次回合状态，避免杀掉正在回复的进程。
+fn drop_idle_warm(agent_id: &str, sid: &str) {
+    let warm = warms()
+        .lock()
+        .unwrap()
+        .get(&warm_key(agent_id, sid))
+        .cloned();
+    let Some(warm) = warm else {
+        return;
+    };
+    let busy = warm
+        .state
+        .lock()
+        .map(|state| state.active.is_some())
+        .unwrap_or(true);
+    if busy {
+        return;
+    }
+    warms()
+        .lock()
+        .unwrap()
+        .retain(|_, item| !Arc::ptr_eq(item, &warm));
+    kill_warm_process(&warm);
+}
+
+/// 切换模型之外的原生会话选项：思考强度、子 Agent、ACP 模式/权限等。
+pub fn switch_session_option(
+    app: Option<tauri::AppHandle>,
+    agent_id: &str,
+    session_id: &str,
+    cwd: &str,
+    option_id: &str,
+    value: &str,
+) -> Result<SessionModelInfo, String> {
+    if !is_chattable(agent_id) {
+        return Err(format!("{agent_id} 暂不支持在对话里调整选项"));
+    }
+    let option_id = option_id.trim();
+    if !valid_option_id(option_id) {
+        return Err("选项名称不合法".into());
+    }
+    let value = value.trim();
+    if !valid_option_value(value) {
+        return Err("选项取值不合法".into());
+    }
+    let sid = normalize_session_id(session_id);
+    if session_is_busy(agent_id, &sid) {
+        return Err("这个会话正在回复中，等这一轮结束后再切换选项".into());
+    }
+    match agent_id {
+        "claude-code" => match option_id {
+            "permission_mode" => {
+                let valid = claude_permission_options()
+                    .iter()
+                    .any(|option| option.value == value);
+                if !valid {
+                    return Err(format!("Claude 不支持这个权限模式：{value}"));
+                }
+                if let Some(warm) = live_warm(agent_id, &sid) {
+                    claude_set_permission_mode(&warm, value)?;
+                }
+                save_option_pref(agent_id, &sid, "permission_mode", Some(value));
+                let warm = live_warm(agent_id, &sid);
+                Ok(claude_models_info(warm.as_deref(), &sid))
+            }
+            "effort" => {
+                if !matches!(value, "" | "low" | "medium" | "high" | "xhigh" | "max") {
+                    return Err(format!("Claude 不支持这个思考强度：{value}"));
+                }
+                save_option_pref(
+                    agent_id,
+                    &sid,
+                    "effort",
+                    if value.is_empty() { None } else { Some(value) },
+                );
+                drop_idle_warm(agent_id, &sid);
+                let warm = live_warm(agent_id, &sid);
+                Ok(claude_models_info(warm.as_deref(), &sid))
+            }
+            "subagent" => {
+                if !matches!(value, "on" | "off") {
+                    return Err(format!("子 Agent 开关只能是 on 或 off：{value}"));
+                }
+                save_option_pref(agent_id, &sid, "subagent", Some(value));
+                drop_idle_warm(agent_id, &sid);
+                let warm = live_warm(agent_id, &sid);
+                Ok(claude_models_info(warm.as_deref(), &sid))
+            }
+            _ => Err(format!("Claude 不支持选项 {option_id}")),
+        },
+        "codex" => match option_id {
+            "permission_mode" => {
+                if !matches!(value, "workspace-write" | "read-only" | "danger-full-access") {
+                    return Err(format!("Codex 不支持这个权限模式：{value}"));
+                }
+                save_option_pref(agent_id, &sid, "permission_mode", Some(value));
+                let warm = live_warm(agent_id, &sid);
+                let models = warm
+                    .as_deref()
+                    .map(codex_model_list)
+                    .unwrap_or_else(codex_cached_models);
+                Ok(codex_full_info(warm.as_deref(), &sid, models))
+            }
+            "approval_policy" => {
+                if !matches!(value, "on-request" | "untrusted" | "never") {
+                    return Err(format!("Codex 不支持这个审批策略：{value}"));
+                }
+                save_option_pref(agent_id, &sid, "approval_policy", Some(value));
+                let warm = live_warm(agent_id, &sid);
 #[tauri::command]
 pub fn get_session_models(
     app: tauri::AppHandle,
