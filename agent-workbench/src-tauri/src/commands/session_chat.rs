@@ -4622,6 +4622,116 @@ fn ask_claude_permission(warm: &Arc<WarmSession>, request_id: String, request: &
     let detail: String = detail.chars().take(1500).collect();
     let suggestions = request
         .get("permission_suggestions")
+        .cloned()
+        .filter(|v| v.as_array().map(|list| !list.is_empty()).unwrap_or(false));
+    let mut choices = vec![serde_json::json!({
+        "optionId": "allow", "kind": "allow_once", "name": "允许"
+    })];
+    if suggestions.is_some() {
+        choices.push(serde_json::json!({
+            "optionId": "allow_session", "kind": "allow_always", "name": "本会话内允许"
+        }));
+    }
+    choices.push(serde_json::json!({
+        "optionId": "deny", "kind": "reject_once", "name": "拒绝"
+    }));
+    let input_obj = request.get("input").cloned().filter(|v| v.is_object());
+    register_permission(warm, title, kind, detail, choices, move |picked| {
+        let response = match picked.as_deref() {
+            Some("allow") | Some("allow_session") => {
+                let mut map = serde_json::Map::new();
+                map.insert("behavior".into(), serde_json::json!("allow"));
+                if let Some(input) = input_obj {
+                    map.insert("updatedInput".into(), input);
+                }
+                if picked.as_deref() == Some("allow_session") {
+                    if let Some(list) = suggestions {
+                        map.insert("updatedPermissions".into(), list);
+                    }
+                }
+                serde_json::Value::Object(map)
+            }
+            Some("deny") => serde_json::json!({
+                "behavior": "deny",
+                "message": "用户在 Log Trace 中拒绝了这次工具调用"
+            }),
+            _ => serde_json::json!({
+                "behavior": "deny",
+                "message": "用户在 3 分钟内没有处理审批，已自动拒绝这次工具调用"
+            }),
+        };
+        serde_json::json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": request_id,
+                "response": response,
+            }
+        })
+    });
+}
+
+fn codex_approval_choices(with_session: bool) -> Vec<serde_json::Value> {
+    let mut choices = vec![serde_json::json!({
+        "optionId": "accept", "kind": "allow_once", "name": "允许"
+    })];
+    if with_session {
+        choices.push(serde_json::json!({
+            "optionId": "accept_session", "kind": "allow_always", "name": "本会话内允许"
+        }));
+    }
+    choices.push(serde_json::json!({
+        "optionId": "decline", "kind": "reject_once", "name": "拒绝"
+    }));
+    choices
+}
+
+fn codex_detail(parts: &[(&str, &str)], raw: Option<&serde_json::Value>) -> String {
+    let mut out = String::new();
+    for (label, value) in parts {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        out.push_str(label);
+        out.push_str(trimmed);
+        out.push('\n');
+    }
+    if let Some(value) = raw {
+        if let Ok(pretty) = serde_json::to_string_pretty(value) {
+            out.push_str(&pretty);
+        }
+    }
+    out.chars().take(1500).collect()
+}
+
+/// Codex app-server 的审批请求：命令、文件修改、额外权限。
+fn handle_codex_approval_request(
+    warm: &Arc<WarmSession>,
+    id: serde_json::Value,
+    method: &str,
+    params: serde_json::Value,
+) -> bool {
+    match method {
+        "item/commandExecution/requestApproval" => {
+            let command = params
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            let reason = params.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+            let detail = codex_detail(
+                &[
+                    ("原因：", reason),
+                    ("命令：", &command),
+                    ("目录：", cwd),
+                ],
+                None,
+            );
+            register_permission(
+                warm,
+                "Codex 请求执行命令".into(),
         .get("method")
         .and_then(|m| m.as_str())
         .unwrap_or("")
