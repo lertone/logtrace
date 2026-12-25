@@ -2363,6 +2363,59 @@ fn claude_set_model(warm: &WarmSession, model: &str) -> Result<String, String> {
     }
 }
 
+/// Claude 2.1.x 流式输入支持 `set_permission_mode` 控制请求，切换后下一轮立即生效。
+fn claude_set_permission_mode(warm: &WarmSession, mode: &str) -> Result<String, String> {
+    let request_id = next_control_id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    warm.control_waiters
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(request_id.clone(), tx);
+    let send = warm_write(
+        warm,
+        &serde_json::json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": {"subtype": "set_permission_mode", "mode": mode},
+        }),
+    );
+    if let Err(error) = send {
+        warm.control_waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&request_id);
+        return Err(error);
+    }
+    match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+        Ok(value) => {
+            let response = value.get("response").cloned().unwrap_or_default();
+            let subtype = response.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
+            if subtype == "success" {
+                let actual = response
+                    .pointer("/response/mode")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| mode.to_string());
+                Ok(actual)
+            } else {
+                let message = response
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Claude 拒绝了权限模式切换");
+                Err(format!("切换权限模式失败：{message}"))
+            }
+        }
+        Err(_) => {
+            warm.control_waiters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&request_id);
+            Err("Claude 没有响应权限模式切换，请稍后再试".to_string())
+        }
+    }
+}
+
 fn parse_codex_models(result: &serde_json::Value) -> Vec<ModelOption> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
