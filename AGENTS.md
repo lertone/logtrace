@@ -47,7 +47,7 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell am start -n com.agentledger.logtrace/.MainActivity
 ```
 
-## 3. 当前进度（截至 2026-12-17，0.13.6）
+## 3. 当前进度（截至 2026-12-25，0.13.7）
 
 已完成：
 - **P2 手机端**：扫码配对、概览、项目、待办启停、通知、速记、主屏小组件；会话扫描 +
@@ -96,6 +96,7 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
   CA/pin。`relay-worker/` 保留为自建备选方案。
 - **离线备忘录与体验修复（0.13.6）**：手机断网也能新增 / 勾选 / 删除 / 编辑速记与待办、桌面组件离线同步，联网后按队列回放并自动清理孤儿或永久失败动作；通知栏胶囊点击直达对应会话；刚聊过的项目排前；切换会话不再串位；手机 Agent 图标改为官方 Logo（浅色主题自动反色）；顶部未读角标移到对话列表按钮；手机上报系统真实设备名；电脑顶部显示已连接手机胶囊并可一键断开。
 - **官网下载托管（0.13.6）**：`website/index.html` 的 Windows / Android 安装包链接指向本站 `app/…`（服务器 `/opt/1panel/apps/openresty/openresty/www/sites/logtrace/app/`），不再走 GitHub Release 下载；发布时把 exe / msi / apk / `SHA256SUMS.txt` / `mobile-latest.json` 放到该目录。
+- **性能与稳定性（0.13.7）**：长会话历史窗口化（默认 80 条，每次多展开 120 条并锚定滚动位置）、Markdown 块级缓存、流式 48ms 节流 + rAF、ResizeObserver 合批；`stabilizeSnapshot` 稳定快照引用、`chat-activity` 1200ms 防抖；watcher 先过滤再节流、聊天 ping 1500ms 且仅 tool/final/done/error 唤醒手机、手机快照共享 3 秒缓存并去掉 `skills`、JSONL/rollout 32 条 mtime+size 消息缓存与 Codex 路径 20s 缓存；手机快照无变化不 setState/不写盘、首次立即落盘后续 1200ms 防抖；Agents 120 条 / Todos 80 条分页；未读基线 `workspace-seen-baseline.v1` 修复首次 `99+`。
 - **技能附件（0.13.0）**：技能目录里的文件会列在编辑器和技能索引里。
 
 未完成 / 下一步：

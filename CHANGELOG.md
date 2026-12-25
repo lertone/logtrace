@@ -1,6 +1,48 @@
 # 更新日志
 
-本文件记录 Log Trace 的功能与界面变更。当前版本 **0.13.6**。
+本文件记录 Log Trace 的功能与界面变更。当前版本 **0.13.7**。
+
+## [0.13.7] — 2026-12-25
+
+### 性能与稳定性
+- **长会话流式渲染修复**：会话历史默认只挂最近 80 条，顶部「加载更早消息（还有 X 条）」每次多展开 120 条并用 `useLayoutEffect` 锚定滚动位置；Markdown 块级缓存、流式更新 48ms 尾随节流 + rAF 合并、`ResizeObserver` 合批，长会话流式输出不再掉帧。
+- **快照刷新引用稳定**：新增 `stabilizeSnapshot` 复用未变化字段的对象引用，整份未变时直接返回旧快照；`chat-activity` 防抖由 350ms 调整为 1200ms，减少流式期间的无效全量刷新。
+- **后端监听、唤醒与缓存优化**：文件监听先按路径过滤再进入 200ms 节流；聊天 ping 调整为 1500ms，仅 `tool/final/done/error` 唤醒手机全量快照；手机快照复用桌面端 3 秒缓存并移除不消费的 `skills` 全文；`build_timings` 去掉账本深拷贝；JSONL / Codex rollout 消息按 `(mtime,size)` 做 32 条有界缓存，Codex 路径查找缓存 20s。
+- **手机端快照去重与落盘防抖**：快照序列化结果未变化时跳过 setState、事件检测与写盘；首次立即写入离线缓存，后续变更 1200ms 尾随防抖写入 AsyncStorage。
+- **Agents / Todos 长列表提速**：Agents 去掉按选中 Agent 重建整表的外层 key，搜索改用 `useDeferredValue`、分类改用 Map 并默认渲染 120 条；Todos 默认渲染 80 条，均支持「加载更多」。
+- **修复工作台未读徽标虚高 `99+`**：新增 `workspace-seen-baseline.v1` 首次启动基线，未点开的会话不再把基线之前的历史积压全部算成未读；显式点开过的会话仍按真实已读时间提醒。
+
+### 2026-12-24 补充（第二批）
+- **手机端技能附件**：手机端新建/编辑技能时可以像电脑端一样添加文件附件——文件先通过端到端通道上传到电脑 inbox，保存技能后自动复制进技能目录并刷新分配给该技能的 Agent 上下文；已上传附件可在技能编辑页移除；电脑端新增 `/companion/v1/skill/attach` 与 `/companion/v1/skill/file/remove`，只允许 inbox 或项目内文件，防止手机读取任意系统文件。
+- **任务结束自动通知（后台可用）**：新增电脑端共享通知事件队列 `notifications.json` 并随快照下发；Agent 对话结束/失败、待办完成/失败/超时/监督结束都会在电脑端弹 Windows 系统通知（退到托盘/后台也生效）并写入通知队列；手机端按事件 id 去重补发系统通知，不再因为后台错过了 chatRuns 的出现和消失而漏提醒；安卓退到后台时启动前台保活服务（回前台立即停止），保证长轮询和通知继续工作。
+- **跨端会话管理同步**：会话改名与删除改为写入电脑端共享元数据 `~/.agent-ledger/chat-sessions.json`，随快照下发到手机；电脑端工作台和手机对话抽屉共用同一份别名与移除状态，任一端改名/删除后另一端立即同步（删除仅从两端列表移除，不删 CLI 原始会话文件），当前打开的已删除会话会自动退出；未读徽标同步排除已移除会话。
+- **对话内容记录缓存与防丢**：手机端为每个会话缓存最近 80 条消息（AsyncStorage），打开长对话先显示缓存再后台拉最新；电脑端回复结束后也持续更新本地历史缓存；两端在会话文件短暂回读为空时保留已显示内容，不再把记录清空。
+- **手机端长对话自动贴底**：打开会话后连续多次将列表钉到最底部，覆盖 FlatList 分批渲染造成的中间滚动，不再把程序滚动误判成用户上滑；用户手动上拖后才停止跟随，并保留「回到底部」按钮。
+- **审批与权限模式进入工作台**：Claude Code 通过 `--permission-prompt-tool stdio` 把 `can_use_tool` 审批路由到对话内弹窗（允许 / 本会话允许 / 拒绝），权限模式（手动批准、自动接受编辑、自动模式、计划只读、不询问、跳过权限）可在对话内切换并经 `set_permission_mode` 实时生效；Codex 通过 `turn/start.approvalPolicy` 与 `sandboxPolicy` 支持按需批准/不可信需批准/不询问与只读/可写工作区/完全访问，并把 `item/*/requestApproval` 接入同一审批弹窗。
+- **工作台真正懒启动 + 会话内原生选项**：打开工作台不再启动任何 CLI。扫描外部 ACP 会话改为读取上次同步落盘的结果，CLI 目录在非显式操作下只读缓存或仅做 PATH 识别，只有点「重新检测」才探测版本/登录状态并同步外部会话。对话输入框上方在模型之外新增「思考强度」「子 Agent」以及 ACP 原生模式、工具权限等内联选择器，按会话持久化，刷新或重开工作台后恢复上次选择；Claude 走 `--effort` / `--disallowedTools Agent`，Codex 走 `turn/start.effort` 与 `features.multi_agent=false`，ACP 走 `session/set_config_option`（模式不支持时回退 `session/set_mode`）。
+- **打开工作台不再弹终端 / 不再转圈**：排查出两处根因。一是 CLI 探测进程只设了 `CREATE_NO_WINDOW`，某些 CLI 被探测时会自己再拉起交互式子进程，窗口就冒出来了——现在探测统一加 `DETACHED_PROCESS`、注入 `CI`/`TERM=dumb`/`GH_PROMPT_DISABLED` 等非交互变量，超时后杀整棵进程树。二是 Gemini CLI 未登录时 `gemini --acp` 不报错，而是往 stdout 打印 OAuth 授权链接并等输入授权码，握手一直不返回（以前表现成打开会话转圈 30 秒，看起来像「跳登录页」）；现在启动前先做登录预检，未登录直接提示去点「登录」，不再后台空等。
+- **CLI 探测结果落盘缓存**：`~/.agent-ledger/cli-catalog-cache.json` 缓存 10 分钟，打开工作台直接读缓存秒开，不再每次都把 19 个 CLI 各跑一遍 `--version` 和登录状态探测；「重新检测」仍然强制重跑。
+- **对话历史本地缓存**：每个会话最近 60 条消息缓存在本机，重新打开会话先立刻显示上次看到的内容，再后台拉取最新，切换会话不再空屏。
+- **会话正文检索（本机索引）**：新增 `search_chat_text`，把最近 150 个会话的正文（每个截断 8000 字）增量索引到 `~/.agent-ledger/chat-search-index.json`；工作台搜索框在标题/项目匹配之外，额外给出「对话正文命中」分组，带命中次数与上下文片段，点一条直接打开对应会话。索引只写本机、不外发。
+- **登录状态条改为默认收起**：顶部只留「已装 N · 未登录 M」一行摘要，点开才展开每个 CLI 的登录圆点，避免每次打开工作台都被一整排登录按钮压住。
+- **ACP Agent 实测体检**（本机 0.13.6）：opencode / copilot / qwen / kimi / iflow / doubao / MiniMax Code 七项握手与模型列表全部正常（分别是 30 / 2 / 7 / 7 / 9 / 22 / 5 个可选模型）；Qoder 与 CodeBuddy 建会话返回 `Authentication required`（需先登录）；Gemini 未登录会卡在 OAuth 等待；Claude Code 与 Codex 不走 ACP，分别是 stream-json 与 app-server 通道。
+- **额度说明**：Claude Code 与 Codex 目前都没有公开的额度查询命令（`claude auth status` 只返回登录方式，Codex 本机未登录、也没有 usage 子命令），"余额"不伪造展示，只保留「余额不足」报错的中文提示；豆包、MiniMax 等其它 Agent 同理不做额度抓取。
+
+### 2026-12-24 补充
+- **CLI 登录入口回来了（仍然不内置终端）**：「发现 CLI」里每个已安装的 CLI 都有「登录」按钮，点一下在系统新终端里跑 `claude auth login` 这类命令；旁边还能一键复制登录命令，粘到自己已有的终端里。工作台顶部登录状态条上，未登录的图标点一下就登录；对话报错里出现登录 / 鉴权 / 余额字样时，右侧直接给「打开登录终端」。
+- **Agent 工具审批弹窗**：ACP 会话遇到 `session/request_permission` 不再静默自动放行或拒绝，而是把工具名、参数摘要和可选项放到消息流末尾，由用户点「允许 / 拒绝」；只读模式仍自动拒绝。审批在独立线程里等待，不会卡住 stdout 读取；3 分钟不处理按取消回给 Agent，对话页关掉再打开也能补拉到这条待审批。
+- **会话状态可见**：任务栏里回复中的会话显示「回复中」，等用户确认的显示「等你确认」（Orca 的 waiting on you）；手机端长时间没有增量时提示「可能要在电脑端点允许」。
+- **键盘优先**：工作台支持 `Ctrl+K` 聚焦搜索、`Ctrl+N` 新建会话、`Esc` 逐层关闭弹层与工作台。
+- **实测新增 CLI 的真实失败原因并修复**：豆包 ACP 的 `initialize` 必须带非空 `clientInfo.name`，否则直接 `-32602`；Qoder / CodeBuddy 的 `session/new` 返回 `Authentication required`（需先 `qodercli login` / CodeBuddy 登录）；MiniMax Code 能握手建会话，报的是 `insufficient balance (1008)`（余额）；Trae CLI、Cline、Kilo、Auggie、Goose、OpenHands、cursor-agent 本机未安装，面板里给「一键安装 / 安装文档」。
+
+### 2026-12-23 补充
+
+- **Agent 工作台保留 19 种 CLI，去掉内置终端**：回退掉应用内 ConPTY 终端与独立 PowerShell 登录窗口，只保留「发现 / 安装 CLI」面板与登录状态展示（已登录 / 未登录 / 未检测），装好命令后直接在工作台里新建会话、续聊；登录仍在系统终端完成。
+- **修复「发现 CLI」弹层被压在对话页下方**：工作台根节点的层级低于对话抽屉，弹层看起来卡在对话页下面。现在弹层通过 portal 挂到 `body` 并提升层级，打开会话时也能正常盖住对话页。
+- **修复不同 Agent / 项目会话串台**：会话缓存、未读与重命名改用 `agentId:sessionId` 复合键，对话组件按会话重建并在切换时清空历史；回复结束回填真实会话时同时匹配 Agent，Codex 的对话不会再出现在 Gemini 里。
+- **修复模型列表检索不到、切换不生效**：补齐 ACP 模型解析（`configOptions.model`、`models`、iFlow 的 `_meta.models`），iFlow 切换模型改走 `session/set_model`；Codex 在 `model/list` 失败时读本地 `models_cache.json` 兜底，Gemini 用 `gemini models list` 离线列表，模型值不再被 `(openai)` 这类后缀判为非法。
+- **对话页按标准 Agent 页面重排**：左侧会话按项目分组，结论优先；手机端过滤 ANSI 与工具噪声，默认折叠命令行输出并显示「执行过程 N 步」，只展开真正的 AI 正文。
+- **端到端同步与历史保留**：桌面与手机共用同一份 run 事件流，切换会话或重启后仍能从本地会话文件回读历史。
 
 ## [0.13.6] — 2026-12-17
 

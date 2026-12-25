@@ -197,6 +197,29 @@ export interface Snapshot {
   chatRevision?: number;
   /** 技能库（含附件清单），随快照同步更新。 */
   skills?: SkillView[];
+  /** 电脑与手机共享的会话改名 / 移除元数据，键为 `agentId|sessionId`。 */
+  chatSessionMeta?: Record<string, ChatSessionMeta>;
+  /** 最近的任务完成/失败通知事件（按时间升序），手机按 id 去重后弹系统通知。 */
+  notifications?: AppNotification[];
+}
+
+/** 任务结束/失败等共享通知事件。 */
+export interface AppNotification {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  createdAt?: string;
+  agentId?: string;
+  sessionId?: string;
+  url?: string;
+}
+
+/** 会话改名、从两端列表移除等共享元数据（不删除 CLI 原始会话文件）。 */
+export interface ChatSessionMeta {
+  alias: string;
+  hidden: boolean;
+  updatedAt: string;
 }
 
 /// 桌面端正在流式回复的会话；退出对话页后仍能看到状态。

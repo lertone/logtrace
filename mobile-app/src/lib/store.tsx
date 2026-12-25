@@ -873,10 +873,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             const current = snapshotRef.current;
             if (current && changed) {
               const next = applyPendingToSnapshot(current, queued);
-              snapshotRef.current = next;
-              setSnapshot(next);
-              if (Platform.OS !== 'web') {
-                AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(next)).catch(() => {});
+              const serialized = JSON.stringify(next);
+              if (serialized !== lastSerializedRef.current) {
+                lastSerializedRef.current = serialized;
+                snapshotRef.current = next;
+                setSnapshot(next);
+                schedulePersist(next);
               }
             }
           } catch {
@@ -894,7 +896,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (timer) clearTimeout(timer);
       subscription.remove();
     };
-  }, [api, refresh, applySnapshot]);
+  }, [api, refresh, applySnapshot, schedulePersist]);
 
   const pair = useCallback(async (payload: PairPayload) => {
     const primary = payload.urls[0];
@@ -958,6 +960,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setActiveHostId(id);
       setSession(target);
       setSnapshot(null);
+      snapshotRef.current = null;
+      resetPersistState();
       setOnline(false);
       setError('');
       setLastSync(null);
@@ -966,7 +970,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         AsyncStorage.removeItem(SNAPSHOT_KEY).catch(() => {});
       }
     },
-    [activeHostId, hosts],
+    [activeHostId, hosts, resetPersistState],
   );
 
   /// 修改电脑地址或备注：换网络后不用重新扫码配对。
@@ -997,12 +1001,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         await storage.set(SESSION_KEY, JSON.stringify(next));
         setSession(next);
         setSnapshot(null);
+        snapshotRef.current = null;
+        resetPersistState();
         setOnline(false);
         setError('');
         setActiveUrl(baseUrl);
       }
     },
-    [hosts, activeHostId],
+    [hosts, activeHostId, resetPersistState],
   );
 
   const act = useCallback(
@@ -1030,6 +1036,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setPending([]);
       void writePending([]);
       setSnapshot(null);
+      snapshotRef.current = null;
+      resetPersistState();
       setLastSync(null);
       if (next) {
         await storage.set(ACTIVE_HOST_KEY, next.id);
@@ -1048,7 +1056,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       setError('');
     },
-    [hosts, activeHostId],
+    [hosts, activeHostId, resetPersistState],
   );
 
   const disconnect = useCallback(async () => {
@@ -1075,6 +1083,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setPending([]);
     void writePending([]);
     setSnapshot(null);
+    snapshotRef.current = null;
+    resetPersistState();
     setLastSync(null);
     if (next) {
       // 还有别的电脑：直接切过去，不打断使用。
@@ -1093,7 +1103,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setActiveUrl('');
     }
     setError('');
-  }, [api, hosts, activeHostId]);
+  }, [api, hosts, activeHostId, resetPersistState]);
 
   const checkUpdate = useCallback(
     async (manual = false): Promise<UpdateInfo | null> => {
