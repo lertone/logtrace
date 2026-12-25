@@ -658,3 +658,113 @@ fn empty_item(def: &CatalogDef) -> CliCatalogItem {
         chat: true,
         installed: false,
         path: None,
+        version: None,
+        install_kind: Some(if def.npm.is_some() { "npm" } else { "manual" }.to_string()),
+        install_package: def.npm.map(|s| s.to_string()),
+        login_hint: def.login_hint.to_string(),
+        login_command: def.login_command(),
+        auth_state: "unknown".into(),
+        auth_detail: String::new(),
+        docs: def.docs.map(|s| s.to_string()),
+    }
+}
+
+impl CatalogDef {
+    fn login_command(&self) -> Option<String> {
+        self.login_args.map(|args| {
+            let mut parts = vec![self.binaries.first().copied().unwrap_or(self.id)];
+            parts.extend_from_slice(args);
+            parts.join(" ")
+        })
+    }
+}
+
+/// 不启动任何子进程的轻量目录：只按 PATH/npm 目录确认是否已安装。
+/// 版本与登录状态留给用户点「重新检测」时显式探测。
+fn build_cheap_item(def: &CatalogDef) -> CliCatalogItem {
+    let path = crate::commands::resolve_cli_any(def.binaries)
+        .map(|(_, target, _)| target.to_string_lossy().into_owned());
+    let mut item = empty_item(def);
+    item.installed = path.is_some();
+    item.path = path;
+    item.auth_detail = if item.installed {
+        "点「重新检测」查看登录状态".into()
+    } else {
+        String::new()
+    };
+    item
+}
+
+fn collect_catalog(force: bool) -> Vec<CliCatalogItem> {
+    if !force {
+        if let Ok(guard) = cache().lock() {
+            if let Some((at, list)) = guard.as_ref() {
+                if at.elapsed() < Duration::from_secs(20) {
+                    return list.clone();
+                }
+            }
+        }
+        // 打开工作台永远不探测 CLI：有磁盘缓存就直接用（即使过期），
+        // 没有缓存也只做不启动进程的轻量识别。
+        if let Some(cached) = read_disk_cache() {
+            if let Ok(mut guard) = cache().lock() {
+                *guard = Some((Instant::now(), cached.items.clone()));
+            }
+            return cached.items;
+        }
+        let list: Vec<CliCatalogItem> = CATALOG.iter().map(build_cheap_item).collect();
+        if let Ok(mut guard) = cache().lock() {
+            *guard = Some((Instant::now(), list.clone()));
+        }
+        write_disk_cache(&list);
+        return list;
+    }
+    // 显式「重新检测」才起子进程探测版本与登录状态；并行避免逐个排队。
+    let list: Vec<CliCatalogItem> = std::thread::scope(|scope| {
+        let handles: Vec<_> = CATALOG
+            .iter()
+            .map(|def| scope.spawn(move || build_item(def)))
+            .collect();
+        handles
+            .into_iter()
+            .zip(CATALOG.iter())
+            .map(|(handle, def)| handle.join().unwrap_or_else(|_| empty_item(def)))
+            .collect()
+    });
+    if let Ok(mut guard) = cache().lock() {
+        *guard = Some((Instant::now(), list.clone()));
+    }
+    write_disk_cache(&list);
+    list
+}
+
+/// 安装/登录后同步更新磁盘缓存，避免下次打开工作台又读到旧的未安装状态。
+fn upsert_disk_cache_item(item: &CliCatalogItem) {
+    let mut items = read_disk_cache()
+        .map(|cache| cache.items)
+        .unwrap_or_else(|| CATALOG.iter().map(build_cheap_item).collect());
+    if let Some(existing) = items.iter_mut().find(|entry| entry.id == item.id) {
+        *existing = item.clone();
+    } else {
+        items.push(item.clone());
+    }
+    write_disk_cache(&items);
+    if let Ok(mut guard) = cache().lock() {
+        *guard = Some((Instant::now(), items));
+    }
+}
+
+#[tauri::command]
+pub async fn cli_catalog(force: Option<bool>) -> Vec<CliCatalogItem> {
+    let force = force.unwrap_or(false);
+    if force {
+        clear_cache();
+    }
+    tauri::async_runtime::spawn_blocking(move || collect_catalog(force))
+        .await
+        .unwrap_or_default()
+}
+
+fn last_lines(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(count)..].join("\n")
