@@ -1752,34 +1752,12 @@ fn modified_iso(path: &Path) -> String {
 
 /// MiniMax Code 的会话通过 ACP `session/list` 与 `session/load` 接入（见
 /// `scan_acp_sessions`）；Doubao 的聊天同样走 ACP，不再把本地产出目录当作会话。
-                            newest = path;
-                        }
-                    }
-                }
-            }
-            if files == 0 {
-                continue;
-            }
-            out.push(AgentSession {
-                id: format!("doubao-{date_name}-{chat_name}"),
-                agent_id: "doubao".into(),
-                agent: "豆包".into(),
-                title: format!("豆包工作区 · {date_name} / {chat_name}"),
-                project: chat_name.clone(),
-                cwd: chat_dir.to_string_lossy().into_owned(),
-                updated_at: modified_iso(&newest),
-                message_count: files,
-                source: chat_dir.to_string_lossy().into_owned(),
-                tokens: 0,
-            });
-        }
-    }
-}
-
 pub(super) fn scan_qoder(out: &mut Vec<AgentSession>) {
+    // Qoder CLI 把会话写在 ~/.qoder/projects/<project>/<uuid>.jsonl（Claude 形状）；
+    // .qoder-cn 仍按 Qoder CN 记录。
     for (home_dir, id, name) in [
         (".qoder-cn", "qoder-cn", "Qoder CN"),
-        (".qoder", "qoder", "Qoder"),
+        (".qoder", "qoder-cli", "Qoder CLI"),
     ] {
         let root = paths::home().join(home_dir).join("projects");
         for file in newest_files(&root, "jsonl", 80) {
