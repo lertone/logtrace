@@ -2820,6 +2820,47 @@ fn codex_effort_option_info(
     efforts: Vec<ModelOption>,
     default_effort: &str,
 ) -> SessionOptionInfo {
+    let pref = option_pref("codex", sid, "effort")
+        .filter(|value| efforts.iter().any(|option| option.value == *value));
+    let config_effort = codex_config_reasoning_effort();
+    let selected = pref
+        .or_else(|| {
+            config_effort
+                .clone()
+                .filter(|value| efforts.iter().any(|option| option.value == *value))
+        })
+        .or_else(|| {
+            let fallback = default_effort.trim();
+            if !fallback.is_empty() && efforts.iter().any(|option| option.value == fallback) {
+                Some(fallback.to_string())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+    let current = if selected.is_empty() {
+        config_effort.unwrap_or_else(|| "默认".into())
+    } else {
+        option_label(&efforts, &selected).unwrap_or_else(|| selected.clone())
+    };
+    let note = if efforts.is_empty() {
+        "当前模型没有提供可调的思考强度".to_string()
+    } else {
+        String::new()
+    };
+    let editable = !efforts.is_empty();
+    SessionOptionInfo {
+        id: "effort".into(),
+        label: "思考强度".into(),
+        kind: "effort".into(),
+        current,
+        selected,
+        options: efforts,
+        note,
+        editable,
+    }
+}
+
 fn codex_model_list(warm: &WarmSession) -> Vec<ModelOption> {
     if let Ok(result) = warm_request(
         warm,
@@ -2832,15 +2873,22 @@ fn codex_model_list(warm: &WarmSession) -> Vec<ModelOption> {
             return parsed;
         }
     }
-    // 拿不到目录（离线或服务端不可用）时至少把配置里的默认模型列出来。
-    codex_config_model()
-        .map(|model| ModelOption {
-            label: model.clone(),
-            value: model,
-            description: String::new(),
-        })
-        .into_iter()
-        .collect()
+    // model/list 不可用时，优先用 Codex 自己的 models_cache.json（离线可用），
+    // 再退到 config.toml 里的默认模型。
+    let mut cached = codex_cached_models();
+    if let Some(config_model) = codex_config_model() {
+        if !cached.iter().any(|item| item.value == config_model) {
+            cached.insert(
+                0,
+                ModelOption {
+                    label: config_model.clone(),
+                    value: config_model,
+                    description: "config.toml 默认模型".into(),
+                },
+            );
+        }
+    }
+    cached
 }
 
 fn codex_models_info(warm: &WarmSession, sid: &str, models: &[ModelOption]) -> SessionModelInfo {
