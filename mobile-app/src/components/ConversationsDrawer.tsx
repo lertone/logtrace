@@ -79,7 +79,7 @@ export function ConversationsDrawer() {
   const router = useRouter();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
-  const { api, palette, chatRecent, markChatRecent } = useApp();
+  const { api, palette, chatRecent, markChatRecent, snapshot, patchSnapshot } = useApp();
   const { show } = useToast();
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
@@ -145,8 +145,19 @@ export function ConversationsDrawer() {
     void loadPrefs();
   }, [open, load, loadPrefs]);
 
+  const sharedMeta = snapshot?.chatSessionMeta ?? {};
+  const metaKey = (session: AgentSession) => `${session.agentId}|${session.id}`;
   const titleOf = (session: AgentSession) =>
-    alias[session.id] || prettySessionTitle(session.title);
+    sharedMeta[metaKey(session)]?.alias?.trim() ||
+    alias[metaKey(session)] ||
+    alias[session.id] ||
+    prettySessionTitle(session.title);
+  const isHidden = (session: AgentSession) =>
+    Boolean(
+      sharedMeta[metaKey(session)]?.hidden ||
+        hidden.includes(metaKey(session)) ||
+        hidden.includes(session.id),
+    );
 
   /** 按项目分组，组内按最近更新时间；组之间也按最新会话排序。 */
   const groups = useMemo(() => {
@@ -156,7 +167,7 @@ export function ConversationsDrawer() {
         (session) =>
           session.id.startsWith('draft-') || session.messageCount > 0 || session.source,
       )
-      .filter((session) => !hidden.includes(session.id))
+      .filter((session) => !isHidden(session))
       .filter(
         (session) =>
           !keyword ||
@@ -182,7 +193,7 @@ export function ConversationsDrawer() {
         return { name, sessions: ordered, sortAt: Math.max(latestMs, localChatAt) };
       })
       .sort((a, b) => b.sortAt - a.sortAt);
-  }, [sessions, hidden, alias, query, chatRecent]);
+  }, [sessions, sharedMeta, hidden, alias, query, chatRecent]);
 
   const close = () => setOpen(false);
 
@@ -206,25 +217,61 @@ export function ConversationsDrawer() {
     goChat({ new: String(Date.now()) });
   };
 
+  const applyMetaResult = (items: Record<string, import('../lib/types').ChatSessionMeta>) => {
+    patchSnapshot((current) => ({ ...current, chatSessionMeta: items }));
+  };
+
   const saveManage = async () => {
     if (!manage) return;
     const value = manageName.trim();
-    const next = { ...alias };
-    if (value) next[manage.id] = value;
-    else delete next[manage.id];
-    setAlias(next);
-    await AsyncStorage.setItem(ALIAS_KEY, JSON.stringify(next)).catch(() => {});
-    setManage(null);
-    show('名称已保存', 'ok');
+    if (!api) {
+      show('还没有连接电脑，暂时无法同步改名', 'error');
+      return;
+    }
+    try {
+      const result = await api.chatSetSessionMeta({
+        agentId: manage.agentId,
+        sessionId: manage.id,
+        alias: value,
+      });
+      const key = metaKey(manage);
+      applyMetaResult(
+        result.items ?? {
+          ...sharedMeta,
+          [key]: result.meta,
+        },
+      );
+      setManage(null);
+      show(value ? '名称已保存，电脑端同步更新' : '已恢复默认名称', 'ok');
+    } catch (e) {
+      show(e instanceof Error ? e.message : '保存失败，请稍后重试', 'error');
+    }
   };
 
   const hideManaged = async () => {
     if (!manage) return;
-    const next = [...hidden, manage.id];
-    setHidden(next);
-    await AsyncStorage.setItem(HIDDEN_KEY, JSON.stringify(next)).catch(() => {});
-    setManage(null);
-    show('已从列表移除', 'ok');
+    if (!api) {
+      show('还没有连接电脑，暂时无法同步删除', 'error');
+      return;
+    }
+    try {
+      const result = await api.chatSetSessionMeta({
+        agentId: manage.agentId,
+        sessionId: manage.id,
+        hidden: true,
+      });
+      const key = metaKey(manage);
+      applyMetaResult(
+        result.items ?? {
+          ...sharedMeta,
+          [key]: result.meta,
+        },
+      );
+      setManage(null);
+      show('已删除，电脑端和手机端同步移除', 'ok');
+    } catch (e) {
+      show(e instanceof Error ? e.message : '删除失败，请稍后重试', 'error');
+    }
   };
 
   if (!open) return null;
@@ -360,11 +407,11 @@ export function ConversationsDrawer() {
             ]}
           />
           <Text style={{ color: palette.faint, fontSize: 10.5, marginTop: 8, lineHeight: 16 }}>
-            只改手机上的显示名称；长按会话可以再次改名或从列表移除。
+            改名和删除会同步到电脑端，并保留在这台手机和电脑的共享记录里；删除只移出列表，不删除 CLI 原始会话文件。
           </Text>
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
             <Btn title="保存名称" small onPress={() => void saveManage()} />
-            <Btn title="从列表移除" small variant="danger" onPress={() => void hideManaged()} />
+            <Btn title="删除对话" small variant="danger" onPress={() => void hideManaged()} />
           </View>
         </Sheet>
       </Animated.View>

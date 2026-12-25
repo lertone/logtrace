@@ -4,6 +4,7 @@ import type {
   Attachment,
   ChatEvent,
   ChatMessage,
+  ChatSessionMeta,
   PersonaPoolView,
   SearchHit,
   SessionModelInfo,
@@ -416,6 +417,23 @@ export class CompanionApi {
     });
   }
 
+  /** 改名或从两端列表移除会话：写入电脑端共享元数据，两端立即同步。 */
+  chatSetSessionMeta(params: {
+    agentId: string;
+    sessionId: string;
+    alias?: string;
+    hidden?: boolean;
+  }) {
+    return this.request<{
+      ok: boolean;
+      meta: ChatSessionMeta;
+      items: Record<string, ChatSessionMeta>;
+    }>('/companion/v1/chat/session/meta', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
   /**
    * 长轮询：桌面端有任何写操作就立刻返回，最多等 waitMs 后返回当前版本号。
    * 版本号放在未参与签名的提示头里，因此不会改变已有的签名约定。
@@ -599,6 +617,20 @@ export class CompanionApi {
     return this.request<SkillView>('/companion/v1/skill/save', {
       method: 'POST',
       body: JSON.stringify(skill),
+    });
+  }
+
+  attachSkillFile(skillId: string, path: string) {
+    return this.request<SkillView>('/companion/v1/skill/attach', {
+      method: 'POST',
+      body: JSON.stringify({ skill_id: skillId, path }),
+    });
+  }
+
+  removeSkillFile(skillId: string, name: string) {
+    return this.request<SkillView>('/companion/v1/skill/file/remove', {
+      method: 'POST',
+      body: JSON.stringify({ skill_id: skillId, name }),
     });
   }
 
