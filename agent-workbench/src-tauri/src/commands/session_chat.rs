@@ -1986,6 +1986,33 @@ fn apply_acp_model(warm: &WarmSession, session_id: &str, pref_sid: &str, result:
     if auto_opencode {
         apply_opencode_model(warm, session_id, result);
     }
+    // 再恢复用户上次选的思考强度、模式、权限等非模型选项。
+    let pending: Vec<(String, String)> = {
+        let cfg = warm
+            .acp_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default();
+        cfg.configs
+            .iter()
+            .filter_map(|entry| {
+                let value = option_pref(&warm.agent_id, pref_sid, &entry.id)?;
+                if entry.options.iter().any(|option| option.value == value) {
+                    Some((entry.id.clone(), value))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    for (config_id, value) in pending {
+        if let Err(error) = acp_set_config_entry(warm, session_id, &config_id, &value) {
+            if !error.contains("超时") {
+                save_option_pref(&warm.agent_id, pref_sid, &config_id, None);
+            }
+        }
+    }
 }
 
 /// 在 ACP 的 session/new 或 session/load 之后应用 opencode 的自动模型选择。
