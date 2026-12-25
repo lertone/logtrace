@@ -106,7 +106,7 @@ pub(crate) fn invalidate_snapshot_cache() {
 fn cached_snapshot() -> Result<Snapshot, String> {
     if let Ok(cache) = snapshot_cache().lock() {
         if let Some((at, snapshot)) = cache.as_ref() {
-            if at.elapsed() < Duration::from_millis(1500) {
+            if at.elapsed() < Duration::from_millis(3000) {
                 return Ok(snapshot.clone());
             }
         }
@@ -116,6 +116,12 @@ fn cached_snapshot() -> Result<Snapshot, String> {
         *cache = Some((Instant::now(), snapshot.clone()));
     }
     Ok(snapshot)
+}
+
+/// 手机端快照与桌面端共用同一份缓存，再序列化成 JSON；调用方负责去掉手机不消费的字段。
+pub(crate) fn companion_snapshot() -> Result<serde_json::Value, String> {
+    let snapshot = cached_snapshot()?;
+    serde_json::to_value(snapshot).map_err(|e| format!("序列化快照失败：{e}"))
 }
 
 #[tauri::command]
@@ -199,6 +205,8 @@ pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
         chat_runs: crate::commands::running_chats(),
         chat_revision: crate::commands::chat_revision(),
         skills: crate::skills::list(),
+        chat_session_meta: crate::commands::chat_session_metas(),
+        notifications: crate::notifications::list(),
     })
 }
 
@@ -337,19 +345,15 @@ fn build_timings(
                 last_session_at = span.updated_at.clone();
             }
         }
-        let ledger_minutes = ledger_active_minutes(
-            &entries
+        let ledger_minutes = ledger_active_minutes_iter(
+            entries
                 .iter()
-                .filter(|entry| entry.project == project.name)
-                .cloned()
-                .collect::<Vec<_>>(),
+                .filter(|entry| entry.project == project.name),
         );
-        let today_minutes = ledger_active_minutes(
-            &entries
+        let today_minutes = ledger_active_minutes_iter(
+            entries
                 .iter()
-                .filter(|entry| entry.project == project.name && entry_is_today(&entry.timestamp))
-                .cloned()
-                .collect::<Vec<_>>(),
+                .filter(|entry| entry.project == project.name && entry_is_today(&entry.timestamp)),
         );
         if open + doing + done == 0 && session_count == 0 && ledger_minutes == 0 {
             continue;
@@ -390,9 +394,8 @@ fn counts_as_active_time(kind: &str) -> bool {
     !matches!(kind, "injection" | "git_commit" | "push_result")
 }
 
-fn ledger_active_minutes(entries: &[LedgerEntry]) -> i64 {
+fn ledger_active_minutes_iter<'a>(entries: impl Iterator<Item = &'a LedgerEntry>) -> i64 {
     let mut times: Vec<i64> = entries
-        .iter()
         .filter(|entry| counts_as_active_time(&entry.kind))
         .filter_map(|entry| {
             chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
@@ -418,25 +421,33 @@ fn ledger_active_minutes(entries: &[LedgerEntry]) -> i64 {
     (seconds / 60 + clusters).max(1)
 }
 
+/// 保留原有切片签名给文件尾部既有单测使用，避免运行期再为每个项目深拷贝账本。
+#[cfg(test)]
+fn ledger_active_minutes(entries: &[LedgerEntry]) -> i64 {
+    ledger_active_minutes_iter(entries.iter())
+}
+
 fn today_active_minutes(entries: &[LedgerEntry]) -> i64 {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let today_entries: Vec<LedgerEntry> = entries
-        .iter()
-        .filter(|entry| counts_as_active_time(&entry.kind))
-        .filter(|entry| {
-            chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
-                .map(|time| {
-                    time.with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d")
-                        .to_string()
-                        == today
-                })
-                .unwrap_or(false)
-        })
-        .cloned()
-        .collect();
-    let minutes = ledger_active_minutes(&today_entries);
-    if minutes == 0 && !today_entries.is_empty() {
+    let mut count = 0usize;
+    let minutes = ledger_active_minutes_iter(entries.iter().filter(|entry| {
+        if !counts_as_active_time(&entry.kind) {
+            return false;
+        }
+        let is_today = chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
+            .map(|time| {
+                time.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d")
+                    .to_string()
+                    == today
+            })
+            .unwrap_or(false);
+        if is_today {
+            count += 1;
+        }
+        is_today
+    }));
+    if minutes == 0 && count > 0 {
         1
     } else {
         minutes
@@ -456,6 +467,18 @@ pub async fn scan_agent_sessions(fresh: Option<bool>) -> Vec<AgentSession> {
         } else {
             sessions::scan()
         }
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// 用户显式点「重新检测」时才询问支持 session/list 的 ACP CLI；
+/// 打开工作台、后台未读轮询等路径只读本地缓存，不启动 CLI。
+#[tauri::command]
+pub async fn refresh_acp_sessions() -> Vec<AgentSession> {
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::acp_sessions::refresh_listed_sessions();
+        sessions::scan_fresh()
     })
     .await
     .unwrap_or_default()
@@ -577,19 +600,16 @@ fn emit_todo_done(app: &tauri::AppHandle, todo_id: &str, project: &str, content:
         "todo-done",
         serde_json::json!({ "id": todo_id, "project": project, "content": content }),
     );
-    notify_user(app, "待办已完成", &format!("{project}：{content}"));
-}
-
-/// Windows toast so a finished/failed todo is visible while the window is in
-/// the tray. Missing notification permission must never break execution.
-fn notify_user(app: &tauri::AppHandle, title: &str, body: &str) {
-    use tauri_plugin_notification::NotificationExt;
-    let _ = app
-        .notification()
-        .builder()
-        .title(title)
-        .body(body.chars().take(180).collect::<String>())
-        .show();
+    crate::notifications::push_and_notify(
+        Some(app),
+        Some(&format!("todo:done:{todo_id}")),
+        "todo_done",
+        "待办已完成",
+        &format!("{project}：{content}"),
+        "",
+        "",
+        "/todos",
+    );
 }
 
 /// Watch the project result file for GUI agents (Copilot, Doubao, IDE chats)

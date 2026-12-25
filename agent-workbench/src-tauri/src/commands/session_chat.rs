@@ -6581,5 +6581,10 @@ mod model_tests {
         // 已有真实会话偏好不被草稿覆盖。
         map.insert("codex||effort".to_string(), "high".to_string());
         move_draft_option_prefs_in_map(&mut map, "codex", "real");
+        assert_eq!(
+            map.get("codex|real|effort").map(String::as_str),
+            Some("low")
+        );
+        assert!(!map.contains_key("codex||effort"));
     }
 }
