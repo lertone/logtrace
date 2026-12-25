@@ -3328,10 +3328,67 @@ pub fn session_model_info(
             let warm = live_warm(agent_id, &sid);
             Ok(claude_models_info(warm.as_deref(), &sid))
         }
-        "codex" => {
-            let warm = warm_for_models(app, agent_id, &sid, cwd)?;
-            let models = codex_model_list(&warm);
-            Ok(codex_models_info(&warm, &sid, &models))
+        "codex" => match warm_for_models(app, agent_id, &sid, cwd) {
+            Ok(warm) => {
+                let models = codex_model_list(&warm);
+                Ok(codex_full_info(Some(&warm), &sid, models))
+            }
+            Err(error) => {
+                let models = codex_cached_models();
+                if models.is_empty() {
+                    return Err(error);
+                }
+                let mut info = codex_full_info(None, &sid, models);
+                info.editable = false;
+                info.note = format!("离线读取本地模型缓存；连接 Codex 失败：{error}");
+                Ok(info)
+            }
+        },
+        "gemini-cli" => {
+            let warm = warm_for_models(app, agent_id, &sid, cwd);
+            match warm {
+                Ok(warm) => {
+                    let mut info = acp_models_info(&warm, agent_id, &sid);
+                    if info.models.is_empty() {
+                        let models = gemini_cli_models();
+                        if !models.is_empty() {
+                            let selected = model_pref(agent_id, &sid)
+                                .unwrap_or_else(gemini_settings_model);
+                            let current = models
+                                .iter()
+                                .find(|m| m.value == selected)
+                                .map(|m| m.label.clone())
+                                .unwrap_or_else(|| selected.clone());
+                            info.models = models;
+                            info.selected = selected;
+                            info.current = current;
+                            info.note = "模型列表来自 Gemini CLI 本地缓存".into();
+                        }
+                    }
+                    Ok(info)
+                }
+                Err(error) => {
+                    let models = gemini_cli_models();
+                    if models.is_empty() {
+                        return Err(error);
+                    }
+                    let selected = model_pref(agent_id, &sid).unwrap_or_else(gemini_settings_model);
+                    let current = models
+                        .iter()
+                        .find(|m| m.value == selected)
+                        .map(|m| m.label.clone())
+                        .unwrap_or_else(|| selected.clone());
+                    Ok(SessionModelInfo {
+                        agent_id: agent_id.to_string(),
+                        current,
+                        selected: selected.clone(),
+                        models,
+                        note: format!("已读取本地模型列表；登录 Gemini 后可切换：{error}"),
+                        editable: false,
+                        options: Vec::new(),
+                    })
+                }
+            }
         }
         _ => {
             let warm = warm_for_models(app, agent_id, &sid, cwd)?;
@@ -3382,7 +3439,19 @@ pub fn switch_session_model(
                 state.current_model = model.to_string();
             }
             save_model_pref(agent_id, &sid, Some(model));
-            Ok(codex_models_info(&warm, &sid, &models))
+            let (efforts, default_effort) = codex_effort_options(Some(&warm), model);
+            if let Some(pref) = option_pref("codex", &sid, "effort") {
+                if !efforts.is_empty() && !efforts.iter().any(|option| option.value == pref) {
+                    save_option_pref("codex", &sid, "effort", None);
+                }
+            }
+            Ok(codex_models_info(
+                Some(&warm),
+                &sid,
+                &models,
+                efforts,
+                &default_effort,
+            ))
         }
         _ => {
             let warm = warm_for_models(app, agent_id, &sid, cwd)?;
