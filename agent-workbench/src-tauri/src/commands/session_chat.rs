@@ -1839,12 +1839,47 @@ fn acp_set_model(warm: &WarmSession, session_id: &str, model: &str) -> Result<Ac
             "value": model,
         }),
         20_000,
-    )?;
-    if let Some(mut cfg) = parse_acp_model_config(&value) {
-        if cfg.current.trim().is_empty() {
+    );
+    // iFlow 的 ACP 用自定义方法 session/set_model，参数是 modelId。
+    if option_result.is_err() && warm.agent_id == "iflow" {
+        let value = warm_request(
+            warm,
+            "session/set_model",
+            serde_json::json!({ "sessionId": session_id, "modelId": model }),
+            20_000,
+        )?;
+        let current = value
+            .get("currentModelId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(model)
+            .to_string();
+        let mut guard = warm.acp_model.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = guard.clone().unwrap_or_default();
+        cfg.current = current.clone();
+        *guard = Some(cfg.clone());
+        drop(guard);
+        if let Ok(mut state) = warm.state.lock() {
+            state.current_model = current;
+        }
+        return Ok(cfg);
+    }
+    let value = option_result?;
+    let parsed = parse_acp_model_config(&value);
+    let mut guard = warm.acp_model.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = match parsed {
+        Some(mut cfg) => {
+            if cfg.current.trim().is_empty() {
+                cfg.current = model.to_string();
+            } else if cfg.current != model {
+                return Err(format!("Agent 没有接受这个模型，当前仍是 {}", cfg.current));
+            }
+            merge_acp_config(guard.clone(), cfg)
+        }
+        None => {
+            let mut cfg = guard.clone().unwrap_or_default();
             cfg.current = model.to_string();
-        } else if cfg.current != model {
-            return Err(format!("Agent 没有接受这个模型，当前仍是 {}", cfg.current));
+            cfg
         }
         *warm.acp_model.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
         if let Ok(mut state) = warm.state.lock() {
