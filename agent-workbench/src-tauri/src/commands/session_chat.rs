@@ -1545,7 +1545,90 @@ fn normalize_session_alias(input: &str) -> String {
         .filter(|c| !c.is_control())
         .collect::<String>()
         .trim()
-        .to_string();
+        .chars()
+        .take(120)
+        .collect()
+}
+
+/// 所有会话的改名/移除元数据（`agentId|sessionId` → 元数据）。
+pub fn chat_session_metas() -> HashMap<String, crate::models::ChatSessionMeta> {
+    let mut guard = session_meta_loaded()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    ensure_session_meta(&mut guard);
+    guard.clone().unwrap_or_default()
+}
+
+/// 更新单个会话的共享元数据：`alias` 为空串表示恢复原始标题，`hidden` 表示从两端列表移除。
+pub fn update_chat_session_meta(
+    agent_id: &str,
+    session_id: &str,
+    alias: Option<&str>,
+    hidden: Option<bool>,
+) -> Result<crate::models::ChatSessionMeta, String> {
+    let agent_id = agent_id.trim();
+    let session_id = session_id.trim();
+    if agent_id.is_empty() || session_id.is_empty() {
+        return Err("缺少 agentId 或 sessionId".into());
+    }
+    if agent_id.chars().count() > 80 || session_id.chars().count() > 240 {
+        return Err("会话标识过长".into());
+    }
+    if alias.is_none() && hidden.is_none() {
+        return Err("没有要更新的内容".into());
+    }
+    let key = session_meta_key(agent_id, session_id);
+    Ok(with_session_meta(|map| {
+        let entry = map.entry(key.clone()).or_default();
+        if let Some(alias) = alias {
+            entry.alias = normalize_session_alias(alias);
+        }
+        if let Some(hidden) = hidden {
+            entry.hidden = hidden;
+        }
+        entry.updated_at = paths::now_iso();
+        if entry.alias.is_empty() && !entry.hidden {
+            map.remove(&key);
+            crate::models::ChatSessionMeta::default()
+        } else {
+            entry.clone()
+        }
+    }))
+}
+
+#[tauri::command]
+pub fn set_chat_session_meta(
+    app: tauri::AppHandle,
+    agent_id: String,
+    session_id: String,
+    alias: Option<String>,
+    hidden: Option<bool>,
+) -> Result<HashMap<String, crate::models::ChatSessionMeta>, String> {
+    let alias_trimmed = alias.as_deref();
+    update_chat_session_meta(&agent_id, &session_id, alias_trimmed, hidden)?;
+    crate::companion::notify_change();
+    {
+        use tauri::Emitter;
+        let _ = app.emit("ledger-changed", ());
+    }
+    Ok(chat_session_metas())
+}
+
+fn valid_option_id(option_id: &str) -> bool {
+    let trimmed = option_id.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 60
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn valid_option_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.chars().count() <= 300 && !trimmed.chars().any(|c| c.is_control())
+}
+
+fn parse_model_options(items: Option<&Vec<serde_json::Value>>) -> Vec<ModelOption> {
     let mut options: Vec<ModelOption> = Vec::new();
     if let Some(items) = model_opt.get("options").and_then(|v| v.as_array()) {
         for item in items {
