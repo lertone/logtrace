@@ -768,3 +768,113 @@ pub async fn cli_catalog(force: Option<bool>) -> Vec<CliCatalogItem> {
 fn last_lines(text: &str, count: usize) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(count)..].join("\n")
+}
+
+/// 一键安装 CLI：只执行 npm 官方包安装，并把输出实时推给前端。
+/// 放到阻塞线程执行，npm 跑几分钟也不会卡住 Tauri 主线程和进度事件。
+#[tauri::command]
+pub async fn install_cli_agent(app: tauri::AppHandle, id: String) -> Result<CliCatalogItem, String> {
+    tauri::async_runtime::spawn_blocking(move || install_cli_agent_sync(app, id))
+        .await
+        .map_err(|e| format!("安装任务异常结束：{e}"))?
+}
+
+fn install_cli_agent_sync(app: tauri::AppHandle, id: String) -> Result<CliCatalogItem, String> {
+    crate::permissions::require(crate::permissions::Capability::Execute)?;
+    let def = def(&id).ok_or_else(|| format!("未知的 CLI：{id}"))?;
+    if crate::commands::resolve_cli_any(def.binaries).is_some() {
+        clear_cache();
+        let item = build_item(def);
+        upsert_disk_cache_item(&item);
+        return Ok(item);
+    }
+    let Some(package) = def.npm else {
+        return Err(format!(
+            "{} 没有内置一键安装包，请按「{}」里的官方步骤手动安装",
+            def.name,
+            def.docs.unwrap_or("官网文档")
+        ));
+    };
+    let (name, target, kind) = crate::commands::resolve_cli_any(&["npm"])
+        .ok_or_else(|| "没有找到 npm，请先安装 Node.js（npm 会随 Node 一起安装）".to_string())?;
+    let _ = name;
+    let mut cmd = crate::commands::cli_target_command(&target, kind);
+    cmd.arg("install").arg("-g").arg(package);
+    cmd.arg("--registry=https://registry.npmjs.org/");
+    cmd.arg("--no-audit").arg("--no-fund");
+    if !def.npm_scripts.is_empty() {
+        // npm 11 默认拦截依赖的安装脚本，需显式放行该包自己的脚本。
+        cmd.arg("--allow-scripts").arg(def.npm_scripts.join(","));
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("NO_COLOR", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 npm 安装失败：{e}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let pipe = |reader: Option<Box<dyn Read + Send>>, tx: std::sync::mpsc::Sender<String>| {
+        if let Some(mut reader) = reader {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 2048];
+                let mut carry = Vec::new();
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            carry.extend_from_slice(&buf[..n]);
+                            while let Some(pos) = carry.iter().position(|b| *b == b'\n' || *b == b'\r') {
+                                let line: Vec<u8> = carry.drain(..=pos).collect();
+                                let text = String::from_utf8_lossy(&line).trim().to_string();
+                                if !text.is_empty() && tx.send(text).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                let tail = String::from_utf8_lossy(&carry).trim().to_string();
+                if !tail.is_empty() {
+                    let _ = tx.send(tail);
+                }
+            });
+        }
+    };
+    pipe(
+        stdout.map(|s| Box::new(s) as Box<dyn Read + Send>),
+        tx.clone(),
+    );
+    pipe(stderr.map(|s| Box::new(s) as Box<dyn Read + Send>), tx.clone());
+    drop(tx);
+    let mut log = String::new();
+    let mut last_emit = Instant::now();
+    let mut pending = String::new();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(120)) {
+            Ok(line) => {
+                log.push_str(&line);
+                log.push('\n');
+                pending.push_str(&line);
+                pending.push('\n');
+                if last_emit.elapsed() > Duration::from_millis(150) {
+                    let _ = app.emit(
+                        "cli-install-progress",
+                        serde_json::json!({ "id": id, "stage": "running", "message": last_lines(&pending, 3) }),
+                    );
+                    pending.clear();
+                    last_emit = Instant::now();
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(Some(_)) = child.try_wait() {
+                    // 再给读取线程一点时间把最后几行送出来。
+                    while let Ok(line) = rx.recv_timeout(Duration::from_millis(80)) {
+                        log.push_str(&line);
