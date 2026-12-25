@@ -3590,6 +3590,85 @@ pub fn switch_session_option(
                 }
                 save_option_pref(agent_id, &sid, "approval_policy", Some(value));
                 let warm = live_warm(agent_id, &sid);
+                let models = warm
+                    .as_deref()
+                    .map(codex_model_list)
+                    .unwrap_or_else(codex_cached_models);
+                Ok(codex_full_info(warm.as_deref(), &sid, models))
+            }
+            "effort" => {
+                let warm = live_warm(agent_id, &sid);
+                let models = warm
+                    .as_deref()
+                    .map(codex_model_list)
+                    .unwrap_or_else(codex_cached_models);
+                let selected_model = codex_selected_model_value(warm.as_deref(), &sid, &models);
+                let (efforts, default_effort) = codex_effort_options(warm.as_deref(), &selected_model);
+                if value.is_empty() {
+                    save_option_pref(agent_id, &sid, "effort", None);
+                } else if efforts.is_empty() || efforts.iter().any(|option| option.value == value) {
+                    save_option_pref(agent_id, &sid, "effort", Some(value));
+                } else {
+                    return Err(format!("Codex 当前模型不支持这个思考强度：{value}"));
+                }
+                match warm {
+                    Some(warm) => Ok(codex_models_info(
+                        Some(&warm),
+                        &sid,
+                        &models,
+                        efforts,
+                        &default_effort,
+                    )),
+                    None => Ok(codex_full_info(None, &sid, models)),
+                }
+            }
+            "subagent" => {
+                if !matches!(value, "on" | "off") {
+                    return Err(format!("子 Agent 开关只能是 on 或 off：{value}"));
+                }
+                save_option_pref(agent_id, &sid, "subagent", Some(value));
+                drop_idle_warm(agent_id, &sid);
+                let warm = live_warm(agent_id, &sid);
+                let models = warm
+                    .as_deref()
+                    .map(codex_model_list)
+                    .unwrap_or_else(codex_cached_models);
+                Ok(codex_full_info(warm.as_deref(), &sid, models))
+            }
+            _ => Err(format!("Codex 不支持选项 {option_id}")),
+        },
+        _ if is_acp_agent(agent_id) => {
+            // 显式点选选项时才连接该 Agent 的常驻进程。
+            let warm = warm_for_models(app, agent_id, &sid, cwd)?;
+            let session_cur = warm
+                .state
+                .lock()
+                .map(|state| state.thread_id.clone())
+                .unwrap_or_default();
+            if session_cur.trim().is_empty() {
+                return Err("常驻会话还没有准备好".into());
+            }
+            let entry = warm
+                .acp_model
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_default()
+                .configs
+                .into_iter()
+                .find(|entry| entry.id == option_id)
+                .ok_or_else(|| format!("这个 Agent 没有提供选项 {option_id}"))?;
+            if !entry.options.iter().any(|option| option.value == value) {
+                return Err(format!("该 Agent 不支持这个取值：{value}"));
+            }
+            acp_set_config_entry(&warm, &session_cur, option_id, value)?;
+            save_option_pref(agent_id, &sid, option_id, Some(value));
+            Ok(acp_models_info(&warm, agent_id, &sid))
+        }
+        _ => Err(format!("{agent_id} 不支持选项 {option_id}")),
+    }
+}
+
 #[tauri::command]
 pub fn get_session_models(
     app: tauri::AppHandle,
