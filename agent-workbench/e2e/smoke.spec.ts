@@ -20,6 +20,40 @@ test("应用启动后展示总览并能切换到待办", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("工作台里「发现 CLI」弹层盖在对话页上方", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Agent 工作台/ }).click();
+  await expect(page.locator(".workspace-root")).toBeVisible();
+
+  // 登录状态条只展示状态，不再拉起终端登录窗口。
+  await expect(page.locator(".workspace-auth-strip")).toBeVisible();
+
+  // 先打开一个会话，让对话抽屉铺开，再验证弹层在最上层。
+  await page.locator(".workspace-item").first().click();
+  await expect(page.locator(".workspace-main .chat-drawer")).toBeVisible();
+
+  await page.getByRole("button", { name: "发现 / 安装 CLI Agent" }).click();
+  const modal = page.locator(".cli-modal");
+  await expect(modal).toBeVisible();
+  await expect(page.getByText("Gemini CLI", { exact: true }).last()).toBeVisible();
+
+  // 未登录的 CLI 必须给出可点击的登录入口（打开系统终端），不能只显示「未登录」。
+  const geminiRow = page.locator(".cli-item", { hasText: "Gemini CLI" });
+  await expect(geminiRow.getByRole("button", { name: /^登录$/ })).toBeVisible();
+  await expect(geminiRow.getByTitle(/复制登录命令/)).toBeVisible();
+
+  // 弹层必须能接到点击：被对话页压住时这里会失败。
+  const box = await modal.boundingBox();
+  expect(box?.width ?? 0).toBeGreaterThan(320);
+
+  await page.locator('.cli-modal button[title="关闭"]').click();
+  await expect(modal).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test("刷新按钮保持界面可用", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
