@@ -466,29 +466,109 @@ export function Workspace({
           `${titleOf(session)} ${session.project} ${session.agent}`.toLowerCase().includes(keyword),
       )
       .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
-  }, [sessions, hidden, query, alias]);
+  }, [sessions, meta, legacyHidden, legacyAlias, query]);
+
+  // 另一端删除了当前打开的会话时，同步关闭对话页。
+  useEffect(() => {
+    if (active && !active.id.startsWith("draft-") && isHidden(active)) {
+      setActive(null);
+    }
+  }, [meta, active, legacyHidden]);
+
+  // 标准 Agent 对话页布局：会话列表按项目分组，明确每条会话属于哪个项目。
+  const grouped = useMemo(() => {
+    const groups = new Map<string, AgentSession[]>();
+    for (const session of list) {
+      const project = session.project?.trim() || "未归类";
+      const bucket = groups.get(project);
+      if (bucket) bucket.push(session);
+      else groups.set(project, [session]);
+    }
+    return Array.from(groups.entries()).map(([project, items]) => ({ project, items }));
+  }, [list]);
+
+  // 标题/项目搜不到时，再搜会话正文（后端本机索引，不外发）。
+  const [hits, setHits] = useState<ChatSearchHit[]>([]);
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    const keyword = query.trim();
+    if (keyword.length < 2) {
+      setHits([]);
+      setSearching(false);
+      return;
+    }
+    let alive = true;
+    setSearching(true);
+    const timer = setTimeout(() => {
+      api
+        .searchChatText(keyword, 20)
+        .then((result) => {
+          if (alive) setHits(result);
+        })
+        .catch(() => {
+          if (alive) setHits([]);
+        })
+        .finally(() => {
+          if (alive) setSearching(false);
+        });
+    }, 280);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [query]);
+
+  const openHit = (hit: ChatSearchHit) => {
+    const session = sessions.find(
+      (item) => item.agentId === hit.agentId && item.id === hit.sessionId,
+    );
+    if (session) {
+      openSession(session);
+      return;
+    }
+    // 索引里有、当前列表里没有（被隐藏或超出 150 个）：补一个占位会话直接打开。
+    setActive({
+      id: hit.sessionId,
+      agentId: hit.agentId,
+      agent: hit.agent,
+      title: hit.title,
+      project: hit.project,
+      cwd: "",
+      updatedAt: hit.updatedAt,
+      messageCount: 0,
+      source: "",
+      tokens: 0,
+    });
+  };
 
   const openSession = (session: AgentSession) => {
     setActive(session);
-    const next = { ...seen, [session.id]: session.updatedAt || "" };
+    const next = { ...seen, [sessionKey(session)]: session.updatedAt || "" };
     setSeen(next);
     writeJson(SEEN_KEY, next);
   };
 
   const startRename = (session: AgentSession) => {
-    setRenaming(session.id);
+    setRenaming(sessionKey(session));
     setRenameValue(titleOf(session));
   };
 
-  const commitRename = () => {
+  const commitRename = async () => {
     if (!renaming) return;
+    const target = sessions.find((session) => sessionKey(session) === renaming);
     const value = renameValue.trim();
-    const next = { ...alias };
-    if (value) next[renaming] = value;
-    else delete next[renaming];
-    setAlias(next);
-    writeJson(ALIAS_KEY, next);
     setRenaming(null);
+    if (!target) return;
+    try {
+      const next = await api.setChatSessionMeta({
+        agentId: target.agentId,
+        sessionId: target.id,
+        alias: value,
+      });
+      setMeta(next);
+    } catch (e) {
+      notify("error", errText(e));
+    }
   };
 
   const hideSession = (session: AgentSession) => {
