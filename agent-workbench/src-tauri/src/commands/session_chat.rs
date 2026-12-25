@@ -4457,8 +4457,61 @@ fn codex_item_label(item: &serde_json::Value) -> String {
     }
 }
 
-fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {
-    let method = value
+/// 把审批请求登记到界面并等待用户选择；`respond` 负责把选择转成对应 CLI 的响应报文。
+///
+/// 必须放到新线程：读进程 stdout 的线程一旦在这里阻塞，Agent 后续的输出
+/// （包括用户判断所需的上下文）就再也读不到，会看起来像卡死。
+fn register_permission(
+    warm: &Arc<WarmSession>,
+    title: String,
+    kind: String,
+    detail: String,
+    choices: Vec<serde_json::Value>,
+    respond: impl FnOnce(Option<String>) -> serde_json::Value + Send + 'static,
+) {
+    let permission_id = next_permission_id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let agent_id = warm.agent_id.clone();
+    let session_id = {
+        let state = warm.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .active
+            .as_ref()
+            .map(|active| active.session_out.clone())
+            .unwrap_or_default()
+    };
+    let payload = serde_json::json!({
+        "permissionId": permission_id.clone(),
+        "agentId": agent_id,
+        "sessionId": session_id,
+        "title": title,
+        "kind": kind,
+        "detail": detail,
+        "options": choices,
+    });
+    // 先登记再通知：对话页可能刚好在这一刻重新打开，靠 list 也能拿到。
+    if let Ok(mut waiters) = permission_waiters().lock() {
+        waiters.insert(
+            permission_id.clone(),
+            PendingPermission {
+                sender: tx,
+                payload: payload.clone(),
+            },
+        );
+    }
+    if let Some(app) = warm.app.clone() {
+        use tauri::Emitter;
+        let _ = app.emit("chat-permission", payload);
+    }
+    let warm_clone = Arc::clone(warm);
+    let pending_id = permission_id.clone();
+    std::thread::spawn(move || {
+        let picked = rx
+            .recv_timeout(Duration::from_secs(PERMISSION_TIMEOUT_SECS))
+            .ok()
+            .flatten();
+        if let Ok(mut waiters) = permission_waiters().lock() {
+            waiters.remove(&pending_id);
         .get("method")
         .and_then(|m| m.as_str())
         .unwrap_or("")
