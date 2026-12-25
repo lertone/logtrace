@@ -218,3 +218,30 @@ pub async fn search_chat_text(query: String, limit: Option<usize>) -> Vec<ChatSe
             b.matches
                 .cmp(&a.matches)
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        hits.truncate(max);
+        hits
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snippet_keeps_context_and_marks_truncation() {
+        let text = format!("{}关键结论在这里{}", "开头".repeat(40), "结尾".repeat(40));
+        let snippet = snippet_around(&text, "关键结论");
+        assert!(snippet.contains("关键结论"));
+        assert!(snippet.starts_with('…'));
+        assert!(snippet.ends_with('…'));
+    }
+
+    #[test]
+    fn snippet_falls_back_when_missing() {
+        let snippet = snippet_around("完全无关的正文", "找不到");
+        assert!(!snippet.is_empty());
+    }
+}
