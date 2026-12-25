@@ -243,6 +243,14 @@ export function Workspace({
     } catch (e) {
       notify("error", errText(e));
     }
+  };
+
+  /** 复制登录命令，方便用户自己粘贴到已有终端里。 */
+  const copyLoginCommand = async (item: CliCatalogItem) => {
+    const command = item.loginCommand || item.path || item.id;
+    const ok = await copyText(command);
+    notify(ok ? "ok" : "error", ok ? `已复制：${command}` : "复制失败");
+  };
 
   const load = useCallback(
     async (fresh = false) => {
@@ -250,7 +258,7 @@ export function Workspace({
       try {
         const list = await api.scanSessions(fresh);
         const cli = list.filter((session) => CLI_AGENTS.has(session.agentId));
-        // 新建的草稿会话先留着，等真实会话落盘后再替换。
+        // 新建的草稿会话先留着，等真实会话落盘后再替换；其它会话整体以最新扫描为准。
         setSessions((prev) => [
           ...prev.filter((session) => session.id.startsWith("draft-")),
           ...cli,
@@ -266,10 +274,66 @@ export function Workspace({
     [notify],
   );
 
+  /** 只有用户点「重新检测」才探测 CLI 与外部 ACP 会话；打开工作台走缓存。 */
+  const recheckCli = async () => {
+    await refreshCatalog(true);
+    try {
+      await api.refreshAcpSessions();
+    } catch {
+      // 旧后端没有该命令时忽略，刷新会话列表即可。
+    }
+    await load(true);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    // Orca 式快捷键：Ctrl/⌘+K 聚焦搜索，Ctrl/⌘+N 新建，Esc 关闭弹层或工作台。
+    const onKey = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
+      if (mod && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        setNewOpen(true);
+        return;
+      }
+      if (event.key === "Escape") {
+        if (catalogOpen) setCatalogOpen(false);
+        else if (newOpen) setNewOpen(false);
+        else onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, catalogOpen, newOpen, onClose]);
+
   useEffect(() => {
     // 打开时强制重扫一次：刚跑完的会话不用等 30 秒缓存。
-    if (open) void load(true);
-  }, [open, load]);
+    if (open) {
+      void load(true);
+      void refreshCatalog();
+    }
+  }, [open, load, refreshCatalog]);
+
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void listen<CliInstallProgress>("cli-install-progress", (event) => {
+      if (!alive) return;
+      const { id, message } = event.payload;
+      setInstallLog((prev) => ({ ...prev, [id]: message }));
+    }).then((un) => {
+      if (alive) unlisten = un;
+      else un();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
 
   // 搜索命中会话时，等列表加载完再定位；只处理一次，避免刷新时抢回焦点。
   const focusHandled = useRef("");
