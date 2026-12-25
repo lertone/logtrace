@@ -4842,12 +4842,50 @@ fn handle_codex_approval_request(
                     };
                     serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result})
                 },
+            );
+            true
+        }
+        "item/permissions/requestApproval" => {
+            let reason = params.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+            let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            let permissions = params.get("permissions").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let detail = codex_detail(
+                &[("原因：", reason), ("目录：", cwd)],
+                Some(&permissions),
+            );
+            let grant = permissions;
+            register_permission(
+                warm,
+                "Codex 请求额外权限".into(),
+                "权限审批".into(),
+                detail,
+                codex_approval_choices(false),
+                move |picked| {
+                    let allowed = matches!(picked.as_deref(), Some("accept"));
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "permissions": if allowed { grant } else { serde_json::json!({}) },
+                            "scope": "turn",
+                        },
+                    })
+                },
+            );
+            true
+        }
+        _ => false,
+    }
+}
+
+fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {    let method = value
         .get("method")
         .and_then(|m| m.as_str())
         .unwrap_or("")
         .to_string();
+    let value_type = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
     // Claude Code 的 control_response：交给等待 set_model 等控制请求的调用方。
-    if value.get("type").and_then(|v| v.as_str()) == Some("control_response") {
+    if value_type == "control_response" {
         if let Some(request_id) = value.pointer("/response/request_id").and_then(|v| v.as_str()) {
             if let Some(tx) = warm
                 .control_waiters
@@ -4860,13 +4898,42 @@ fn handle_codex_approval_request(
             }
         }
     }
+    // Claude Code 的 control_request：工具审批（can_use_tool）等 host 回调。
+    if value_type == "control_request" {
+        if warm.agent_id == "claude-code" {
+            let request_id = value
+                .get("request_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let request = value.get("request").cloned().unwrap_or_default();
+            let subtype = request.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
+            if subtype == "can_use_tool" && !request_id.is_empty() {
+                ask_claude_permission(warm, request_id, &request);
+            } else if !request_id.is_empty() {
+                // 其它 host 回调（例如特定 UI 对话框）当前不支持，明确回错误避免 CLI 干等。
+                let _ = warm_write(
+                    warm,
+                    &serde_json::json!({
+                        "type": "control_response",
+                        "response": {
+                            "subtype": "error",
+                            "request_id": request_id,
+                            "error": format!("Log Trace 暂不支持处理 {subtype} 请求"),
+                        }
+                    }),
+                );
+            }
+        }
+        return;
+    }
     if !method.is_empty() {
         let params = value.get("params").cloned().unwrap_or_default();
         if is_acp_agent(&warm.agent_id) {
-            // ACP：agent → client 的请求（工具审批等）。可改文件时自动允许，
-            // 只读模式选择拒绝；其它方法一律回 JSON-RPC 错误，避免回合卡死。
+            // ACP：agent → client 的请求（工具审批等）。只读模式直接拒绝；
+            // 可改文件时把审批交给前端弹窗，用户在界面里点「允许 / 拒绝」。
             if let Some(id) = value.get("id").cloned() {
-                let reply = if method == "session/request_permission" {
+                if method == "session/request_permission" {
                     let options = params
                         .get("options")
                         .and_then(|v| v.as_array())
