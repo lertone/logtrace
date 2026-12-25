@@ -2946,12 +2946,111 @@ fn codex_cached_models() -> Vec<ModelOption> {
 }
 
 /// 读取 Gemini CLI 官方模型列表（离线走缓存凭据；不依赖 ACP 会话）。
+fn gemini_cli_models() -> Vec<ModelOption> {
+    let Some((target, kind)) = resolve_cli("gemini") else {
+        return Vec::new();
+    };
+    let mut cmd = cli_target_command(&target, kind);
+    cmd.args(["models", "list", "--output-format", "json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return Vec::new();
+    };
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if started.elapsed() > std::time::Duration::from_secs(6) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Vec::new();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            Err(_) => return Vec::new(),
+        }
+    }
+    let mut stdout = String::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        use std::io::Read;
+        let _ = pipe.read_to_string(&mut stdout);
+    }
+    let Some(start) = stdout.find('[') else {
+        return Vec::new();
+    };
+    let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(&stdout[start..]) else {
+        return Vec::new();
+    };
+    let mut out: Vec<ModelOption> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in items {
+        let value = item
+            .get("modelId")
+            .or_else(|| item.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if value.is_empty() || !seen.insert(value.clone()) {
+            continue;
+        }
+        let label = item
+            .get("displayName")
+            .or_else(|| item.get("name"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| value.clone());
+        let description = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        out.push(ModelOption {
+            value,
+            label,
+            description,
+        });
+    }
+    out
+}
+
+fn gemini_settings_model() -> String {
+    let Ok(text) = fs::read_to_string(paths::home().join(".gemini").join("settings.json")) else {
+        return "auto".into();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return "auto".into();
+    };
+    value
+        .pointer("/model/name")
+        .or_else(|| value.get("model"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "auto".into())
+}
+
+fn codex_models_info(
+    warm: Option<&WarmSession>,
+    sid: &str,
+    models: &[ModelOption],
+    efforts: Vec<ModelOption>,
+    default_effort: &str,
+) -> SessionModelInfo {
     let pref = model_pref("codex", sid)
         .filter(|value| models.is_empty() || models.iter().any(|m| m.value == *value));
     let warm_model = warm
-        .state
-        .lock()
-        .map(|state| state.current_model.clone())
+        .and_then(|warm| warm.state.lock().ok().map(|state| state.current_model.clone()))
         .unwrap_or_default();
     let selected = if let Some(value) = pref {
         value
