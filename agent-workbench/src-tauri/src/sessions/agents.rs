@@ -344,7 +344,26 @@ fn parse_workbuddy_file(path: &Path, agent_id: &str, agent_name: &str) -> Option
         if let Ok(v) = serde_json::from_str::<Value>(&line) {
             let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
             let role = v.get("role").and_then(|x| x.as_str()).unwrap_or("");
+            // CodeBuddy Code 把 cwd 写在每条记录顶层；即使第一条是注入记录也要取到。
+            if cwd.is_empty() {
+                if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
+                    cwd = c.to_string();
+                }
+            }
             if typ == "message" {
+                // CodeBuddy Code 的注入/压缩记录不算真实对话。
+                let skip = v
+                    .get("providerData")
+                    .and_then(|p| p.get("skipRun"))
+                    .and_then(|x| x.as_bool())
+                    == Some(true)
+                    || v.get("isMeta").and_then(|x| x.as_bool()) == Some(true)
+                    || v.get("isCompacted").and_then(|x| x.as_bool()) == Some(true)
+                    || v.get("isSummary").and_then(|x| x.as_bool()) == Some(true);
+                if skip {
+                    line.clear();
+                    continue;
+                }
                 if role == "user" || role == "assistant" {
                     count += 1;
                 }
@@ -356,27 +375,28 @@ fn parse_workbuddy_file(path: &Path, agent_id: &str, agent_name: &str) -> Option
                                 cwd = rest.lines().next().unwrap_or("").trim().to_string();
                             }
                             // WorkBuddy 把身份/环境塞在 <system-reminder> 里，真实用户输入
-                            // 位于 <user_query> 标签内。
-                            let body = if let Some(start) = text.find("<user_query>") {
-                                let rest = &text[start + "<user_query>".len()..];
-                                match rest.find("</user_query>") {
-                                    Some(end) => &rest[..end],
-                                    None => rest,
-                                }
+                            // 位于 <user_query> 标签内；CodeBuddy Code 则可能有命令/通知标签。
+                            let cleaned = super::messages::clean_chat_text(&text, "user");
+                            let body = if cleaned.trim().is_empty() {
+                                let body = if let Some(start) = text.find("<user_query>") {
+                                    let rest = &text[start + "<user_query>".len()..];
+                                    match rest.find("</user_query>") {
+                                        Some(end) => &rest[..end],
+                                        None => rest,
+                                    }
+                                } else {
+                                    match text.rfind("</system-reminder>") {
+                                        Some(pos) => &text[pos + "</system-reminder>".len()..],
+                                        None => text.as_str(),
+                                    }
+                                };
+                                body.to_string()
                             } else {
-                                match text.rfind("</system-reminder>") {
-                                    Some(pos) => &text[pos + "</system-reminder>".len()..],
-                                    None => text.as_str(),
-                                }
+                                cleaned
                             };
-                            let t = clean_title(body);
+                            let t = clean_title(&body);
                             if !t.is_empty() {
                                 title = t;
-                            } else if !text.contains("<system-reminder") {
-                                let t = clean_title(&text);
-                                if !t.is_empty() {
-                                    title = t;
-                                }
                             }
                         }
                     }
@@ -1718,30 +1738,6 @@ pub(super) fn scan_antigravity(out: &mut Vec<AgentSession>) {    let root = path
             tokens: 0,
         });
     }
-}
-
-fn first_markdown(dir: &Path) -> Option<PathBuf> {
-    let entries = fs::read_dir(dir).ok()?;
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        if !path
-            .extension()
-            .map(|e| e.eq_ignore_ascii_case("md"))
-            .unwrap_or(false)
-        {
-            continue;
-        }
-        if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
-            if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
-                best = Some((modified, path));
-            }
-        }
-    }
-    best.map(|(_, p)| p)
 }
 
 fn modified_iso(path: &Path) -> String {

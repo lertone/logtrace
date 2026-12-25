@@ -108,3 +108,30 @@ pub fn push_and_notify(
             .body(&item.body)
             .show();
         let _ = app.emit("app-notification", &item);
+    }
+    Some(item)
+}
+
+pub fn chat_done_url(agent_id: &str, session_id: &str) -> String {
+    if session_id.trim().is_empty() {
+        return String::new();
+    }
+    format!(
+        "/chat?sessionId={}&agentId={}",
+        urlencode(session_id.trim()),
+        urlencode(agent_id.trim())
+    )
+}
+
+fn urlencode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.as_bytes() {
+        let ch = *byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
