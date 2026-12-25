@@ -108,3 +108,113 @@ const CATALOG: &[CatalogDef] = &[
         login_args: Some(&[]), login_hint: "点「登录」打开终端，按提示完成心流账号或 API Key 配置",
         docs: Some("https://platform.iflow.cn/"),
     },
+    CatalogDef {
+        id: "doubao", name: "豆包 CLI", vendor: "字节跳动", region: "cn",
+        description: "豆包官方终端 Agent，支持 ACP、会话列表/恢复与本地工具。",
+        binaries: &["doubao"], npm: Some("@bytedance/doubao-cli"), npm_scripts: &["@bytedance/doubao-cli"],
+        login_args: Some(&["login"]), login_hint: "点「登录」后在新终端用豆包/飞书 App 扫码",
+        docs: Some("https://www.doubao.com/work/docs/zh-cn/doubao-cli"),
+    },
+    CatalogDef {
+        id: "minimax-code", name: "MiniMax Code", vendor: "MiniMax", region: "cn",
+        description: "MiniMax 终端 Agent（mcode），支持 ACP。",
+        binaries: &["mcode"], npm: Some("@minimax-ai/code"),
+        npm_scripts: &["@minimax-ai/code", "better-sqlite3", "koffi"],
+        login_args: Some(&["login"]), login_hint: "点「登录」或运行 mcode login 完成登录",
+        docs: Some("https://agent.minimaxi.com/docs/cli/features"),
+    },
+    CatalogDef {
+        id: "qoder-cli", name: "Qoder CLI", vendor: "阿里巴巴", region: "cn",
+        description: "Qoder 命令行 Agent，支持 ACP，会话保存在 ~/.qoder/projects。",
+        binaries: &["qodercli", "qoder"], npm: Some("@qoder-ai/qodercli"),
+        npm_scripts: &["@qoder-ai/qodercli", "better-sqlite3", "koffi"],
+        login_args: Some(&["login"]), login_hint: "点「登录」在终端完成 Qoder 账号登录",
+        docs: Some("https://docs.qoder.com/cli/acp"),
+    },
+    CatalogDef {
+        id: "codebuddy-code", name: "CodeBuddy Code", vendor: "腾讯云", region: "cn",
+        description: "腾讯 CodeBuddy Code 终端 Agent，支持 ACP 与本地项目会话。",
+        binaries: &["codebuddy", "cbc"], npm: Some("@tencent-ai/codebuddy-code"), npm_scripts: &[],
+        login_args: Some(&[]), login_hint: "点「登录」打开终端，在 CodeBuddy 里按提示登录（微信/Google/企业域）",
+        docs: Some("https://www.codebuddy.ai/docs/cli/acp"),
+    },
+    CatalogDef {
+        id: "trae-cli", name: "Trae CLI", vendor: "字节跳动", region: "cn",
+        description: "TRAE 命令行 Agent，支持 ACP 与 Codex 风格 rollout 会话。",
+        binaries: &["traecli", "traex"], npm: None, npm_scripts: &[],
+        login_args: Some(&[]), login_hint: "按官网安装 traecli 后点「登录」打开终端完成登录，或配置 TRAECLI_PERSONAL_ACCESS_TOKEN",
+        docs: Some("https://docs.trae.cn/cli_agent-client-protocol"),
+    },
+    CatalogDef {
+        id: "cline", name: "Cline CLI", vendor: "Cline", region: "global",
+        description: "Cline 终端 Agent，原生支持 ACP。",
+        binaries: &["cline"], npm: Some("cline"), npm_scripts: &["cline"],
+        login_args: Some(&[]), login_hint: "点「登录」打开终端，按提示登录 Cline 或配置模型 API Key",
+        docs: Some("https://docs.cline.bot/"),
+    },
+    CatalogDef {
+        id: "kilo-code", name: "Kilo Code CLI", vendor: "Kilo", region: "global",
+        description: "Kilo Code 终端 Agent，原生支持 ACP。",
+        binaries: &["kilo", "kilocode"], npm: Some("@kilocode/cli"), npm_scripts: &["@kilocode/cli"],
+        login_args: Some(&[]), login_hint: "点「登录」打开终端，按提示登录 Kilo 或配置 API Key",
+        docs: Some("https://kilocode.ai/docs"),
+    },
+    CatalogDef {
+        id: "auggie", name: "Augment Code (Auggie)", vendor: "Augment", region: "global",
+        description: "Augment 终端 Agent，原生支持 ACP。",
+        binaries: &["auggie"], npm: Some("@augmentcode/auggie"), npm_scripts: &["@augmentcode/auggie"],
+        login_args: Some(&[]), login_hint: "点「登录」打开终端，按提示完成 Augment 账号登录",
+        docs: Some("https://docs.augmentcode.com/cli/overview"),
+    },
+    CatalogDef {
+        id: "goose", name: "Goose", vendor: "Block", region: "global",
+        description: "Block 开源本地 Agent，支持 ACP。",
+        binaries: &["goose"], npm: None, npm_scripts: &[],
+        login_args: Some(&[]), login_hint: "按官网安装 goose 后点「登录」打开终端配置模型供应商",
+        docs: Some("https://block.github.io/goose/docs/getting-started/installation"),
+    },
+    CatalogDef {
+        id: "openhands", name: "OpenHands", vendor: "All Hands AI", region: "global",
+        description: "开源软件工程 Agent，支持 ACP。",
+        binaries: &["openhands"], npm: None, npm_scripts: &[],
+        login_args: Some(&["login"]), login_hint: "按官网安装 OpenHands CLI 后点「登录」完成账号登录，或打开终端配置模型",
+        docs: Some("https://docs.all-hands.dev/"),
+    },
+];
+
+fn def(id: &str) -> Option<&'static CatalogDef> {
+    CATALOG.iter().find(|item| item.id == id)
+}
+
+fn cache() -> &'static Mutex<Option<(Instant, Vec<CliCatalogItem>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<CliCatalogItem>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn clear_cache() {
+    if let Ok(mut guard) = cache().lock() {
+        *guard = None;
+    }
+}
+
+/// 探测子进程的统一启动方式：完全不创建控制台窗口，也不接受任何交互输入。
+///
+/// 之前只设了 `CREATE_NO_WINDOW`，某些 CLI 在被探测时会自己再拉起一个
+/// 交互式登录/TUI 子进程，窗口就冒出来了。这里额外：
+/// - 加 `DETACHED_PROCESS`，父子进程都没有控制台；
+/// - 把 `CI` / `TERM=dumb` / `GH_PROMPT_DISABLED` 这类变量设上，让 CLI 走非交互分支；
+/// - 结束探测时杀整棵进程树，避免残留的登录子进程挂在桌面上。
+const NO_WINDOW_FLAGS: u32 = 0x0800_0000 | 0x0000_0008;
+
+fn probe_command(target: &std::path::Path, kind: crate::commands::CliKind) -> Command {
+    let mut cmd = crate::commands::cli_target_command(target, kind);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("NO_COLOR", "1")
+        .env("TERM", "dumb")
+        .env("CI", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("BROWSER", "none")
+        .env("NO_BROWSER", "1");
