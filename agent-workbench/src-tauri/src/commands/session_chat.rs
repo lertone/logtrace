@@ -2490,6 +2490,116 @@ fn codex_config_model() -> Option<String> {
     codex_config_model_from(&text)
 }
 
+/// 读取 Codex 配置里的默认思考强度（顶层 `model_reasoning_effort = "..."`）。
+fn codex_config_reasoning_effort_from(text: &str) -> Option<String> {
+    let mut in_section = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            in_section = true;
+            continue;
+        }
+        if in_section {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("model_reasoning_effort") {
+            if let Some(rest) = rest.trim_start().strip_prefix('=') {
+                let value = rest.trim().trim_matches('"').trim_matches('\'').trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn codex_config_reasoning_effort() -> Option<String> {
+    let text = fs::read_to_string(paths::home().join(".codex").join("config.toml")).ok()?;
+    codex_config_reasoning_effort_from(&text)
+}
+
+/// 把 Codex 的 reasoning effort 值翻成中文短标签，原始值保留在 description。
+fn codex_effort_label(value: &str) -> String {
+    match value {
+        "none" => "关闭",
+        "minimal" => "极低",
+        "low" => "低",
+        "medium" => "中",
+        "high" => "高",
+        "xhigh" => "很高",
+        "max" => "最大",
+        "ultra" => "超高",
+        other => other,
+    }
+    .to_string()
+}
+
+fn parse_codex_effort_entries(items: &[serde_json::Value]) -> Vec<ModelOption> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let value = item
+            .get("reasoningEffort")
+            .or_else(|| item.get("effort"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if value.is_empty() || !seen.insert(value.clone()) {
+            continue;
+        }
+        let description = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        out.push(ModelOption {
+            label: codex_effort_label(&value),
+            value,
+            description,
+        });
+    }
+    out
+}
+
+/// 从 app-server `model/list` 响应里取指定模型的可选思考强度。
+fn parse_codex_effort_options(
+    result: &serde_json::Value,
+    model_id: &str,
+) -> (Vec<ModelOption>, String) {
+    let items = result
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let target = model_id.trim();
+    let matched = items
+        .iter()
+        .find(|item| {
+            !target.is_empty()
+                && (item.get("id").and_then(|v| v.as_str()) == Some(target)
+                    || item.get("model").and_then(|v| v.as_str()) == Some(target))
+        })
+        .or_else(|| {
+            if target.is_empty() {
+                items
+                    .iter()
+                    .find(|item| item.get("isDefault").and_then(|v| v.as_bool()) == Some(true))
+                    .or_else(|| {
+                        items.iter().find(|item| {
+                            item.get("supportedReasoningEfforts")
+                                .and_then(|v| v.as_array())
+                                .map(|list| !list.is_empty())
+                                .unwrap_or(false)
+                        })
+                    })
+            } else {
+                None
 fn codex_model_list(warm: &WarmSession) -> Vec<ModelOption> {
     if let Ok(result) = warm_request(
         warm,
