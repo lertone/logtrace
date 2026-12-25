@@ -2069,6 +2069,116 @@ fn claude_model_options() -> (Vec<ModelOption>, String) {
     claude_model_options_from(&settings)
 }
 
+/// 思考强度/子 Agent 开关的共用选项表。
+fn claude_effort_options() -> Vec<ModelOption> {
+    vec![
+        ModelOption {
+            value: String::new(),
+            label: "默认".into(),
+            description: "不传 --effort，由 Claude 自行决定".into(),
+        },
+        ModelOption {
+            value: "low".into(),
+            label: "低".into(),
+            description: "low".into(),
+        },
+        ModelOption {
+            value: "medium".into(),
+            label: "中".into(),
+            description: "medium".into(),
+        },
+        ModelOption {
+            value: "high".into(),
+            label: "高".into(),
+            description: "high".into(),
+        },
+        ModelOption {
+            value: "xhigh".into(),
+            label: "很高".into(),
+            description: "xhigh".into(),
+        },
+        ModelOption {
+            value: "max".into(),
+            label: "最大".into(),
+            description: "max".into(),
+        },
+    ]
+}
+
+fn subagent_toggle_options() -> Vec<ModelOption> {
+    vec![
+        ModelOption {
+            value: "on".into(),
+            label: "开启".into(),
+            description: "允许主 Agent 按需拉起子 Agent".into(),
+        },
+        ModelOption {
+            value: "off".into(),
+            label: "关闭".into(),
+            description: "禁用子 Agent 工具，只由主 Agent 单线执行".into(),
+        },
+    ]
+}
+
+/// Claude Code 2.1.x 的原生权限模式（`--permission-mode` / `set_permission_mode`）。
+fn claude_permission_options() -> Vec<ModelOption> {
+    vec![
+        ModelOption {
+            value: "manual".into(),
+            label: "手动批准".into(),
+            description: "工具调用前在对话里弹窗请你批准".into(),
+        },
+        ModelOption {
+            value: "acceptEdits".into(),
+            label: "自动接受编辑".into(),
+            description: "改文件自动通过，其它需要批准的操作弹窗询问".into(),
+        },
+        ModelOption {
+            value: "auto".into(),
+            label: "自动模式".into(),
+            description: "Claude 判断安全的操作自动通过，危险操作仍需批准".into(),
+        },
+        ModelOption {
+            value: "plan".into(),
+            label: "计划模式（只读）".into(),
+            description: "只读分析，不改文件".into(),
+        },
+        ModelOption {
+            value: "dontAsk".into(),
+            label: "不询问".into(),
+            description: "需要批准的操作直接拒绝".into(),
+        },
+        ModelOption {
+            value: "bypassPermissions".into(),
+            label: "跳过权限".into(),
+            description: "跳过全部权限检查，仅在可信目录使用".into(),
+        },
+    ]
+}
+
+fn option_label(options: &[ModelOption], value: &str) -> Option<String> {
+    options
+        .iter()
+        .find(|option| option.value == value)
+        .map(|option| option.label.clone())
+        .filter(|label| !label.trim().is_empty())
+}
+
+fn claude_permission_option_info(sid: &str) -> SessionOptionInfo {
+    let options = claude_permission_options();
+    let selected = option_pref("claude-code", sid, "permission_mode")
+        .filter(|value| options.iter().any(|option| option.value == *value))
+        .unwrap_or_else(|| "acceptEdits".into());
+    SessionOptionInfo {
+        id: "permission_mode".into(),
+        label: "权限模式".into(),
+        kind: "mode".into(),
+        current: option_label(&options, &selected).unwrap_or_else(|| selected.clone()),
+        selected,
+        options,
+        note: String::new(),
+        editable: true,
+    }
 fn claude_models_info(warm: Option<&WarmSession>, sid: &str) -> SessionModelInfo {
     let (models, default_model) = claude_model_options();
     let pref = model_pref("claude-code", sid).filter(|p| models.iter().any(|m| m.value == *p));
