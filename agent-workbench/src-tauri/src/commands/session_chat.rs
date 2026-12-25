@@ -4373,6 +4373,50 @@ fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
         let agent = warm.agent_id.clone();
         let real = active.session_out.clone();
         with_model_prefs(|map| move_draft_pref_in_map(map, &agent, &real));
+        with_option_prefs(|map| move_draft_option_prefs_in_map(map, &agent, &real));
+    }
+    if !cancelled {
+        let preview = active
+            .collected
+            .trim()
+            .replace(['\r', '\n'], " ")
+            .chars()
+            .take(64)
+            .collect::<String>();
+        if had_error || active.collected.trim().is_empty() {
+            let body = if preview.is_empty() {
+                format!("{} · 会话异常结束", warm.agent_id)
+            } else {
+                format!("{} · {preview}", warm.agent_id)
+            };
+            crate::notifications::push_and_notify(
+                warm.app.as_ref(),
+                None,
+                "chat_failed",
+                "Agent 对话失败",
+                &body,
+                &warm.agent_id,
+                &active.session_out,
+                "",
+            );
+        } else {
+            let body = if preview.is_empty() {
+                format!("{} · 会话已完成", warm.agent_id)
+            } else {
+                format!("{} · {preview}", warm.agent_id)
+            };
+            let url = crate::notifications::chat_done_url(&warm.agent_id, &active.session_out);
+            crate::notifications::push_and_notify(
+                warm.app.as_ref(),
+                None,
+                "chat_done",
+                "Agent 对话已结束",
+                &body,
+                &warm.agent_id,
+                &active.session_out,
+                &url,
+            );
+        }
     }
     crate::companion::notify_change();
     Some(active)
