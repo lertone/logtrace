@@ -783,10 +783,16 @@ export function Workspace({
           {list.length === 0 && hits.length === 0 ? (
             <p className="workspace-empty">还没有会话。点右上角新建，或先在项目里跑一次 Agent。</p>
           ) : (
-            list.map((session) => (
+            grouped.map((group) => (
+              <div key={group.project} className="workspace-group">
+                <div className="workspace-group-title" title={group.project}>
+                  <span>{group.project}</span>
+                  <i>{group.items.length}</i>
+                </div>
+                {group.items.map((session) => (
               <div
-                key={`${session.agentId}-${session.id}`}
-                className={`workspace-item${active?.id === session.id ? " active" : ""}`}
+                key={sessionKey(session)}
+                className={`workspace-item${sameSession(active, session) ? " active" : ""}`}
                 onClick={() => openSession(session)}
               >
                 <AgentIcon id={session.agentId} name={session.agent} size={26} />
@@ -797,8 +803,9 @@ export function Workspace({
                   </span>
                   <span className="workspace-item-sub">
                     {session.agent}
-                    {session.project ? ` · ${session.project}` : ""}
-                    {runningKeys.has(`${session.agentId}:${session.id}`) ? (
+                    {waitingKeys[`${session.agentId}:${session.id}`] ? (
+                      <span className="workspace-waiting"> · 等你确认</span>
+                    ) : runningKeys.has(`${session.agentId}:${session.id}`) ? (
                       <span className="workspace-running"> · 回复中</span>
                     ) : null}
                     {session.messageCount > 0 ? ` · ${session.messageCount} 条消息` : ""} ·{" "}
@@ -844,16 +851,16 @@ export function Workspace({
                   </button>
                   <button
                     className="icon-btn"
-                    title="从任务栏移除"
+                    title="删除对话（电脑和手机列表同步移除，不删 CLI 原始会话）"
                     onClick={(event) => {
                       event.stopPropagation();
-                      hideSession(session);
+                      void hideSession(session);
                     }}
                   >
-                    <EyeOff size={12} />
+                    <Trash2 size={12} />
                   </button>
                 </div>
-                {renaming === session.id ? (
+                {renaming === sessionKey(session) ? (
                   <div className="workspace-rename" onClick={(event) => event.stopPropagation()}>
                     <input
                       autoFocus
@@ -868,8 +875,39 @@ export function Workspace({
                   </div>
                 ) : null}
               </div>
+                ))}
+              </div>
             ))
           )}
+
+          {query.trim().length >= 2 ? (
+            <div className="workspace-group">
+              <div className="workspace-group-title">
+                <span>对话正文命中</span>
+                <i>{searching ? "…" : hits.length}</i>
+              </div>
+              {hits.map((hit) => (
+                <div
+                  key={`${hit.agentId}:${hit.sessionId}`}
+                  className="workspace-item workspace-hit"
+                  onClick={() => openHit(hit)}
+                  title={hit.snippet}
+                >
+                  <AgentIcon id={hit.agentId} name={hit.agent} size={26} />
+                  <div className="workspace-item-main">
+                    <span className="workspace-item-title">{prettyTitle(hit.title)}</span>
+                    <span className="workspace-item-sub">
+                      {hit.agent} · {hit.project || "未归类"} · 命中 {hit.matches} 次
+                    </span>
+                    <span className="workspace-hit-snippet">{hit.snippet}</span>
+                  </div>
+                </div>
+              ))}
+              {!searching && hits.length === 0 ? (
+                <p className="workspace-empty">正文里没有匹配的内容</p>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         {newOpen ? (
@@ -883,12 +921,22 @@ export function Workspace({
               ))}
             </select>
             <select value={newAgent} onChange={(event) => setNewAgent(event.target.value)}>
-              {CHAT_AGENTS.map((agent) => (
+              {agentOptions.map((agent) => (
                 <option key={agent.id} value={agent.id}>
                   {agent.label}
+                  {agent.installed ? "" : "（未安装）"}
                 </option>
               ))}
             </select>
+            <button
+              className="btn ghost sm"
+              onClick={() => {
+                setNewOpen(false);
+                setCatalogOpen(true);
+              }}
+            >
+              <PackagePlus size={12} /> 发现 / 安装更多 CLI
+            </button>
             <div className="workspace-new-actions">
               <button className="btn ghost sm" onClick={() => setNewOpen(false)}>
                 取消
@@ -904,13 +952,15 @@ export function Workspace({
       <section className="workspace-main">
         {active ? (
           <SessionChat
+            key={sessionKey(active)}
             session={active}
+            displayTitle={titleOf(active)}
             inline
             onClose={() => {
               setActive(null);
               void load(true);
             }}
-            onDone={(sessionId) => void handleDone(sessionId)}
+            onDone={(sessionId, agentId) => void handleDone(sessionId, agentId ?? active.agentId)}
             notify={notify}
             runs={snapshot.chatRuns ?? []}
             chatRevision={snapshot.chatRevision}
@@ -919,7 +969,7 @@ export function Workspace({
           <div className="workspace-placeholder">
             <p>从左侧选一个会话继续，或新建一个任务。</p>
             <p className="workspace-placeholder-sub">
-              工作台把 CLI 会话收在一处：Claude Code、Codex、OpenCode、Copilot、Gemini、Qwen、Cursor、Kimi、iFlow。
+              工作台把 CLI 会话收在一处：Claude Code、Codex、OpenCode、Copilot、Gemini、Qwen、Cursor、Kimi、iFlow、豆包、MiniMax、Qoder、CodeBuddy、Trae 等；点右上角「发现 CLI」可一键安装更多 Agent。
             </p>
           </div>
         )}
