@@ -108,3 +108,113 @@ pub fn resolve_cwd(agent_id: &str, session_id: &str) -> String {
         if !found.cwd.trim().is_empty() {
             return normalize_cwd(&found.cwd);
         }
+    }
+    if let Some(found) = crate::sessions::find_session(agent_id, session_id) {
+        if !found.cwd.trim().is_empty() {
+            return normalize_cwd(&found.cwd);
+        }
+    }
+    if let Some(found) = listed_sessions()
+        .into_iter()
+        .find(|item| item.agent_id == agent_id && item.session_id == session_id && !item.cwd.trim().is_empty())
+    {
+        return normalize_cwd(&found.cwd);
+    }
+    String::new()
+}
+
+fn normalize_cwd(cwd: &str) -> String {
+    let trimmed = cwd.trim();
+    #[cfg(windows)]
+    {
+        trimmed.replace('/', "\\")
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed.to_string()
+    }
+}
+
+/// 通过 ACP `session/list` 查询外部会话的 Agent；只在用户显式点「重新检测」时运行，
+/// 日常扫描只读上次落盘的结果，避免打开工作台就批量拉起 CLI。
+pub fn listed_agents() -> &'static [&'static str] {
+    &["doubao", "minimax-code", "qoder-cli", "trae-cli"]
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct ListedCache {
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    items: Vec<AcpSessionMeta>,
+}
+
+fn listed_file() -> std::path::PathBuf {
+    crate::paths::ledger_home().join("acp-listed-sessions.json")
+}
+
+fn read_listed_cache() -> ListedCache {
+    let Ok(text) = fs::read_to_string(listed_file()) else {
+        return ListedCache::default();
+    };
+    serde_json::from_str::<ListedCache>(&text).unwrap_or_default()
+}
+
+/// 上次显式同步得到的外部 ACP 会话列表（不启动任何进程）。
+pub fn listed_sessions() -> Vec<AcpSessionMeta> {
+    read_listed_cache().items
+}
+
+/// 显式刷新外部 ACP 会话列表：并行询问支持 `session/list` 的 CLI 并落盘。
+/// 某个 CLI 暂时不可用时保留它上一次的结果，避免一次失败清空任务栏。
+pub fn refresh_listed_sessions() -> Vec<AcpSessionMeta> {
+    let old = read_listed_cache().items;
+    let fresh: Vec<(&'static str, Vec<AcpSessionMeta>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = listed_agents()
+            .iter()
+            .map(|agent_id| {
+                let id = *agent_id;
+                scope.spawn(move || (id, list_sessions(id)))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    });
+    let mut items: Vec<AcpSessionMeta> = Vec::new();
+    for (agent_id, listed) in fresh {
+        if listed.is_empty() {
+            items.extend(
+                old.iter()
+                    .filter(|item| item.agent_id == agent_id)
+                    .cloned(),
+            );
+        } else {
+            items.extend(listed);
+        }
+    }
+    let payload = ListedCache {
+        updated_at: crate::paths::now_iso(),
+        items: items.clone(),
+    };
+    if let Some(parent) = listed_file().parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&payload) {
+        let _ = fs::write(listed_file(), text);
+    }
+    items
+}
+
+struct AcpProc {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    rx: Receiver<Value>,
+}
+
+impl Drop for AcpProc {
+    fn drop(&mut self) {
+        let pid = self.child.id().to_string();
+        if !crate::platform::kill_process_tree(&pid) {
+            let _ = self.child.kill();
