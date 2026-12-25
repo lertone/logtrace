@@ -297,6 +297,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const updateCheckingRef = useRef(false);
   const mounted = useRef(true);
   const snapshotRef = useRef<Snapshot | null>(null);
+  // 上次落地快照的序列化指纹：内容完全一致时跳过 setState / 事件检测 / 写盘。
+  const lastSerializedRef = useRef<string | null>(null);
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const persistLatestRef = useRef<Snapshot | null>(null);
+  const persistWroteRef = useRef(false);
   const pendingRef = useRef<PendingAction[]>([]);
   const flushing = useRef(false);
   const onlineRef = useRef(false);
@@ -315,6 +320,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void resolveDeviceName().then(setReportedDeviceName);
   }, []);
+
+  // 退到后台时启动前台保活服务，让长轮询继续收到电脑端的任务完成通知；
+  // 回到前台立即停止，不留常驻通知。
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    try {
+      const ongoing = (
+        NativeModules as unknown as {
+          LogTraceOngoing?: {
+            setBackgroundSync?: (enabled: boolean) => void;
+            setBackgroundSyncReady?: (ready: boolean) => void;
+          };
+        }
+      ).LogTraceOngoing;
+      if (!ongoing?.setBackgroundSync) return;
+      ongoing.setBackgroundSyncReady?.(Boolean(session));
+      const sync = (state: string | null | undefined) => {
+        ongoing.setBackgroundSync?.(state !== 'active' && Boolean(session));
+      };
+      sync(AppState.currentState);
+      const subscription = AppState.addEventListener('change', sync);
+      return () => {
+        subscription.remove();
+        ongoing.setBackgroundSyncReady?.(false);
+        ongoing.setBackgroundSync?.(false);
+      };
+    } catch {
+      return;
+    }
+  }, [session]);
 
   // Agent 会话进行中：把状态推到系统状态栏 / 刘海区的常驻通知（Android 16 Live Updates 风格，
   // 和音乐播放器、热点共享同一类胶囊），而不是只在 App 内部顶部放一条横幅。
@@ -357,33 +392,72 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [snapshot?.chatRuns]);
 
+  /// 落盘 AsyncStorage：首次立即写入保证离线冷启动缓存就绪，后续变更加 1200ms 尾随防抖。
+  const schedulePersist = useCallback((next: Snapshot) => {
+    if (Platform.OS === 'web') return;
+    persistLatestRef.current = next;
+    if (!persistWroteRef.current) {
+      persistWroteRef.current = true;
+      if (persistTimerRef.current) {
+        clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(next)).catch(() => {});
+      return;
+    }
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = setTimeout(() => {
+      persistTimerRef.current = null;
+      const latest = persistLatestRef.current;
+      if (latest) {
+        AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(latest)).catch(() => {});
+      }
+    }, 1200);
+  }, []);
+
+  /// 切换/断开电脑时清空快照指纹与待写盘内容，避免旧主机的数据串台或被延迟写回。
+  const resetPersistState = useCallback(() => {
+    if (persistTimerRef.current) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    persistLatestRef.current = null;
+    persistWroteRef.current = false;
+    lastSerializedRef.current = null;
+  }, []);
+
   /// Single write path for snapshots: React state, offline cache and the
   /// Android widget all follow the same data.
-  const applySnapshot = useCallback((incoming: Snapshot) => {
-    // 服务端快照里没有那些还在队列里的离线速记；先合并再落地，
-    // 否则每次刷新都会把它们从界面上抹掉，看起来就像丢了。
-    const next = applyPendingToSnapshot(incoming, pendingRef.current);
-    const previous = snapshotRef.current;
-    snapshotRef.current = next;
-    if (previous) detectSnapshotEvents(previous, next);
-    setSnapshot(next);
-    if (Platform.OS !== 'web') {
-      AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(next)).catch(() => {});
-    }
-  }, []);
+  const applySnapshot = useCallback(
+    (incoming: Snapshot) => {
+      // 服务端快照里没有那些还在队列里的离线速记；先合并再落地，
+      // 否则每次刷新都会把它们从界面上抹掉，看起来就像丢了。
+      const next = applyPendingToSnapshot(incoming, pendingRef.current);
+      const serialized = JSON.stringify(next);
+      if (serialized === lastSerializedRef.current) return;
+      lastSerializedRef.current = serialized;
+      const previous = snapshotRef.current;
+      snapshotRef.current = next;
+      if (previous) detectSnapshotEvents(previous, next);
+      setSnapshot(next);
+      schedulePersist(next);
+    },
+    [schedulePersist],
+  );
 
   const patchSnapshot = useCallback(
     (update: (current: Snapshot) => Snapshot) => {
       const current = snapshotRef.current;
       if (!current) return;
       const next = update(current);
+      const serialized = JSON.stringify(next);
+      if (serialized === lastSerializedRef.current) return;
+      lastSerializedRef.current = serialized;
       snapshotRef.current = next;
       setSnapshot(next);
-      if (Platform.OS !== 'web') {
-        AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(next)).catch(() => {});
-      }
+      schedulePersist(next);
     },
-    [],
+    [schedulePersist],
   );
 
   const queueAction = useCallback((action: PendingInput) => {
@@ -575,6 +649,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               if (cached && Array.isArray(cached.projects)) {
                 // 缓存里可能没有最近几条离线速记，用队列补齐后再显示。
                 const initial = applyPendingToSnapshot(cached, queued);
+                lastSerializedRef.current = JSON.stringify(initial);
                 snapshotRef.current = initial;
                 setSnapshot(initial);
               }
