@@ -1695,57 +1695,21 @@ export function SessionChat({
                     </span>
                     <ChevronDown size={11} />
                   </button>
-                </div>
-                {modelLoading ? (
-                  <div className="chat-model-hint">
-                    <Loader2 size={12} className="spin" /> 正在读取可用模型…
-                  </div>
-                ) : null}
-                {modelError ? <div className="chat-model-error">{modelError}</div> : null}
-                {modelInfo && modelInfo.models.length > 8 ? (
-                  <input
-                    className="chat-model-search"
-                    value={modelQuery}
-                    onChange={(event) => setModelQuery(event.target.value)}
-                    placeholder="搜索模型…"
-                    autoFocus
-                  />
-                ) : null}
-                {modelInfo?.note ? (
-                  <div className="chat-model-hint">{modelInfo.note}</div>
-                ) : null}
-                {modelInfo && modelInfo.models.length > 0 ? (
-                  <div className="chat-model-list" role="listbox">
-                    {filteredModels.map((option) => {
-                      const activeOption = option.value === modelInfo.selected;
-                      const applying = modelSaving === option.value;
-                      return (
+                  {opening ? (
+                    <div
+                      className="chat-model-pop chat-option-pop"
+                      role="dialog"
+                      aria-label={`切换${control.label}`}
+                    >
+                      <div className="chat-model-pop-head">
+                        <strong>{control.label}</strong>
                         <button
                           type="button"
-                          key={option.value}
-                          role="option"
-                          aria-selected={activeOption}
-                          className={`chat-model-item${activeOption ? " is-active" : ""}`}
-                          disabled={Boolean(modelSaving) || modelLocked}
-                          onClick={() => void pickModel(option.value)}
+                          className="icon-btn"
+                          onClick={() => setOptionOpen(null)}
+                          aria-label={`关闭${control.label}选项`}
                         >
-                          <span className="chat-model-item-main">
-                            <span className="chat-model-item-label">
-                              {option.label}
-                              {activeOption ? " ✓" : ""}
-                            </span>
-                            {option.description ? (
-                              <span className="chat-model-item-desc">
-                                {option.description}
-                              </span>
-                            ) : null}
-                            {showModelValue(option) ? (
-                              <span className="chat-model-item-id mono">
-                                {option.value}
-                              </span>
-                            ) : null}
-                          </span>
-                          {applying ? <Loader2 size={12} className="spin" /> : null}
+                          <X size={12} />
                         </button>
                       );
                     })}
