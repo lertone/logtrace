@@ -6287,6 +6287,28 @@ mod model_tests {
     }
 
     #[test]
+    fn acp_model_config_reads_iflow_meta_models() {
+        let value = serde_json::json!({
+            "modes": {"currentModeId": "yolo"},
+            "_meta": {
+                "models": {
+                    "currentModelId": "qwen3.8-flash",
+                    "availableModels": [
+                        {"id": "glm-4.7", "name": "GLM-4.7", "description": "GLM-4.7"},
+                        {"id": "kimi-k2.5", "name": "Kimi-K2.5", "description": "Kimi"}
+                    ]
+                }
+            }
+        });
+        let cfg = parse_acp_model_config(&value).expect("iflow models");
+        assert_eq!(cfg.current, "qwen3.8-flash");
+        // 当前模型不在 availableModels 时也会补到列表最前面。
+        assert!(cfg.options.iter().any(|o| o.value == "qwen3.8-flash"));
+        assert!(cfg.options.iter().any(|o| o.value == "glm-4.7"));
+        assert!(cfg.options.iter().any(|o| o.label == "Kimi-K2.5"));
+    }
+
+    #[test]
     fn claude_options_read_alias_mapping() {
         let settings = serde_json::json!({
             "model": "opus[1m]",
