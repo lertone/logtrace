@@ -10158,6 +10158,73 @@ body.widget-body::before {
   word-break: break-word;
 }
 
+/* 未登录/余额不足时，报错条右侧给出可点击的处理入口。 */
+.chat-error:has(button) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.chat-error > span { flex: 1; min-width: 0; }
+.chat-error .btn { flex: none; }
+
+/* 工具审批卡片：贴着消息流末尾，不遮挡正文。 */
+.chat-permission {
+  margin: 10px 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(224, 163, 60, 0.4);
+  background: var(--warn-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-permission-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warn);
+  font-size: 12px;
+}
+.chat-permission-head strong {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-permission-kind {
+  margin-left: auto;
+  flex: none;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(224, 163, 60, 0.3);
+  color: var(--warn);
+}
+.chat-permission-detail {
+  margin: 0;
+  max-height: 150px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.chat-permission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chat-permission-hint {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
 .chat-composer {
   flex-shrink: 0;
   display: flex;
@@ -10208,8 +10275,16 @@ body.widget-body::before {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   min-height: 24px;
+}
+
+.chat-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
 }
 
 .chat-model-btn {
@@ -10259,6 +10334,10 @@ body.widget-body::before {
   border-radius: 12px;
   background: var(--bg-elev);
   box-shadow: 0 16px 44px rgba(0, 0, 0, 0.35);
+}
+
+.chat-option-pop {
+  width: min(300px, calc(100vw - 40px));
 }
 
 .chat-model-pop-head {
@@ -10639,6 +10718,14 @@ body.widget-body::before {
 .workspace-search:focus-within { border-color: var(--border-strong); }
 .workspace-search input { flex: 1; border: none; outline: none; background: transparent; color: var(--text); font-size: 12px; }
 .workspace-items { flex: 1; overflow-y: auto; padding: 0 10px 12px; display: flex; flex-direction: column; gap: 3px; }
+.workspace-group { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+.workspace-group-title {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px 3px; font-size: 10px; font-weight: 700; letter-spacing: 0.02em;
+  color: var(--text-3); text-transform: uppercase;
+}
+.workspace-group-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-group-title i { font-style: normal; font-weight: 500; opacity: 0.75; flex: none; }
 .workspace-item { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 11px; cursor: pointer; position: relative; transition: background 0.12s ease; }
 .workspace-item:hover { background: var(--surface); }
 .workspace-item.active { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
@@ -10647,6 +10734,20 @@ body.widget-body::before {
 .workspace-item-sub { font-size: 10.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .workspace-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: inline-block; flex: none; }
 .workspace-running { color: var(--accent); font-weight: 600; }
+/* 等用户确认（Orca 的 waiting on you）：比回复中更醒目，提示需要动手。 */
+.workspace-waiting { color: var(--warn); font-weight: 600; }
+/* 正文检索命中：预览行最多两行，不把列表撑高。 */
+.workspace-hit { align-items: flex-start; }
+.workspace-hit-snippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
 .workspace-item-actions { display: none; gap: 2px; }
 .workspace-item:hover .workspace-item-actions { display: flex; }
 .workspace-rename { position: absolute; inset: 0 6px; display: flex; align-items: center; background: var(--bg-elev); border-radius: 9px; padding: 0 6px; }
