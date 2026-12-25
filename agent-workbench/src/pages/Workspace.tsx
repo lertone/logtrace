@@ -403,15 +403,58 @@ export function Workspace({
     () => new Set((snapshot.chatRuns ?? []).map((run) => `${run.agentId}:${run.sessionId}`)),
     [snapshot.chatRuns],
   );
-  const titleOf = (session: AgentSession) => alias[session.id] || prettyTitle(session.title);
+  // 等用户确认的会话：Orca 里这一态叫「waiting on you」，列表要能一眼看出来。
+  const [waitingKeys, setWaitingKeys] = useState<Record<string, true>>({});
+  useEffect(() => {
+    const unlistens: (() => void)[] = [];
+    let cancelled = false;
+    void listen<ChatPermissionRequest>("chat-permission", (event) => {
+      const { agentId, sessionId } = event.payload;
+      setWaitingKeys((prev) => ({ ...prev, [`${agentId}:${sessionId}`]: true }));
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistens.push(fn);
+    });
+    void listen<{ permissionId: string }>("chat-permission-done", () => {
+      // 审批结束后由下一次快照刷新归位；这里只清掉最明显的那个标记。
+      setWaitingKeys({});
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistens.push(fn);
+    });
+    return () => {
+      cancelled = true;
+      unlistens.forEach((fn) => fn());
+    };
+  }, []);
+  useEffect(() => {
+    setMeta(snapshot.chatSessionMeta ?? {});
+  }, [snapshot.chatSessionMeta]);
+
+  const sameSession = (a: AgentSession | null, b: AgentSession) =>
+    Boolean(a && a.agentId === b.agentId && a.id === b.id);
+  const metaOf = (session: AgentSession) => meta[sessionMetaKey(session)];
+  const isHidden = (session: AgentSession) =>
+    Boolean(
+      metaOf(session)?.hidden ||
+        legacyHidden.includes(sessionKey(session)),
+    );
+  const titleOf = (session: AgentSession) =>
+    metaOf(session)?.alias?.trim() ||
+    legacyAlias[sessionKey(session)] ||
+    prettyTitle(session.title);
   const isUnread = (session: AgentSession) =>
-    Boolean(session.id && session.updatedAt && (seen[session.id] ?? "") < session.updatedAt);
+    Boolean(
+      session.id &&
+        session.updatedAt &&
+        (seen[sessionKey(session)] ?? "") < session.updatedAt,
+    );
 
   const list = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     return sessions
       .filter((session) => CLI_AGENTS.has(session.agentId))
-      .filter((session) => !hidden.includes(session.id))
+      .filter((session) => !isHidden(session))
       // 没有消息的空会话不占任务栏；刚新建的草稿先显示。
       .filter(
         (session) =>
