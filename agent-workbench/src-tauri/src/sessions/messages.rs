@@ -1,10 +1,83 @@
 use super::*;
 use serde::Serialize;
 use std::collections::VecDeque;
+use std::time::SystemTime;
 
 /// 只从文件尾部读这么多字节。长会话的正文全在末尾，读整个 JSONL 既慢又
 /// 占内存；4MB 足够覆盖最近几百轮消息。
 const TAIL_BYTES: u64 = 4 * 1024 * 1024;
+
+/// 解析后的消息缓存条数上限；按文件 (mtime, size) 与 limit 判失效。
+const MESSAGE_CACHE_CAPACITY: usize = 32;
+
+/// Codex rollout 路径查找缓存时间：递归扫描 sessions 目录很贵，但新会话
+/// 仍需尽快可见，因此只缓存命中的路径 20 秒。
+const CODEX_PATH_TTL: Duration = Duration::from_secs(20);
+
+struct MessageCacheEntry {
+    path: PathBuf,
+    limit: usize,
+    mtime: SystemTime,
+    size: u64,
+    messages: Vec<ChatMessage>,
+}
+
+fn message_cache() -> &'static Mutex<VecDeque<MessageCacheEntry>> {
+    static CACHE: OnceLock<Mutex<VecDeque<MessageCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+/// 读取文件尾部消息并按 (mtime, size, limit) 做 32 条有界缓存。
+/// 只用于 JSONL / rollout 等追加写文本文件；SQLite（.db，WAL 模式主库
+/// mtime 可能不变）有意不走这里。
+fn cached_tail_messages(
+    path: &Path,
+    limit: usize,
+    parse: fn(&Path, usize) -> Vec<ChatMessage>,
+) -> Vec<ChatMessage> {
+    let Ok(meta) = fs::metadata(path) else {
+        return parse(path, limit);
+    };
+    if !meta.is_file() {
+        return parse(path, limit);
+    }
+    let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    let size = meta.len();
+    if let Ok(mut cache) = message_cache().lock() {
+        if let Some(pos) = cache
+            .iter()
+            .position(|entry| entry.path == path && entry.limit == limit)
+        {
+            if cache[pos].mtime == mtime && cache[pos].size == size {
+                let entry = cache.remove(pos).unwrap();
+                let messages = entry.messages.clone();
+                cache.push_back(entry);
+                return messages;
+            }
+            cache.remove(pos);
+        }
+    }
+    let messages = parse(path, limit);
+    if let Ok(mut cache) = message_cache().lock() {
+        cache.retain(|entry| !(entry.path == path && entry.limit == limit));
+        while cache.len() >= MESSAGE_CACHE_CAPACITY {
+            cache.pop_front();
+        }
+        cache.push_back(MessageCacheEntry {
+            path: path.to_path_buf(),
+            limit,
+            mtime,
+            size,
+            messages: messages.clone(),
+        });
+    }
+    messages
+}
+
+fn codex_path_cache() -> &'static Mutex<HashMap<String, (Instant, PathBuf)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, PathBuf)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 /// 从文件尾部读取行（最多 `TAIL_BYTES`）。截断处的第一行可能只有半截，
 /// 调用方解析失败会自动跳过，因此这里保留。
@@ -44,6 +117,16 @@ fn tail_lines(path: &Path) -> Vec<String> {
 pub struct ChatMessage {
     pub role: String,
     pub text: String,
+}
+
+/// ACP `session/load` 回放或其他来源已经拼好的消息列表：统一清洗并按轮合并。
+pub(crate) fn collect_messages(items: Vec<(String, String)>, limit: usize) -> Vec<ChatMessage> {
+    let mut out: VecDeque<ChatMessage> = VecDeque::new();
+    for (role, text) in items {
+        let cleaned = clean_chat_text(&text, &role);
+        push_message(&mut out, &role, &cleaned, limit);
+    }
+    out.into()
 }
 
 /// 追加一条历史消息；同一轮里连续的助手片段（多步工具调用、多个 text part）
