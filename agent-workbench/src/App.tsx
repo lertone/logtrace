@@ -28,7 +28,8 @@ import { api, errText } from "./lib/api";
 import { readTheme } from "./lib/theme";
 import { markProjectOpened } from "./lib/recent-projects";
 import { useWorkspaceUnread } from "./lib/workspace-prefs";
-import type { ProjectView, Snapshot } from "./lib/types";
+import { stabilizeSnapshot } from "./lib/snapshot-stability";
+import type { AppNotification, ProjectView, Snapshot } from "./lib/types";
 
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
   overview: { title: "总览", subtitle: "项目、待办与今天的进展" },
@@ -55,7 +56,7 @@ export default function App() {
   >(null);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const workspaceUnread = useWorkspaceUnread(workspaceOpen);
+  const workspaceUnread = useWorkspaceUnread(workspaceOpen, snapshot?.chatSessionMeta);
   const [workspaceFocus, setWorkspaceFocus] = useState<{
     id: string;
     agentId: string;
@@ -165,7 +166,7 @@ export default function App() {
     setRefreshing(true);
     try {
       const s = await api.snapshot();
-      setSnapshot(s);
+      setSnapshot((prev) => stabilizeSnapshot(prev, s));
       setError("");
       setSelectedProject((prev) => prev || s.projects[0]?.id || "");
     } catch (e) {
@@ -214,8 +215,8 @@ export default function App() {
     };
     const unlisten = listen("ledger-changed", () => schedule(250));
     // 手机端发起的对话不写账本，靠这条轻量事件把「思考中」和正文同步到
-    // 电脑端；节流已在后端做，这里只需要更短的防抖。
-    const unlistenChat = listen("chat-activity", () => schedule(90));
+    // 电脑端；正文流式期间不必每 350ms 拉全量快照，改成聊天间隙同步一次。
+    const unlistenChat = listen("chat-activity", () => schedule(1200));
     // 详情弹窗内编辑速记/待办后，不依赖文件监听，直接刷新一次。
     const onLocalRefresh = () => schedule(80);
     const onVisible = () => {
@@ -266,6 +267,23 @@ export default function App() {
         refresh();
       },
     );
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [notify, refresh]);
+
+  useEffect(() => {
+    const unlisten = listen<AppNotification>("app-notification", (event) => {
+      // 待办类通知已有独立的 todo-done / todo-supervised-done 应用内提示；
+      // 这里只补 Agent 对话结束/失败的即时消息，所有通知都刷新一次快照。
+      if (event.payload.kind.startsWith("chat_")) {
+        notify(
+          event.payload.kind === "chat_failed" ? "error" : "ok",
+          `${event.payload.title}：${event.payload.body}`,
+        );
+      }
+      refresh();
+    });
     return () => {
       unlisten.then((fn) => fn());
     };

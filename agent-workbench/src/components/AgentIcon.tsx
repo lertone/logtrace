@@ -68,6 +68,9 @@ const LOGOS: Record<string, Logo> = {
   "doubao": { svg: bytedance, color: "#5B8CFF", scale: 70 },
   qoder: { svg: alibabacloud, color: "#FF8A00", scale: 82 },
   "qoder-cn": { svg: alibabacloud, color: "#FF8A00", scale: 82 },
+  "qoder-cli": { svg: alibabacloud, color: "#FF8A00", scale: 82 },
+  "codebuddy-code": { img: codebuddy, color: "#4F6BFF", scale: 66 },
+  "trae-cli": { svg: trae, color: "#2FE3A4", scale: 72 },
   iflow: { svg: alibabacloud, color: "#FF8A00" },
   tuanjie: { svg: unity, color: "#E8ECF3" },
 };
