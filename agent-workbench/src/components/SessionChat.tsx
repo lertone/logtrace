@@ -133,6 +133,76 @@ function rememberModelLabel(key: string, label: string) {
   }
 }
 
+/** 思考强度/子 Agent 等选项的显示缓存：刷新或重开工作台先显示上次选择，不启动 CLI。 */
+const SESSION_CONTROLS_KEY = "chat-session-controls.v1";
+
+interface CachedControlMeta {
+  label: string;
+  kind: string;
+  text: string;
+  value?: string;
+}
+
+type SessionControlsCache = Record<string, Record<string, CachedControlMeta>>;
+
+function readSessionControlsCache(): SessionControlsCache {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SESSION_CONTROLS_KEY) || "{}");
+    return raw && typeof raw === "object" ? (raw as SessionControlsCache) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSessionControlsCache(cache: SessionControlsCache) {
+  try {
+    const keys = Object.keys(cache);
+    const trimmed =
+      keys.length > 120
+        ? Object.fromEntries(keys.slice(-120).map((key) => [key, cache[key]]))
+        : cache;
+    localStorage.setItem(SESSION_CONTROLS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // 容量不足时只影响下次打开的初始显示。
+  }
+}
+
+export function readCachedSessionControls(key: string): Record<string, CachedControlMeta> {
+  if (!key) return {};
+  return readSessionControlsCache()[key] ?? {};
+}
+
+function rememberSessionControls(key: string, options: SessionOptionInfo[]) {
+  if (!key || options.length === 0) return;
+  const cache = readSessionControlsCache();
+  const next: Record<string, CachedControlMeta> = {};
+  for (const option of options) {
+    if (!option?.id) continue;
+    next[option.id] = {
+      label: option.label || option.id,
+      kind: option.kind || "select",
+      text: option.current || "默认",
+      value: option.selected,
+    };
+  }
+  if (Object.keys(next).length === 0) return;
+  delete cache[key];
+  cache[key] = next;
+  writeSessionControlsCache(cache);
+}
+
+/** 草稿会话拿到真实 id 后，把草稿阶段的选项显示缓存复制到真实会话键下。 */
+export function migrateDraftSessionControls(agentId: string, realSessionId: string) {
+  const real = realSessionId.trim();
+  if (!agentId || !real) return;
+  const cache = readSessionControlsCache();
+  const draftKey = `${agentId}:`;
+  const draft = cache[draftKey];
+  if (!draft) return;
+  cache[`${agentId}:${real}`] = { ...draft, ...(cache[`${agentId}:${real}`] ?? {}) };
+  writeSessionControlsCache(cache);
+}
+
 /** 模型 id 与显示名实质不同才额外展示 id（例如 Claude 的别名）。 */
 function showModelValue(option: ModelOption): boolean {
   const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -213,6 +283,7 @@ const ChatHistoryRow = memo(function ChatHistoryRow({
 
 export function SessionChat({
   session,
+  displayTitle,
   onClose,
   onDone,
   notify,
@@ -221,9 +292,11 @@ export function SessionChat({
   chatRevision,
 }: {
   session: AgentSession;
+  /** 跨端同步的会话别名；不传时显示原始标题。 */
+  displayTitle?: string;
   onClose: () => void;
   /** 一轮回复结束，把真实会话 id 交回给工作台刷新任务栏。 */
-  onDone?: (sessionId: string) => void;
+  onDone?: (sessionId: string, agentId?: string) => void;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
   /** 嵌在工作台里时不再使用抽屉遮罩，直接铺满右侧。 */
   inline?: boolean;
@@ -243,6 +316,9 @@ export function SessionChat({
   const [streamText, setStreamText] = useState("");
   const [tools, setTools] = useState<{ label: string; result?: string }[]>([]);
   const [error, setError] = useState("");
+  // Agent 请求的工具审批：不用窗口确认（会挡住正文），直接显示在消息流末尾。
+  const [permission, setPermission] = useState<ChatPermissionRequest | null>(null);
+  const [permissionBusy, setPermissionBusy] = useState("");
   const [readOnly, setReadOnly] = useState(false);
   const [modelInfo, setModelInfo] = useState<SessionModelInfo | null>(null);
   const [modelOpen, setModelOpen] = useState(false);
@@ -251,6 +327,10 @@ export function SessionChat({
   const [modelQuery, setModelQuery] = useState("");
   const [modelSaving, setModelSaving] = useState("");
   const [modelLabel, setModelLabel] = useState("");
+  const [controls, setControls] = useState<Record<string, CachedControlMeta>>({});
+  const [optionOpen, setOptionOpen] = useState<string | null>(null);
+  const [optionQuery, setOptionQuery] = useState("");
+  const [optionSaving, setOptionSaving] = useState("");
   const modelKeyRef = useRef("");
   const [usage, setUsage] = useState({ input: 0, output: 0, cost: 0 });
   // 会话已有的累计 token（来自扫描），加上本窗口里新跑的增量。
@@ -268,12 +348,24 @@ export function SessionChat({
   const runRef = useRef<string | null>(null);
   const awaitingRef = useRef(false);
   const sessionKeyRef = useRef("");
+  const agentIdRef = useRef(session.agentId);
   const streamRef = useRef("");
   // 本轮是否已经报过错：结束时如果一句话都没有，也能区分「失败」和「空回复」。
   const errorRef = useRef("");
-  // 流式输出按帧合并：CLI 每秒可能推几十个 delta，逐条 setState 会让
-  // Markdown 反复整段重解析，长会话明显掉帧。
-  const flushRef = useRef(false);
+  // 流式输出尾随节流 + rAF 合并：最多约 20 次/秒刷新 Markdown，
+  // 避免 CLI 每秒几十个 delta 让长会话连续掉帧。
+  const flushTimerRef = useRef<number | null>(null);
+  const flushRafRef = useRef<number | null>(null);
+  const cancelScheduledStream = () => {
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    if (flushRafRef.current !== null) {
+      cancelAnimationFrame(flushRafRef.current);
+      flushRafRef.current = null;
+    }
+  };
   const scheduleStream = () => {
     if (flushRef.current) return;
     flushRef.current = true;
