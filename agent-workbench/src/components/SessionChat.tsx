@@ -923,9 +923,97 @@ export function SessionChat({
     }
   };
 
+  const toggleOption = (optionId: string) => {
+    if (!supported || optionLocked) return;
+    const next = optionOpen === optionId ? null : optionId;
+    setOptionOpen(next);
+    setModelOpen(false);
+    setOptionQuery("");
+    setModelError("");
+    if (next && !modelInfo) void loadModels();
+  };
+
+  const pickOption = async (optionId: string, value: string) => {
+    const control = modelInfo?.options?.find((item) => item.id === optionId);
+    if (!control || optionSaving) return;
+    if (value === control.selected) {
+      setOptionOpen(null);
+      return;
+    }
+    const key = modelKeyRef.current;
+    setOptionSaving(value);
+    try {
+      const info = await api.setSessionOption({
+        agentId: session.agentId,
+        sessionId,
+        cwd: session.cwd,
+        optionId,
+        value,
+      });
+      if (modelKeyRef.current !== key) return;
+      applyModelInfo(info, key);
+      const updated = info.options?.find((item) => item.id === optionId);
+      const picked =
+        updated?.options.find((option) => option.value === updated.selected)?.label ||
+        updated?.current ||
+        value;
+      notify("ok", `已切换${updated?.label ?? control.label}：${picked}`);
+      setOptionOpen(null);
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setOptionSaving("");
+    }
+  };
+
+  const toggleReadOnly = async () => {
+    if (!supported || busy || remoteRun) return;
+    if (session.agentId !== "claude-code" && session.agentId !== "codex") {
+      setReadOnly((value) => !value);
+      return;
+    }
+    const control = modelInfo?.options?.find((item) => item.id === "permission_mode");
+    const current =
+      control?.selected ||
+      (session.agentId === "claude-code"
+        ? readOnly
+          ? "plan"
+          : "acceptEdits"
+        : readOnly
+          ? "read-only"
+          : "workspace-write");
+    const next =
+      session.agentId === "claude-code"
+        ? current === "plan"
+          ? "acceptEdits"
+          : "plan"
+        : current === "read-only"
+          ? "workspace-write"
+          : "read-only";
+    const key = modelKeyRef.current;
+    try {
+      const info = await api.setSessionOption({
+        agentId: session.agentId,
+        sessionId,
+        cwd: session.cwd,
+        optionId: "permission_mode",
+        value: next,
+      });
+      if (modelKeyRef.current !== key) return;
+      applyModelInfo(info, key);
+      setReadOnly(next === "plan" || next === "read-only");
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
   // Claude Code 的只读模式走 Plan，会固定使用 Opus 模型，此时切换没有意义。
-  const claudePlanLocked = session.agentId === "claude-code" && readOnly;
+  const permissionControl = modelInfo?.options?.find((item) => item.id === "permission_mode");
+  const claudePlanLocked =
+    session.agentId === "claude-code" &&
+    (permissionControl ? permissionControl.selected === "plan" : readOnly);
   const modelLocked = busy || Boolean(remoteRun) || claudePlanLocked;
+  const optionLocked = busy || Boolean(remoteRun);
   const modelSearch = modelQuery.trim().toLowerCase();
   const filteredModels = (modelInfo?.models ?? []).filter((option) => {
     if (!modelSearch) return true;
