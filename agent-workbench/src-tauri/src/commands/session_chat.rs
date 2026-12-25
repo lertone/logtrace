@@ -4939,37 +4939,37 @@ fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {    let metho
                         .and_then(|v| v.as_array())
                         .cloned()
                         .unwrap_or_default();
-                    let wanted: &[&str] = if warm.read_only {
-                        &["reject_once", "reject_always"]
-                    } else {
-                        &["allow_once", "allow_always"]
-                    };
-                    let pick = options.iter().find_map(|option| {
-                        let kind = option.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-                        if wanted.contains(&kind) {
-                            option.get("optionId").and_then(|v| v.as_str())
-                        } else {
-                            None
-                        }
-                    });
-                    let outcome = match pick {
-                        Some(option_id) => {
-                            serde_json::json!({"outcome": "selected", "optionId": option_id})
-                        }
-                        None => serde_json::json!({"outcome": "cancelled"}),
-                    };
-                    serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {"outcome": outcome},
-                    })
-                } else {
-                    serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": {"code": -32601, "message": "method not found"},
-                    })
-                };
+                    if warm.read_only {
+                        let pick = options.iter().find_map(|option| {
+                            let kind = option.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                            if kind.starts_with("reject") {
+                                option.get("optionId").and_then(|v| v.as_str())
+                            } else {
+                                None
+                            }
+                        });
+                        let outcome = match pick {
+                            Some(option_id) => {
+                                serde_json::json!({"outcome": "selected", "optionId": option_id})
+                            }
+                            None => serde_json::json!({"outcome": "cancelled"}),
+                        };
+                        let reply = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {"outcome": outcome},
+                        });
+                        let _ = warm_write(warm, &reply);
+                        return;
+                    }
+                    ask_permission(warm, id, params, options);
+                    return;
+                }
+                let reply = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {"code": -32601, "message": "method not found"},
+                });
                 let _ = warm_write(warm, &reply);
                 return;
             }
@@ -4978,9 +4978,13 @@ fn warm_handle(warm: &Arc<WarmSession>, value: serde_json::Value) {    let metho
             }
             return;
         }
-        // 服务端主动请求（审批之类）：桌面端没有可交互的审批 UI，统一拒绝，
-        // 避免回合卡死。只读模式本身就很少触发。
+        // 服务端主动请求：Codex 的命令/改文件/权限审批走对话内弹窗；其余统一拒绝避免回合卡死。
         if let Some(id) = value.get("id").cloned() {
+            if warm.agent_id == "codex"
+                && handle_codex_approval_request(warm, id.clone(), &method, params.clone())
+            {
+                return;
+            }
             let reply = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -5247,6 +5251,9 @@ fn run_chat_warm(
     } else {
         (|| -> Result<(), String> {
             // 第一次用某个会话时先建/恢复 thread，再发这一轮。
+            let approval_policy = codex_effective_approval_policy(session_id, fresh);
+            let permission_mode =
+                codex_effective_permission_mode(session_id, fresh, read_only);
             let mut thread_id = {
                 let state = warm.state.lock().map_err(|_| "常驻状态损坏")?;
                 state.thread_id.clone()
@@ -5257,7 +5264,11 @@ fn run_chat_warm(
                 match warm_request(
                     &warm,
                     "thread/resume",
-                    serde_json::json!({"threadId": thread_id}),
+                    serde_json::json!({
+                        "threadId": thread_id,
+                        "approvalPolicy": approval_policy,
+                        "sandbox": permission_mode,
+                    }),
                     60_000,
                 ) {
                     Ok(value) => {
@@ -5280,8 +5291,8 @@ fn run_chat_warm(
                     "thread/start",
                     serde_json::json!({
                         "cwd": cwd,
-                        "approvalPolicy": "never",
-                        "sandbox": if read_only { "read-only" } else { "workspace-write" },
+                        "approvalPolicy": approval_policy,
+                        "sandbox": permission_mode,
                     }),
                     60_000,
                 )?;
@@ -5323,7 +5334,11 @@ fn run_chat_warm(
                 if let Ok(value) = warm_request(
                     &warm,
                     "thread/resume",
-                    serde_json::json!({"threadId": thread_id}),
+                    serde_json::json!({
+                        "threadId": thread_id,
+                        "approvalPolicy": approval_policy,
+                        "sandbox": permission_mode,
+                    }),
                     30_000,
                 ) {
                     if let Some(model) = value
@@ -5342,6 +5357,8 @@ fn run_chat_warm(
             let mut turn = serde_json::json!({
                 "threadId": thread_id,
                 "input": [{"type": "text", "text": text}],
+                "approvalPolicy": approval_policy,
+                "sandboxPolicy": codex_sandbox_policy(&permission_mode),
             });
             // 选过模型时在 turn/start 里带上：Codex 会用它跑本轮及后续轮次。
             if let Some(model) = model_pref_for_spawn("codex", session_id, fresh) {
@@ -5349,6 +5366,10 @@ fn run_chat_warm(
                 if let Ok(mut state) = warm.state.lock() {
                     state.current_model = model;
                 }
+            }
+            // 思考强度同样按会话偏好逐轮下发，改完下一轮立即生效。
+            if let Some(effort) = option_pref_for_spawn("codex", session_id, fresh, "effort") {
+                turn["effort"] = serde_json::json!(effort);
             }
             warm_request(&warm, "turn/start", turn, 60_000)?;
             Ok(())
@@ -5895,7 +5916,7 @@ fn apply_copilot_usage(path: &Path, usage: &mut Usage) {
 
 /// CLI 的启动方式：直接可执行、npm 的 .js（用 node 跑）或 .cmd/.bat（用 cmd /C 跑）。
 #[derive(Clone, Copy, PartialEq)]
-enum CliKind {
+pub(crate) enum CliKind {
     Exe,
     Node,
     Shell,
@@ -5903,7 +5924,7 @@ enum CliKind {
 
 /// 先找 npm 全局安装，再按 PATH 找 exe/cmd；Copilot 这类 winget 安装的
 /// CLI 不在 npm 目录里，只有 PATH 能找到。
-fn resolve_cli(name: &str) -> Option<(PathBuf, CliKind)> {
+pub(crate) fn resolve_cli(name: &str) -> Option<(PathBuf, CliKind)> {
     if let Some((path, needs_node)) = resolve_npm_cli(name) {
         return Some((
             path,
