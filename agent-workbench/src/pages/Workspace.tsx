@@ -1,28 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeftRight,
-  EyeOff,
+  ChevronDown,
+  Copy,
+  Download,
+  ExternalLink,
   FolderOpen,
   Loader2,
+  LogIn,
   MessageSquarePlus,
+  PackagePlus,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   RefreshCw,
   Search,
+  Trash2,
   X,
 } from "lucide-react";
-import type { AgentSession, Snapshot } from "../lib/types";
+import { listen } from "@tauri-apps/api/event";
+import type {
+  AgentSession,
+  ChatPermissionRequest,
+  ChatSearchHit,
+  ChatSessionMeta,
+  CliCatalogItem,
+  CliInstallProgress,
+  Snapshot,
+} from "../lib/types";
 import { api, errText } from "../lib/api";
 import { copyText } from "../lib/format";
 import { AgentIcon } from "../components/AgentIcon";
-import { SessionChat } from "../components/SessionChat";
+import { SessionChat, migrateDraftSessionControls } from "../components/SessionChat";
 import {
   WORKSPACE_ALIAS_KEY as ALIAS_KEY,
-  WORKSPACE_HIDDEN_KEY as HIDDEN_KEY,
   WORKSPACE_SEEN_KEY as SEEN_KEY,
   readWorkspaceHidden,
   readWorkspaceSeen,
+  sessionKey,
+  sessionMetaKey,
 } from "../lib/workspace-prefs";
 import { projectChatTime, readRecentChatProjects } from "../lib/recent-projects";
 import { CHAT_AGENTS, CHAT_AGENT_IDS } from "../lib/chatAgents";
@@ -65,6 +82,20 @@ function ago(iso: string) {
   return `${Math.floor(hours / 24)} 天前`;
 }
 
+function authText(item?: CliCatalogItem | null): string {
+  if (!item) return "";
+  if (!item.installed) return "未安装";
+  if (item.authState === "logged_in") return item.authDetail || "已登录";
+  if (item.authState === "logged_out") return item.authDetail || "未登录";
+  return item.authDetail || "登录状态未知";
+}
+
+function authBadgeLabel(item: CliCatalogItem): string {
+  if (item.authState === "logged_in") return "已登录";
+  if (item.authState === "logged_out") return "未登录";
+  return "状态未知";
+}
+
 /**
  * 全屏 Agent 工作台：左侧列出所有 CLI 会话，右侧直接续聊。
  * 支持搜索、重命名、隐藏、新建、把上下文转交给另一个 Agent。
@@ -88,8 +119,12 @@ export function Workspace({
   const [active, setActive] = useState<AgentSession | null>(null);
   const [query, setQuery] = useState("");
   const [seen, setSeen] = useState<Record<string, string>>(() => readWorkspaceSeen());
-  const [alias, setAlias] = useState<Record<string, string>>(() => readJson(ALIAS_KEY, {}));
-  const [hidden, setHidden] = useState<string[]>(() => readWorkspaceHidden());
+  // 改名/删除以服务端共享元数据为准；旧本地别名与隐藏列表只做一次性兼容兜底。
+  const [meta, setMeta] = useState<Record<string, ChatSessionMeta>>(
+    () => snapshot.chatSessionMeta ?? {},
+  );
+  const legacyAlias = useMemo(() => readJson<Record<string, string>>(ALIAS_KEY, {}), []);
+  const legacyHidden = useMemo(() => readWorkspaceHidden(), []);
   const [railCollapsed, setRailCollapsed] = useState(
     () => localStorage.getItem("workspace-rail-collapsed.v1") === "1",
   );

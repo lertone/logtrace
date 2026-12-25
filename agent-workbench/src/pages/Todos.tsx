@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Brain,
@@ -104,6 +104,7 @@ export function Todos({
   const [depTarget, setDepTarget] = useState<TodoView | null>(null);
   const [depSelected, setDepSelected] = useState<string[]>([]);
   const [depSaving, setDepSaving] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(80);
 
   const counts = useMemo(
     () => ({
@@ -118,6 +119,15 @@ export function Todos({
   const list = snapshot.todos.filter(
     (t) => filter === "all" || t.status === filter,
   );
+  const visibleTodos = list.slice(0, visibleCount);
+  const agentNames = useMemo(
+    () => new Map(snapshot.agents.map((a) => [a.id, a.name])),
+    [snapshot.agents],
+  );
+
+  useEffect(() => {
+    setVisibleCount(80);
+  }, [filter]);
 
   const setStatus = async (todo: TodoView, status: "open" | "doing" | "done") => {
     setBusy(todo.id);
@@ -391,7 +401,7 @@ export function Todos({
       ) : (
         <div className="todo-panel">
           <div className="todo-list">
-            {list.map((todo) => (
+            {visibleTodos.map((todo) => (
             <div className={`todo-row ${todo.status}`} key={todo.id}>
               <button
                 className={`todo-check ${todo.status}`}
@@ -480,8 +490,7 @@ export function Todos({
                   >
                     执行：
                     {todo.executorAgent
-                      ? snapshot.agents.find((a) => a.id === todo.executorAgent)?.name ||
-                        todo.executorAgent
+                      ? agentNames.get(todo.executorAgent) || todo.executorAgent
                       : "项目默认"}
                   </span>
                   <span className={`todo-status ${todo.status}`}>{STATUS_LABEL[todo.status]}</span>
@@ -608,6 +617,16 @@ export function Todos({
           {list.length === 0 && (
               <div className="muted small" style={{ padding: "28px 0", textAlign: "center" }}>
                 当前筛选下没有待办。
+              </div>
+            )}
+          {list.length > visibleTodos.length && (
+              <div style={{ display: "flex", justifyContent: "center", padding: 12 }}>
+                <button
+                  className="btn ghost sm"
+                  onClick={() => setVisibleCount((count) => count + 80)}
+                >
+                  加载更多（已显示 {visibleTodos.length} / {list.length} 条）
+                </button>
               </div>
             )}
           </div>

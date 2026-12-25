@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   ChevronDown,
@@ -56,6 +56,8 @@ export function Agents({
   const [agent, setAgent] = useState("all");
   const [region, setRegion] = useState<Region>("all");
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
+  const [visibleCount, setVisibleCount] = useState(120);
   const [showUndetected, setShowUndetected] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [frozenHeight, setFrozenHeight] = useState<number | null>(null);
@@ -180,8 +182,13 @@ export function Agents({
     [railAgents],
   );
 
+  const categoryByAgentId = useMemo(
+    () => new Map(snapshot.agents.map((a) => [a.id, a.category])),
+    [snapshot.agents],
+  );
+
   const list = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     return sessions
       .filter((s) =>
         activeId === "all"
@@ -191,7 +198,13 @@ export function Agents({
       .filter((s) =>
         q ? `${s.title} ${s.project} ${s.cwd} ${s.agent}`.toLowerCase().includes(q) : true,
       );
-  }, [sessions, activeId, region, regionById, query]);
+  }, [sessions, activeId, region, regionById, deferredQuery]);
+
+  const visibleSessions = list.slice(0, visibleCount);
+
+  useEffect(() => {
+    setVisibleCount(120);
+  }, [activeId, region, query]);
 
   const agentSessionTotal =
     activeId === "all" ? 0 : sessions.filter((s) => s.agentId === activeId).length;
@@ -514,8 +527,8 @@ export function Agents({
               </p>
             </div>
           ) : (
-            <div className="session-list" key={activeId}>
-              {list.map((s) => (
+            <div className="session-list">
+              {visibleSessions.map((s) => (
                 <div className="session-row" key={`${s.agentId}-${s.id}`}>
                   <AgentIcon id={s.agentId} name={s.agent} size={30} />
                   <div className="session-main">
@@ -523,9 +536,7 @@ export function Agents({
                     <div className="session-meta">
                       <span>{s.agent}</span>
                       {(() => {
-                        const category = snapshot.agents.find(
-                          (a) => a.id === s.agentId,
-                        )?.category;
+                        const category = categoryByAgentId.get(s.agentId);
                         return category ? (
                           <span className="chip muted">{categoryLabel(category)}</span>
                         ) : null;
@@ -587,6 +598,16 @@ export function Agents({
                   </div>
                 </div>
               ))}
+              {list.length > visibleSessions.length && (
+                <div style={{ display: "flex", justifyContent: "center", padding: 12 }}>
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => setVisibleCount((count) => count + 120)}
+                  >
+                    加载更多（已显示 {visibleSessions.length} / {list.length} 条）
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -656,6 +677,7 @@ export function Agents({
 
       {chat && (
         <SessionChat
+          key={`${chat.agentId}:${chat.id}`}
           session={chat}
           onClose={() => setChat(null)}
           notify={notify}
