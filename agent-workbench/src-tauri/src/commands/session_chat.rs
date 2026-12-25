@@ -1481,11 +1481,69 @@ fn move_draft_option_prefs_in_map(
     let prefix = format!("{agent_id}||");
     let moved: Vec<(String, String)> = map
         .iter()
-        .find(|opt| opt.get("id").and_then(|v| v.as_str()) == Some("model"))?;
-    let current = model_opt
-        .get("currentValue")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+        .filter_map(|(key, value)| {
+            key.strip_prefix(&prefix)
+                .map(|option_id| (option_id.to_string(), value.clone()))
+        })
+        .collect();
+    for (option_id, value) in moved {
+        let draft_key = format!("{agent_id}||{option_id}");
+        map.remove(&draft_key);
+        map.entry(format!("{agent_id}|{real}|{option_id}"))
+            .or_insert(value);
+    }
+}
+
+fn session_meta_loaded() -> &'static Mutex<Option<HashMap<String, crate::models::ChatSessionMeta>>> {
+    static META: OnceLock<Mutex<Option<HashMap<String, crate::models::ChatSessionMeta>>>> =
+        OnceLock::new();
+    META.get_or_init(|| Mutex::new(None))
+}
+
+fn session_meta_path() -> PathBuf {
+    paths::ledger_home().join("chat-sessions.json")
+}
+
+fn ensure_session_meta(guard: &mut Option<HashMap<String, crate::models::ChatSessionMeta>>) {
+    if guard.is_none() {
+        let loaded = fs::read_to_string(session_meta_path())
+            .ok()
+            .and_then(|text| {
+                serde_json::from_str::<HashMap<String, crate::models::ChatSessionMeta>>(&text).ok()
+            })
+            .unwrap_or_default();
+        *guard = Some(loaded);
+    }
+}
+
+fn with_session_meta<T>(
+    edit: impl FnOnce(&mut HashMap<String, crate::models::ChatSessionMeta>) -> T,
+) -> T {
+    let mut guard = session_meta_loaded()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    ensure_session_meta(&mut guard);
+    let map = guard.as_mut().expect("session meta initialized");
+    let out = edit(map);
+    if let Ok(text) = serde_json::to_string_pretty(&*map) {
+        let path = session_meta_path();
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::write(&path, text);
+    }
+    out
+}
+
+fn session_meta_key(agent_id: &str, session_id: &str) -> String {
+    format!("{}|{}", agent_id.trim(), session_id.trim())
+}
+
+fn normalize_session_alias(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
         .trim()
         .to_string();
     let mut options: Vec<ModelOption> = Vec::new();
