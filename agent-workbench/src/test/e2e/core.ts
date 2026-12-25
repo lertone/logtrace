@@ -87,6 +87,50 @@ export async function invoke<T = unknown>(command: string): Promise<T> {
       { role: "assistant", text: "先看 package.json 的 scripts：build 走 tsc + vite build。" },
     ] as T;
   }
+  if (command === "cli_catalog") {
+    return [
+      {
+        id: "claude-code",
+        name: "Claude Code",
+        vendor: "Anthropic",
+        region: "global",
+        description: "Anthropic 官方终端 Agent",
+        chat: true,
+        installed: true,
+        path: "C:\\npm\\claude.cmd",
+        version: "1.0.0",
+        installKind: "npm",
+        installPackage: "@anthropic-ai/claude-code",
+        loginHint: "运行 claude 后按提示登录",
+        loginCommand: "claude",
+        authState: "ok",
+        authDetail: "已登录",
+        docs: "https://docs.anthropic.com/claude-code",
+      },
+      {
+        id: "gemini-cli",
+        name: "Gemini CLI",
+        vendor: "Google",
+        region: "global",
+        description: "Google 官方终端 Agent",
+        chat: true,
+        installed: true,
+        path: "C:\\npm\\gemini.cmd",
+        version: "0.74.1",
+        installKind: "npm",
+        installPackage: "@google/gemini-cli",
+        loginHint: "运行 gemini 完成 Google 登录",
+        loginCommand: "gemini",
+        authState: "logged_out",
+        authDetail: "未登录",
+        docs: "https://github.com/google-gemini/gemini-cli",
+      },
+    ] as T;
+  }
+  if (command === "login_cli_agent") return "claude auth login" as T;
+  if (command === "resolve_chat_permission") return undefined as T;
+  if (command === "list_chat_permissions") return [] as T;
+  if (command === "search_chat_text") return [] as T;
   if (command === "send_session_message") return "run-demo" as T;
   if (command === "stop_session_chat") return null as T;
   if (command === "list_history") return [] as T;

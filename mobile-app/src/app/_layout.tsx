@@ -61,7 +61,7 @@ function RootNavigator() {
         | { url?: unknown }
         | undefined;
       const url = typeof data?.url === 'string' ? data.url : '';
-      if (!url.startsWith('/chat?')) return;
+      if (!url.startsWith('/')) return;
       router.push(url as never);
     };
     const subscription = Notifications.addNotificationResponseReceivedListener(openFromResponse);

@@ -175,7 +175,7 @@ export default function MeScreen() {
           <MenuRow
             icon="chatbubbles-outline"
             title="Agent 对话"
-            hint="续聊 9 种 CLI：Claude / Codex / OpenCode / Copilot / Gemini / Qwen / Cursor / Kimi / iFlow"
+            hint="续聊 19 种 CLI：Claude / Codex / OpenCode / 豆包 / MiniMax / Qoder / Gemini / Qwen 等"
             onPress={() => router.push('/chat')}
           />
           <Divider />

@@ -13,6 +13,7 @@
 - **纯读取快照**：Agent 上下文刷新与待办文件同步移到后台 60 秒任务，手机轮询不会触发文件写入，减少界面卡顿。
 - **Agent 检测注册表**：内置 70 个国内外 Agent 的配置路径、PATH 命令与项目指令文件映射；同时动态扫描开始菜单快捷方式、注册表卸载项、`%LOCALAPPDATA%/Programs`、`%APPDATA%`、用户 dot 目录与运行进程，把未内置的 Agent 以「本机发现」条目并入列表。PATH 探测改为一次索引，首次刷新不再逐命令扫描。
 - **Agent 会话**：只读解析 Claude Code、Codex、WorkBuddy / WorkBuddy AI / CodeBuddy、ZCode、OpenCode、DeepSeek Harness、Cindy、Cursor、Antigravity 的本地会话，按 Agent 分组展示任务标题、工作目录、消息数与更新时间，可直接登记项目或创建待办。30 秒缓存，本机实测 220+ 会话约 0.3–0.5 秒。
+- **CLI Agent 工作台**：支持 19 种 CLI（Claude Code / Codex / OpenCode / Copilot / Gemini / Qwen / Cursor / Kimi / iFlow / 豆包 / MiniMax Code / Qoder / CodeBuddy / Trae CLI / Cline / Kilo Code / Auggie / Goose / OpenHands）新建与续聊会话，左侧按项目分组；右上角「发现 CLI」可搜索、一键安装并在顶部查看各 CLI 登录状态。打开工作台不启动任何 CLI，模型、思考强度、子 Agent、权限模式（Claude 手动批准/自动接受编辑/自动模式/计划只读等、Codex 审批策略与沙盒权限）以及 ACP 原生模式/权限都在当前对话输入框上方内联切换并按会话持久化，工具审批统一在对话内弹窗确认。会话改名与删除写入电脑端共享元数据并随快照同步到手机，两端列表和未读徽标即时一致；手机端长对话打开会自动贴到底部并缓存最近消息。Agent 对话与待办任务结束时电脑端弹系统通知并写入共享通知队列，手机端按事件 id 补发系统通知，安卓退到后台有前台保活服务；技能附件在电脑端和手机端都支持在新建/编辑时添加文件。会话缓存用 `agentId:sessionId` 复合键，不同 Agent 或项目的同名会话不会串台；模型与选项列表从 ACP 配置读取，iFlow 走 `session/set_model`，Codex / Gemini 在没有 ACP 模型列表时用本地缓存兜底。内置终端已移除，登录仍在系统终端完成。
 - **全局界面**：所有确认 / 输入弹窗都改为应用内深色弹窗，不再调用 Windows 原生对话框；人设、项目、待办、GitHub、ACL 等操作风格统一。
 - **自动发现项目**：聚合 Claude Code、WorkBuddy 最近会话 + Trae / Trae CN / Cursor / Qoder / CodeBuddy / VS Code 最近工作区，并扫描 Desktop / Documents / 常见代码目录；带标记的目录才出现在发现列表。
 - **容器目录拦截**：用户根目录、系统目录、Desktop/Documents/Downloads 直接拒绝；已登记的容器目录（`new-chat`、`Trae-CN` 等）检测到 3+ 子项目后暂停记账/注入/扫描/导入/推送/工作区兜底，必须显式「仍然保留」或移除。新增项目会自动安装 Git 双钩子。
