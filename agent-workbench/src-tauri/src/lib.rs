@@ -1,6 +1,9 @@
 mod agent_profiles;
+mod acp_sessions;
 mod assistant;
 mod attachments;
+mod chat_search;
+mod cli_catalog;
 mod commands;
 mod companion;
 mod detection;
@@ -31,6 +34,7 @@ mod todos;
 mod usage;
 mod watcher;
 mod workspace_watcher;
+mod notifications;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -207,6 +211,10 @@ pub fn run() {
             commands::export_project_conversations,
             commands::set_container_policy,
             commands::rescan_agents,
+            cli_catalog::cli_catalog,
+            cli_catalog::install_cli_agent,
+            cli_catalog::login_cli_agent,
+            chat_search::search_chat_text,
             commands::discover_projects,
             commands::search_project_files,
             commands::remove_contract,
@@ -234,6 +242,7 @@ pub fn run() {
             commands::delete_todo,
             commands::cleanup_todos,
             commands::scan_agent_sessions,
+            commands::refresh_acp_sessions,
             commands::global_search,
             commands::get_session_messages,
             commands::send_session_message,
@@ -241,6 +250,10 @@ pub fn run() {
             commands::stop_session_chat,
             commands::get_session_models,
             commands::set_session_model,
+            commands::set_session_option,
+            commands::set_chat_session_meta,
+            commands::resolve_chat_permission,
+            commands::list_chat_permissions,
             commands::preview_todo_agent,
             commands::run_todo,
             commands::stop_todo,

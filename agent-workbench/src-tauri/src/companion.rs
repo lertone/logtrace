@@ -2589,6 +2589,65 @@ fn dispatch(
                 Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }
         }
+        ("POST", "/companion/v1/skill/attach") => {
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage skills" }));
+                return;
+            }
+            let skill_id = value
+                .get("skill_id")
+                .or_else(|| value.get("skillId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let path = value
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if skill_id.trim().is_empty() || path.is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "缺少 skillId 或附件路径" }));
+                return;
+            }
+            // 只允许手机上传到 inbox 的文件或项目内文件，避免把任意系统文件复制进技能目录。
+            if !allowed_local_path(path) {
+                respond_json(request, 403, Some(auth), json!({ "error": "只能添加手机上传的附件或项目内文件" }));
+                return;
+            }
+            match commands::attach_skill_file(skill_id.to_string(), path.to_string()) {
+                Ok(saved) => respond_json(
+                    request,
+                    200,
+                    Some(auth),
+                    serde_json::to_value(saved).unwrap_or_else(|_| json!({ "ok": true })),
+                ),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/skill/file/remove") => {
+            if !auth.allows("manage") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage skills" }));
+                return;
+            }
+            let skill_id = value
+                .get("skill_id")
+                .or_else(|| value.get("skillId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if skill_id.trim().is_empty() || name.trim().is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "缺少 skillId 或附件名" }));
+                return;
+            }
+            match commands::remove_skill_file(skill_id.to_string(), name.to_string()) {
+                Ok(saved) => respond_json(
+                    request,
+                    200,
+                    Some(auth),
+                    serde_json::to_value(saved).unwrap_or_else(|_| json!({ "ok": true })),
+                ),
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
         ("POST", "/companion/v1/skill/delete") => {
             if !auth.allows("manage") {
                 respond_json(request, 403, Some(auth), json!({ "error": "device cannot manage skills" }));

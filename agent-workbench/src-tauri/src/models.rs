@@ -846,6 +846,38 @@ pub struct GitCommit {
     pub subject: String,
 }
 
+/// 任务结束/失败等需要通知用户的共享事件；手机端按 id 去重后弹系统通知。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppNotification {
+    pub id: String,
+    /// chat_done / chat_failed / todo_done / todo_failed
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub session_id: String,
+    /// 手机点通知后要跳转的应用内路径，例如 /chat?sessionId=...
+    #[serde(default)]
+    pub url: String,
+}
+
+/// 电脑与手机共用的会话元数据：改名、从两端列表移除（不删除 CLI 原始会话文件）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionMeta {
+    #[serde(default)]
+    pub alias: String,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -882,6 +914,12 @@ pub struct Snapshot {
     /// 技能库（含附件清单）；手机端直接跟随快照同步，离线也能查看。
     #[serde(default)]
     pub skills: Vec<SkillView>,
+    /// 会话改名 / 移除等共享元数据，键为 `agentId|sessionId`。
+    #[serde(default)]
+    pub chat_session_meta: std::collections::HashMap<String, ChatSessionMeta>,
+    /// 最近的任务完成/失败通知事件（按时间升序），手机端据此弹通知并去重。
+    #[serde(default)]
+    pub notifications: Vec<AppNotification>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
