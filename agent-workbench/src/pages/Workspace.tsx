@@ -974,6 +974,116 @@ export function Workspace({
           </div>
         )}
       </section>
+
+      {catalogOpen
+        ? createPortal(
+            <div className="cli-modal-backdrop" onClick={() => setCatalogOpen(false)}>
+              <div
+                className="cli-modal"
+                role="dialog"
+                aria-modal="true"
+                aria-label="发现 CLI Agent"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <header className="cli-modal-head">
+                  <div className="cli-modal-title">
+                    <strong>发现 CLI Agent</strong>
+                    <span>
+                      一键安装本机还没有的 Agent CLI；装好后就能在工作台里新建对话、续聊和同步手机端。点「重新检测」会短暂启动已安装 CLI 查询版本、登录状态与外部会话。
+                    </span>
+                  </div>
+                  <div className="cli-modal-head-actions">
+                    <button
+                      className="icon-btn"
+                      title="重新检测（会短暂启动已安装的 CLI 查询版本与登录状态）"
+                      onClick={() => void recheckCli()}
+                      disabled={catalogLoading}
+                    >
+                      {catalogLoading ? (
+                        <Loader2 size={14} className="spin" />
+                      ) : (
+                        <RefreshCw size={14} />
+                      )}
+                    </button>
+                    <button className="icon-btn" title="关闭" onClick={() => setCatalogOpen(false)}>
+                      <X size={14} />
+                    </button>
+                  </div>
+                </header>
+
+                <div className="cli-modal-tools">
+                  <label className="workspace-search">
+                    <Search size={13} />
+                    <input
+                      value={catalogQuery}
+                      onChange={(event) => setCatalogQuery(event.target.value)}
+                      placeholder="搜索 Agent / 厂商 / 包名"
+                    />
+                  </label>
+                  <div className="cli-filter">
+                    {(
+                      [
+                        ["all", "全部"],
+                        ["installed", "已安装"],
+                        ["available", "可安装"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        className={`cli-filter-btn${catalogFilter === key ? " active" : ""}`}
+                        onClick={() => setCatalogFilter(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="cli-modal-list">
+                  {visibleCatalog.map((item) => (
+                    <div key={item.id} className={`cli-item${item.installed ? " is-installed" : ""}`}>
+                      <AgentIcon id={item.id} name={item.name} size={30} />
+                      <div className="cli-item-main">
+                        <div className="cli-item-title">
+                          <strong>{item.name}</strong>
+                          <span className={`cli-badge${item.installed ? " ok" : ""}`}>
+                            {item.installed
+                              ? item.version
+                                ? `已安装 · ${item.version}`
+                                : "已安装"
+                              : item.installKind === "manual"
+                                ? "需手动安装"
+                                : "未安装"}
+                          </span>
+                          {item.installed ? (
+                            <span
+                              className={`cli-badge auth-${item.authState}`}
+                              title={authText(item)}
+                            >
+                              {authBadgeLabel(item)}
+                            </span>
+                          ) : null}
+                          <span className="cli-vendor">{item.vendor}</span>
+                        </div>
+                        <p className="cli-item-desc">{item.description}</p>
+                        {item.installed ? (
+                          <p className="cli-item-hint">
+                            {authText(item)}
+                            {item.loginHint ? ` · ${item.loginHint}` : ""}
+                            {item.loginCommand ? `（${item.loginCommand}）` : ""}
+                          </p>
+                        ) : null}
+                        {installLog[item.id] ? (
+                          <pre className="cli-log">{installLog[item.id]}</pre>
+                        ) : null}
+                      </div>
+                      <div className="cli-item-actions">
+                        {!item.installed && item.installKind === "npm" ? (
+                          <button
+                            className="btn sm"
+                            disabled={Boolean(installing[item.id])}
+                            onClick={() => void installAgent(item)}
+                          >
     </div>
   );
 }
