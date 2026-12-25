@@ -656,6 +656,50 @@ export function SessionChat({
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let unlistenDone: (() => void) | undefined;
+    let cancelled = false;
+    // 审批弹窗：只接当前 Agent 的请求，别让别的会话的审批漏进来。
+    void listen<ChatPermissionRequest>("chat-permission", (event) => {
+      if (event.payload.agentId !== session.agentId) return;
+      setPermission(event.payload);
+      setPermissionBusy("");
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    void listen<{ permissionId: string }>("chat-permission-done", (event) => {
+      setPermission((prev) =>
+        prev && prev.permissionId === event.payload.permissionId ? null : prev,
+      );
+      setPermissionBusy("");
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenDone = fn;
+    });
+    // 事件是一次性的：重新打开对话页时补拉一次，别让审批悄悄超时。
+    void api
+      .listChatPermissions()
+      .then((list) => {
+        if (cancelled) return;
+        const mine = list.find(
+          (item) =>
+            item.agentId === session.agentId &&
+            (!item.sessionId || !session.id || item.sessionId === session.id),
+        );
+        if (mine) setPermission(mine);
+      })
+      .catch(() => {
+        // 拿不到就算了，等待事件即可。
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+      unlistenDone?.();
+    };
+  }, [session.agentId]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
     let cancelled = false;
     listen<SessionChatEvent>("session-chat", (event) => {
       const payload = event.payload;
@@ -685,6 +729,7 @@ export function SessionChat({
           });
           break;
         case "final":
+          cancelScheduledStream();
           streamRef.current = payload.text;
           setStreamText(payload.text);
           break;
@@ -694,6 +739,7 @@ export function SessionChat({
           setPending(false);
           break;
         case "done": {
+          cancelScheduledStream();
           const text = streamRef.current;
           setPending(false);
           if (text.trim()) {
@@ -716,17 +762,19 @@ export function SessionChat({
           setRunId(null);
           awaitingRef.current = false;
           if (payload.sessionId) {
-            // 新建会话拿到真实 id：把草稿键下的模型标签迁过去，再打开时仍能直接显示。
+            // 新建会话拿到真实 id：把草稿键下的模型/选项标签迁过去，再打开时仍能直接显示。
             const oldKey = modelKeyRef.current;
             if (oldKey.endsWith(":")) {
               const newKey = `${oldKey}${payload.sessionId}`;
               const label = readModelLabels()[oldKey];
               if (label) rememberModelLabel(newKey, label);
+              migrateDraftSessionControls(session.agentId, payload.sessionId);
+              setControls(readCachedSessionControls(newKey));
               modelKeyRef.current = newKey;
             }
             setSessionId(payload.sessionId);
           }
-          onDoneRef.current?.(payload.sessionId);
+          onDoneRef.current?.(payload.sessionId, agentIdRef.current);
           if (payload.inputTokens > 0 || payload.outputTokens > 0) {
             setUsage((prev) => ({
               input: prev.input + payload.inputTokens,
@@ -785,7 +833,34 @@ export function SessionChat({
       lastHistory.text.trim() === remotePrompt
     );
 
-  // 模型列表按需读取：只有点开选择器时才启动/握手常驻进程，避免翻看历史会话时白起进程。
+  const applyModelInfo = (info: SessionModelInfo, key: string) => {
+    setModelInfo(info);
+    if (info.current) {
+      setModelLabel(info.current);
+      rememberModelLabel(key, info.current);
+    }
+    const options = info.options ?? [];
+    const next: Record<string, CachedControlMeta> = {};
+    for (const option of options) {
+      if (!option?.id) continue;
+      next[option.id] = {
+        label: option.label || option.id,
+        kind: option.kind || "select",
+        text: option.current || "默认",
+        value: option.selected,
+      };
+    }
+    setControls(next);
+    rememberSessionControls(key, options);
+    const permissionValue = next.permission_mode?.value;
+    if (session.agentId === "claude-code") {
+      setReadOnly(permissionValue === "plan");
+    } else if (session.agentId === "codex") {
+      setReadOnly(permissionValue === "read-only");
+    }
+  };
+
+  // 模型与可选项按需读取：只有点开选择器时才启动/握手常驻进程，避免翻看历史会话时白起进程。
   const loadModels = async () => {
     if (!supported) return;
     const key = modelKeyRef.current;
@@ -798,11 +873,7 @@ export function SessionChat({
         cwd: session.cwd,
       });
       if (modelKeyRef.current !== key) return;
-      setModelInfo(info);
-      if (info.current) {
-        setModelLabel(info.current);
-        rememberModelLabel(key, info.current);
-      }
+      applyModelInfo(info, key);
     } catch (e) {
       if (modelKeyRef.current !== key) return;
       setModelError(errText(e));
@@ -815,6 +886,7 @@ export function SessionChat({
     if (!supported) return;
     const next = !modelOpen;
     setModelOpen(next);
+    setOptionOpen(null);
     setModelQuery("");
     setModelError("");
     if (next) void loadModels();
@@ -836,11 +908,7 @@ export function SessionChat({
         model: value,
       });
       if (modelKeyRef.current === key) {
-        setModelInfo(info);
-        if (info.current) {
-          setModelLabel(info.current);
-          rememberModelLabel(key, info.current);
-        }
+        applyModelInfo(info, key);
         const label =
           info.models.find((item) => item.value === info.selected)?.label ||
           info.current ||
