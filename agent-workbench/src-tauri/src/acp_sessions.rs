@@ -548,3 +548,57 @@ fn replay_messages(updates: &[Value], limit: usize) -> Vec<ChatMessage> {
 }
 
 #[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meta_parses_session_list_shape() {
+        let meta = parse_meta(
+            "doubao",
+            &serde_json::json!({
+                "sessionId": " 2cbeadae-57e6 ",
+                "cwd": "C:/work/demo",
+                "title": "修复登录页",
+                "updatedAt": "2026-12-23T10:00:00Z"
+            }),
+        )
+        .unwrap();
+        assert_eq!(meta.agent_id, "doubao");
+        assert_eq!(meta.session_id, "2cbeadae-57e6");
+        assert_eq!(meta.title, "修复登录页");
+        assert_eq!(meta.updated_at, "2026-12-23T10:00:00Z");
+        assert!(!meta.cwd.is_empty());
+        assert!(parse_meta("doubao", &serde_json::json!({"sessionId": " "})).is_none());
+    }
+
+    #[test]
+    fn replay_merges_chunks_and_splits_after_tools() {
+        let updates = vec![
+            serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"帮我"}}),
+            serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"看看构建"}}),
+            serde_json::json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"内部思考"}}),
+            serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"先检查目录。"}}),
+            serde_json::json!({"sessionUpdate":"tool_call","title":"ls"}),
+            serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"构建通过。"}}),
+            serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"谢谢"}}),
+            serde_json::json!({"sessionUpdate":"agent_message_chunk","content":[{"type":"text","text":"不客气"}]}),
+        ];
+        let messages = replay_messages(&updates, 20);
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].text, "帮我看看构建");
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].text, "先检查目录。\n\n构建通过。");
+        assert!(!messages[1].text.contains("内部思考"));
+        assert_eq!(messages[2].text, "谢谢");
+        assert_eq!(messages[3].text, "不客气");
+        audit_replay_limit(&updates);
+    }
+
+    fn audit_replay_limit(updates: &[Value]) {
+        let limited = replay_messages(updates, 2);
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited[0].text, "谢谢");
+        assert!(replay_messages(&[], 10).is_empty());
+    }
+}
