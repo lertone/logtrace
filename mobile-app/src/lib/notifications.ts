@@ -60,14 +60,43 @@ export async function pushNotification(
  * 只在已有上一份快照时比较，避免首次加载把历史事件全部弹一遍。
  */
 export function detectSnapshotEvents(previous: Snapshot, next: Snapshot) {
-  const beforeTodos = new Map(previous.todos.map((todo) => [todo.id, todo.status]));
-  for (const todo of next.todos) {
-    const before = beforeTodos.get(todo.id);
-    if (before === todo.status) continue;
-    if (todo.status === 'done' && before === 'doing') {
-      void pushNotification('待办已完成', `${todo.project} · ${todo.content}`);
-    } else if (todo.status === 'failed' && before === 'doing') {
-      void pushNotification('待办执行失败', `${todo.project} · ${todo.content}`);
+  const hasEventQueue = Array.isArray(next.notifications);
+  if (hasEventQueue) {
+    // 电脑端生成的任务完成/失败事件队列：即使 App 在后台期间错过了
+    // chatRuns 的出现和消失，回到前台/恢复同步后仍能按 id 补发一次通知。
+    const knownIds = new Set((previous.notifications ?? []).map((item) => item.id));
+    for (const item of next.notifications ?? []) {
+      if (!item?.id || knownIds.has(item.id)) continue;
+      knownIds.add(item.id);
+      const data = item.url ? { url: item.url } : undefined;
+      void pushNotification(item.title, item.body, data);
+    }
+  } else {
+    // 旧版电脑端快照没有 notifications 队列：保留原来的 diff 兜底。
+    const beforeTodos = new Map(previous.todos.map((todo) => [todo.id, todo.status]));
+    for (const todo of next.todos) {
+      const before = beforeTodos.get(todo.id);
+      if (before === todo.status) continue;
+      if (todo.status === 'done' && before === 'doing') {
+        void pushNotification('待办已完成', `${todo.project} · ${todo.content}`, { url: '/todos' });
+      } else if (todo.status === 'failed' && before === 'doing') {
+        void pushNotification('待办执行失败', `${todo.project} · ${todo.content}`, { url: '/todos' });
+      }
+    }
+    const running = new Set((next.chatRuns ?? []).map((run) => run.runId));
+    for (const run of previous.chatRuns ?? []) {
+      if (!running.has(run.runId)) {
+        const url = run.sessionId
+          ? `/chat?sessionId=${encodeURIComponent(run.sessionId)}${
+              run.agentId ? `&agentId=${encodeURIComponent(run.agentId)}` : ''
+            }`
+          : '';
+        void pushNotification(
+          'Agent 对话已结束',
+          run.agentId ? `${run.agentId} 的会话已完成，点开查看结果` : '电脑端会话已完成',
+          url ? { url } : undefined,
+        );
+      }
     }
   }
 
@@ -79,22 +108,7 @@ export function detectSnapshotEvents(previous: Snapshot, next: Snapshot) {
     void pushNotification(
       '有新的提交待审批',
       `${freshProposals.length} 个提交等待你在电脑端确认`,
+      { url: '/inbox' },
     );
-  }
-
-  const running = new Set((next.chatRuns ?? []).map((run) => run.runId));
-  for (const run of previous.chatRuns ?? []) {
-    if (!running.has(run.runId)) {
-      const url = run.sessionId
-        ? `/chat?sessionId=${encodeURIComponent(run.sessionId)}${
-            run.agentId ? `&agentId=${encodeURIComponent(run.agentId)}` : ''
-          }`
-        : '';
-      void pushNotification(
-        'Agent 对话已结束',
-        run.agentId ? `${run.agentId} 的会话已完成，点开查看结果` : '电脑端会话已完成',
-        url ? { url } : undefined,
-      );
-    }
   }
 }
