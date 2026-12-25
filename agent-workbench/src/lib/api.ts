@@ -25,6 +25,9 @@ import type {
   RelayStatus,
   RemoteRelayStatus,
   DetectedAgent,
+  CliCatalogItem,
+  ChatPermissionRequest,
+  ChatSearchHit,
   DevCleanupResult,
   DiscoveredProject,
   GatewayStatus,
@@ -48,6 +51,7 @@ import type {
   TodoView,
   ScanReport,
   Snapshot,
+  ChatSessionMeta,
 } from "./types";
 
 export const api = {
@@ -167,6 +171,7 @@ export const api = {
     invoke<string>("assistant_dispatch_todo", { todoId }),
   scanSessions: (fresh = false) =>
     invoke<AgentSession[]>("scan_agent_sessions", { fresh }),
+  refreshAcpSessions: () => invoke<AgentSession[]>("refresh_acp_sessions"),
   globalSearch: (query: string, limit = 40) =>
     invoke<SearchHit[]>("global_search", { query, limit }),
   getSessionMessages: (
@@ -205,8 +210,30 @@ export const api = {
     cwd: string;
     model: string;
   }) => invoke<SessionModelInfo>("set_session_model", params),
+  setSessionOption: (params: {
+    agentId: string;
+    sessionId: string;
+    cwd: string;
+    optionId: string;
+    value: string;
+  }) => invoke<SessionModelInfo>("set_session_option", params),
+  setChatSessionMeta: (params: {
+    agentId: string;
+    sessionId: string;
+    alias?: string;
+    hidden?: boolean;
+  }) => invoke<Record<string, ChatSessionMeta>>("set_chat_session_meta", params),
   cleanupDevArtifacts: () => invoke<DevCleanupResult>("cleanup_dev_artifacts"),
   rescanAgents: () => invoke<DetectedAgent[]>("rescan_agents"),
+  cliCatalog: (force = false) =>
+    invoke<CliCatalogItem[]>("cli_catalog", { force }),
+  installCliAgent: (id: string) => invoke<CliCatalogItem>("install_cli_agent", { id }),
+  loginCliAgent: (id: string) => invoke<string>("login_cli_agent", { id }),
+  resolveChatPermission: (permissionId: string, optionId: string) =>
+    invoke<void>("resolve_chat_permission", { permissionId, optionId }),
+  listChatPermissions: () => invoke<ChatPermissionRequest[]>("list_chat_permissions"),
+  searchChatText: (query: string, limit = 30) =>
+    invoke<ChatSearchHit[]>("search_chat_text", { query, limit }),
   setContainerPolicy: (projectId: string, allow: boolean) =>
     invoke<void>("set_container_policy", { projectId, allow }),
   uninstallGuard: (projectId: string) =>

@@ -1711,22 +1711,86 @@ export function SessionChat({
                         >
                           <X size={12} />
                         </button>
-                      );
-                    })}
-                    {filteredModels.length === 0 ? (
-                      <div className="chat-model-hint">没有匹配的模型</div>
-                    ) : null}
-                  </div>
-                ) : !modelLoading && !modelError && modelInfo ? (
-                  <div className="chat-model-hint">这个 Agent 没有提供可切换的模型。</div>
-                ) : null}
-                <div className="chat-model-foot">
-                  {claudePlanLocked
-                    ? "只读模式（Plan）下 Claude 固定使用 Opus 模型；切回「可改文件」后可切换。"
-                    : "切换只影响当前会话；回复进行中需等本轮结束后再切换。"}
+                      </div>
+                      {modelLoading ? (
+                        <div className="chat-model-hint">
+                          <Loader2 size={12} className="spin" /> 正在读取可选项…
+                        </div>
+                      ) : null}
+                      {modelError ? <div className="chat-model-error">{modelError}</div> : null}
+                      {live ? (
+                        <>
+                          {live.note ? (
+                            <div className="chat-model-hint">{live.note}</div>
+                          ) : null}
+                          {live.options.length > 8 ? (
+                            <input
+                              className="chat-model-search"
+                              value={optionQuery}
+                              onChange={(event) => setOptionQuery(event.target.value)}
+                              placeholder={`搜索${live.label}…`}
+                              autoFocus
+                            />
+                          ) : null}
+                          {filteredOptionValues.length > 0 ? (
+                            <div className="chat-model-list" role="listbox">
+                              {filteredOptionValues.map((option) => {
+                                const isActive = option.value === live.selected;
+                                const applying = optionSaving === option.value;
+                                return (
+                                  <button
+                                    type="button"
+                                    key={option.value || "__default"}
+                                    role="option"
+                                    aria-selected={isActive}
+                                    className={`chat-model-item${isActive ? " is-active" : ""}`}
+                                    disabled={
+                                      Boolean(optionSaving) ||
+                                      optionLocked ||
+                                      live.editable === false
+                                    }
+                                    onClick={() => void pickOption(live.id, option.value)}
+                                  >
+                                    <span className="chat-model-item-main">
+                                      <span className="chat-model-item-label">
+                                        {option.label}
+                                        {isActive ? " ✓" : ""}
+                                      </span>
+                                      {option.description ? (
+                                        <span className="chat-model-item-desc">
+                                          {option.description}
+                                        </span>
+                                      ) : null}
+                                      {showModelValue(option) ? (
+                                        <span className="chat-model-item-id mono">
+                                          {option.value}
+                                        </span>
+                                      ) : null}
+                                    </span>
+                                    {applying ? (
+                                      <Loader2 size={12} className="spin" />
+                                    ) : null}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : !modelLoading ? (
+                            <div className="chat-model-hint">
+                              {filteredOptionValues.length === 0 && optionSearch
+                                ? "没有匹配的选项"
+                                : "没有可选项"}
+                            </div>
+                          ) : null}
+                          <div className="chat-model-foot">
+                            只影响当前会话；回复进行中需等本轮结束后再切换。
+                          </div>
+                        </>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
-              </div>
-            ) : null}
+              );
+            })}
           </div>
           {attachments.length > 0 ? (
             <div className="chat-attachments">
