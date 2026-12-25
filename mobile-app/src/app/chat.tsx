@@ -540,6 +540,16 @@ export default function ChatScreen() {
     setNewOpen(true);
   }, [params.new, snapshot?.projects, orderedProjects, stopPolling]);
 
+  // 较长一段时间没有增量时提示可能是在等电脑端授权，避免用户以为卡死。
+  useEffect(() => {
+    if (!busy) {
+      setSlow(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlow(true), 25000);
+    return () => clearTimeout(timer);
+  }, [busy, streamText, tools.length]);
+
   const openSession = async (session: AgentSession) => {
     if (!api) return;
     stopPolling();
@@ -564,6 +574,7 @@ export default function ChatScreen() {
     streamRef.current = '';
     toolsRef.current = [];
     atBottomRef.current = true;
+    initialPinRef.current = true;
     setShowJump(false);
     sessionIdRef.current = session.id.startsWith('draft-') ? '' : session.id;
     markChatRecent([session.project, session.cwd]);
@@ -572,7 +583,14 @@ export default function ChatScreen() {
       // 新建的草稿会话还没有落盘文件，也没有历史。
       return;
     }
+    const isCurrent = () =>
+      activeRef.current?.id === session.id &&
+      activeRef.current?.agentId === session.agentId;
     try {
+      // 先用本机缓存铺满历史，再向电脑读最新内容，长对话打开不空屏。
+      const cached = await readChatHistory(session.agentId, session.id);
+      if (!isCurrent()) return;
+      if (cached.length > 0) setMessages(cached);
       const list = await api.sessionMessages(
         session.agentId,
         session.id,
@@ -580,8 +598,11 @@ export default function ChatScreen() {
         300,
       );
       // 历史加载期间已经切到别的会话：不要把旧会话的消息写进当前界面。
-      if (activeRef.current?.id !== session.id) return;
-      setMessages(list);
+      if (!isCurrent()) return;
+      if (list.length > 0) {
+        setMessages(list);
+        void writeChatHistory(session.agentId, session.id, list);
+      }
       // 这个会话还在回复（无论是哪一端发起的）：接回完整事件流。
       const run = running.get(`${session.agentId}:${session.id}`);
       if (run) {
@@ -596,7 +617,8 @@ export default function ChatScreen() {
         timerRef.current = setTimeout(() => void poll(), 40);
       }
     } catch (e) {
-      if (activeRef.current?.id !== session.id) return;
+      if (!isCurrent()) return;
+      // 有缓存时离线/读取失败也保留已有记录，只提示错误。
       setError(e instanceof Error ? e.message : String(e));
     }
   };
@@ -676,6 +698,9 @@ export default function ChatScreen() {
     streamRef.current = '';
     toolsRef.current = [];
     sessionIdRef.current = '';
+    atBottomRef.current = true;
+    initialPinRef.current = true;
+    setShowJump(false);
     markChatRecent([project?.name ?? '', project?.path ?? '']);
   };
 
@@ -1046,10 +1071,24 @@ export default function ChatScreen() {
     }
   };
 
-  const scrollDown = () => scrollRef.current?.scrollToEnd({ animated: true });
+  /** 程序滚动期间短暂忽略 onScroll 的中间位置，避免自动贴底被误判成用户上滑。 */
+  const scrollDown = (animated = true) => {
+    const token = ++scrollSuppressTokenRef.current;
+    suppressScrollRef.current = true;
+    scrollRef.current?.scrollToEnd({ animated });
+    setTimeout(
+      () => {
+        if (scrollSuppressTokenRef.current === token) suppressScrollRef.current = false;
+      },
+      animated ? 400 : 120,
+    );
+  };
 
   /** 只有停留在底部附近时才跟随新内容；上滑阅读时不再被拽回底部。 */
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    // 打开长对话时的自动贴底阶段：虚拟列表分批渲染会触发多次中间滚动，
+    // 不能把中间位置误判成用户上滑，否则后面的消息就再也贴不到底部。
+    if (initialPinRef.current || suppressScrollRef.current) return;
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
     const bottom =
       contentSize.height - contentOffset.y - layoutMeasurement.height < 64;
@@ -1058,10 +1097,34 @@ export default function ChatScreen() {
   };
 
   const jumpToBottom = () => {
+    initialPinRef.current = false;
     atBottomRef.current = true;
     setShowJump(false);
-    scrollDown();
+    scrollDown(true);
   };
+
+  // 消息插入、缓存铺满或切换会话后，连续几次把列表钉在最底部；
+  // 覆盖 FlatList 分批渲染导致的 contentSize 变化，直到用户主动拖动为止。
+  useEffect(() => {
+    if (!active || loading) return;
+    if (!(initialPinRef.current || atBottomRef.current)) return;
+    const token = ++pinTokenRef.current;
+    const jump = () => {
+      if (pinTokenRef.current !== token) return;
+      if (!(initialPinRef.current || atBottomRef.current)) return;
+      scrollDown(false);
+    };
+    jump();
+    const timers = [50, 160, 360, 760, 1400].map((ms) => setTimeout(jump, ms));
+    return () => timers.forEach((timer) => clearTimeout(timer));
+  }, [active?.id, active?.agentId, messages.length, loading]);
+
+  // 消息变化时写本机缓存，另一台设备发来的回复回读后也能离线查看。
+  useEffect(() => {
+    if (!active || !active.id || active.id.startsWith('draft-')) return;
+    if (messages.length === 0) return;
+    void writeChatHistory(active.agentId, active.id, messages);
+  }, [messages, active?.agentId, active?.id]);
 
   /// 「中断」要把桌面端的 CLI 也停掉，而不只是停止本地轮询。
   const stopChat = async () => {
@@ -1238,7 +1301,7 @@ export default function ChatScreen() {
         </Pressable>
         <View style={{ flex: 1 }}>
           <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.text }]}>
-            {prettySessionTitle(active.title)}
+            {activeTitle}
           </Text>
           <Text numberOfLines={1} style={[styles.rowSub, { color: palette.faint }]}>
             {active.agent}
@@ -1304,20 +1367,46 @@ export default function ChatScreen() {
                   },
                 ]}
               >
-                {tools.length > 0 && (
+                {tools.length > 0 ? (
+                  <Pressable
+                    onPress={() => setShowTools((value) => !value)}
+                    hitSlop={6}
+                    style={{ marginBottom: 6 }}
+                  >
+                    <Text style={{ color: palette.accent, fontSize: 10 }}>
+                      {showTools ? '收起执行过程' : `执行过程 ${tools.length} 步（点此展开）`}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {showTools && tools.length > 0 ? (
                   <View style={styles.tools}>
                     {tools.map((tool, index) => (
-                      <Chip key={`${tool}-${index}`} label={tool} tone="muted" />
+                      <Chip key={`${tool}-${index}`} label={cleanMobileText(tool)} tone="muted" />
                     ))}
                   </View>
-                )}
+                ) : null}
                 {streamText ? (
-                  <MessageBody text={streamText} color={palette.text} live />
+                  splitToolNoise(streamText).visible ? (
+                    <MessageBody
+                      text={splitToolNoise(streamText).visible}
+                      color={palette.text}
+                      live
+                    />
+                  ) : (
+                    <Text style={{ color: palette.faint, fontSize: 11.5 }}>
+                      （工具执行记录已折叠，回复生成中…）
+                    </Text>
+                  )
                 ) : (
                   <Text style={{ color: palette.text, fontSize: 13, lineHeight: 20 }}>
                     正在思考…
                   </Text>
                 )}
+                {busy && slow ? (
+                  <Text style={{ color: palette.faint, fontSize: 10.5, marginTop: 6 }}>
+                    较久没有新内容。如果 Agent 要执行命令，需要到电脑端点「允许」；3 分钟不处理会自动跳过这一步。
+                  </Text>
+                ) : null}
                 {streamText ? (
                   <View style={styles.artifacts}>
                     {extractArtifacts(streamText, active.cwd).map((path) => (
