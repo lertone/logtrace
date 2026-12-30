@@ -50,18 +50,9 @@ export async function refreshWidgetData(tab: WidgetTab): Promise<WidgetData | nu
   }
 }
 
-/** Execute a todo; an offline phone keeps the request for the next sync. */
 export async function runTodoFromWidget(todoId: string): Promise<void> {
   const api = await client();
-  if (!api) {
-    await enqueuePending({ kind: 'run', todoId });
-    return;
-  }
-  try {
-    await api.runTodo(todoId);
-  } catch {
-    await enqueuePending({ kind: 'run', todoId });
-  }
+  if (api) await api.runTodo(todoId).catch(() => undefined);
 }
 
 /** Mark a quick note done; offline the same action is queued. */

@@ -220,18 +220,6 @@ async function replayPending(
       await client.setTodoStatus(target, action.status);
       return;
     }
-    case 'run': {
-      const target = resolve(action.todoId);
-      if (isLocalId(target)) throw new Error('本地待办尚未同步');
-      await client.runTodo(target, action.agentId);
-      return;
-    }
-    case 'stop': {
-      const target = resolve(action.todoId);
-      if (isLocalId(target)) throw new Error('本地待办尚未同步');
-      await client.stopTodo(target);
-      return;
-    }
     case 'delete_entry': {
       // 旧版队列可能先 capture 再 delete 同一个本地 id：映射到真实 id 后补删。
       const target = resolve(action.entryId);
@@ -773,7 +761,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               return { ...action, noteId: localMap.get(action.noteId)! };
             }
             if (
-              (action.kind === 'todo_status' || action.kind === 'run' || action.kind === 'stop') &&
+              action.kind === 'todo_status' &&
               localMap.has(action.todoId)
             ) {
               return { ...action, todoId: localMap.get(action.todoId)! };
@@ -850,7 +838,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setError('');
         delay = 2_000;
         void loop();
-      } catch (e) {
+      } catch {
         if (closed) return;
         setOnline(false);
         timer = setTimeout(() => void loop(), delay);
@@ -1136,7 +1124,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setUpdateChecking(false);
       }
     },
-    [session?.baseUrl, session?.altUrls],
+    [session],
   );
 
   const installUpdate = useCallback(async (): Promise<boolean> => {

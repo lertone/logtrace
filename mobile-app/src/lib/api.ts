@@ -523,17 +523,17 @@ export class CompanionApi {
     });
   }
 
-  runTodo(todoId: string, agentId?: string) {
-    return this.request<{ ok: boolean; message: string }>('/companion/v1/run', {
+  runTodo(todoId: string, agentId?: string, expectedAt?: string) {
+    return this.request<{ ok: boolean; message: string; receipt?: string; recorded?: boolean }>('/companion/v1/run', {
       method: 'POST',
-      body: JSON.stringify({ todo_id: todoId, agent_id: agentId || undefined }),
+      body: JSON.stringify({ todo_id: todoId, agent_id: agentId || undefined, expectedAt }),
     });
   }
 
-  stopTodo(todoId: string) {
-    return this.request<{ ok: boolean; message: string }>('/companion/v1/stop', {
+  stopTodo(todoId: string, expectedAt?: string) {
+    return this.request<{ ok: boolean; message: string; receipt?: string; recorded?: boolean }>('/companion/v1/stop', {
       method: 'POST',
-      body: JSON.stringify({ todo_id: todoId }),
+      body: JSON.stringify({ todo_id: todoId, expectedAt }),
     });
   }
 

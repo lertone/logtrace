@@ -5,6 +5,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '../components/Text';
 import {
   AgentBadge,
+  Btn,
   Card,
   Chip,
   EmptyState,
@@ -16,23 +17,27 @@ import { timeAgo } from '../lib/format';
 import { useApp } from '../lib/store';
 import { radius } from '../lib/theme';
 
-const KINDS = ['全部', '任务', '提交', '安全', '速记'] as const;
+const KINDS = ['全部', '任务', '远控', '提交', '安全', '速记'] as const;
+const entryLabel = (kind: string) => kind === 'remote_control' ? '手机远控' : kind === 'executor_change' ? '执行人变更' : kind;
 
 export default function LedgerScreen() {
   const router = useRouter();
   const { snapshot, palette, syncing, refresh } = useApp();
   const { open: openDetail } = useDetail();
   const [kind, setKind] = useState<(typeof KINDS)[number]>('全部');
+  const [limit, setLimit] = useState(40);
   const pendingCount = useMemo(
     () => (snapshot?.proposals ?? []).filter((item) => item.status === 'pending').length,
     [snapshot?.proposals],
   );
 
   const entries = useMemo(() => {
-    const list = (snapshot?.entries ?? []).filter((entry) => entry.kind !== 'note_update');
+    const list = (snapshot?.entries ?? []).filter((entry) => entry.kind !== 'note_update')
+      .sort((left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp));
     if (kind === '全部') return list;
     return list.filter((entry) => {
-      if (kind === '任务') return entry.kind.includes('agent') || entry.kind.includes('todo');
+      if (kind === '远控') return entry.kind === 'remote_control';
+      if (kind === '任务') return entry.kind === 'executor_change' || entry.kind.includes('agent') || entry.kind.includes('todo');
       if (kind === '提交') return entry.kind.includes('commit') || entry.kind.includes('proposal');
       if (kind === '安全') return entry.kind.includes('security') || entry.kind.includes('guard');
       return entry.kind.includes('note') || entry.kind.includes('quick');
@@ -69,7 +74,7 @@ export default function LedgerScreen() {
             return (
               <Pressable
                 key={item}
-                onPress={() => setKind(item)}
+                onPress={() => { setKind(item); setLimit(40); }}
                 style={[
                   styles.filter,
                   {
@@ -96,13 +101,13 @@ export default function LedgerScreen() {
           <EmptyState title="没有匹配的记录" hint="换个分类试试。" icon="document-text-outline" />
         ) : (
           <View style={{ gap: 8 }}>
-            {entries.slice(0, 120).map((entry) => (
+            {entries.slice(0, limit).map((entry) => (
               <Card
                 key={entry.id}
                 style={{ padding: 13, gap: 5 }}
                 onPress={() =>
                   openDetail({
-                    title: entry.kind || '账本记录',
+                    title: entryLabel(entry.kind) || '账本记录',
                     subtitle: `${entry.project || '未归属'} · ${timeAgo(entry.timestamp)}`,
                     text:
                       entry.summary || entry.message || entry.content || '无摘要',
@@ -110,7 +115,7 @@ export default function LedgerScreen() {
                 }
               >
                 <View style={styles.top}>
-                  <Chip label={entry.kind || 'record'} />
+                  <Chip label={entryLabel(entry.kind) || '记录'} />
                   <Text style={[styles.time, { color: palette.faint }]}>
                     {timeAgo(entry.timestamp)}
                   </Text>
@@ -132,6 +137,7 @@ export default function LedgerScreen() {
                 ) : null}
               </Card>
             ))}
+            {entries.length > limit && <Btn variant="ghost" title={`加载更多 · 还有 ${entries.length - limit} 条`} onPress={() => setLimit(limit + 40)} />}
           </View>
         )}
         <View style={{ height: 40 }} />
