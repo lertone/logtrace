@@ -615,7 +615,8 @@ mod tests {
     }
 
     #[test]
-    fn summary_keeps_project_totals_across_agent_handover() {        let calls = vec![
+    fn summary_keeps_project_totals_across_agent_handover() {
+        let calls = vec![
             call("demo", "Claude Code", 100, 50, true),
             call("demo", "Codex", 200, 80, true),
             LlmCall {
@@ -626,7 +627,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let summary = summarize(&calls);
+        let (summary, _) = summarize(calls.iter(), 30, false);
         assert_eq!(summary.len(), 1);
         let demo = &summary[0];
         assert_eq!(demo.total_tokens, 430);
@@ -647,6 +648,46 @@ mod tests {
     }
 
     #[test]
+    fn costs_and_series_separate_namesakes_and_exclude_failed_calls() {
+        let mut first = call("demo", "Codex", 100, 8, true);
+        first.timestamp = paths::now_iso();
+        first.project_id = "a".into();
+        first.cache_read_tokens = 70;
+        let second = LlmCall {
+            project_id: "b".into(),
+            ..first.clone()
+        };
+        let failed = LlmCall {
+            status: 503,
+            ..first.clone()
+        };
+        let missing = LlmCall {
+            estimated: true,
+            ..first.clone()
+        };
+        let (projects, costs) =
+            summarize([&first, &second, &failed, &missing].into_iter(), 1, true);
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0].series[0].calls, 3);
+        assert_eq!(projects[1].series[0].tokens, 108);
+        assert_eq!(costs.len(), 2);
+        let group = costs.iter().find(|group| group.project_id == "a").unwrap();
+        assert_eq!((group.calls, group.unmetered), (1, 2));
+        assert_eq!(
+            (group.input, group.output, group.cached_input),
+            (100, 8, 70)
+        );
+    }
+
+    #[test]
+    fn posix_paths_preserve_case_and_directory_boundaries() {
+        let projects = vec![project("a", "Demo", "/home/user/Demo")];
+        assert!(project_for_path("/home/user/Demo/src", &projects).is_some());
+        assert!(project_for_path("/home/user/demo/src", &projects).is_none());
+        assert!(project_for_path("/home/user/Demo2/src", &projects).is_none());
+    }
+
+    #[test]
     fn duplicate_project_names_get_no_name_based_id() {
         let known = vec![
             ("new-chat".to_string(), "p1".to_string()),
@@ -660,8 +701,16 @@ mod tests {
     #[test]
     fn native_session_is_attributed_by_longest_path() {
         let projects = vec![
-            project("p1", "new-chat", r"C:\Users\HP\Doubao\chats\2026-11-13\new-chat"),
-            project("p2", "new-chat", r"C:\Users\HP\Doubao\chats\2026-11-08\new-chat"),
+            project(
+                "p1",
+                "new-chat",
+                r"C:\Users\HP\Doubao\chats\2026-11-13\new-chat",
+            ),
+            project(
+                "p2",
+                "new-chat",
+                r"C:\Users\HP\Doubao\chats\2026-11-08\new-chat",
+            ),
             project("p3", "Log Trace", r"C:\Users\HP\Desktop\Log Trace"),
         ];
         let hit = project_for_path(
