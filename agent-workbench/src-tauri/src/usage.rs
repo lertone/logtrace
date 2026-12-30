@@ -375,14 +375,13 @@ fn summarize<'a>(
         usage.agents.sort_by(|a, b| b.tokens.cmp(&a.tokens));
     }
     out.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
-    out
+    (out, costs.into_values().collect())
 }
 
 pub fn project_summaries() -> Vec<ProjectUsage> {
     let calls = load_calls_cached();
-    let mut out = summarize(&calls);
+    let (mut out, _) = summarize(calls.iter(), 30, false);
     merge_native_usage(&mut out, None);
-    attach_series(&mut out, &calls, 30);
     out
 }
 
@@ -391,7 +390,8 @@ pub fn project_summaries() -> Vec<ProjectUsage> {
 /// only merged when no provider/model filter is active, because session logs do
 /// not carry those dimensions.
 pub fn report(days: i64, provider: &str, model: &str) -> crate::models::UsageReport {
-    let all = load_calls();
+    let all = load_calls_cached();
+    let days = days.clamp(0, 366);
     let cutoff = if days > 0 {
         Some(
             (chrono::Local::now().date_naive() - chrono::Duration::days(days - 1))
@@ -403,36 +403,28 @@ pub fn report(days: i64, provider: &str, model: &str) -> crate::models::UsageRep
     };
     let filter_provider = provider.trim().to_lowercase();
     let filter_model = model.trim().to_lowercase();
-    let filtered: Vec<LlmCall> = all
-        .iter()
-        .filter(|call| {
-            if let Some(min) = cutoff.as_deref() {
-                if call.timestamp.get(0..10).map(|d| d < min).unwrap_or(false) {
-                    return false;
-                }
-            }
-            if !filter_provider.is_empty()
-                && call.provider.to_lowercase() != filter_provider
-            {
+    let filtered = all.iter().filter(|call| {
+        if let Some(min) = cutoff.as_deref() {
+            if call.timestamp.get(0..10).is_none_or(|date| date < min) {
                 return false;
             }
-            if !filter_model.is_empty() && call.model.to_lowercase() != filter_model {
-                return false;
-            }
-            true
-        })
-        .cloned()
-        .collect();
+        }
+        if !filter_provider.is_empty() && call.provider.to_lowercase() != filter_provider {
+            return false;
+        }
+        if !filter_model.is_empty() && call.model.to_lowercase() != filter_model {
+            return false;
+        }
+        true
+    });
 
     let mut providers: Vec<String> = Vec::new();
     let mut models: Vec<String> = Vec::new();
-    for call in &all {
+    for call in all.iter() {
         if !call.provider.trim().is_empty() && !providers.contains(&call.provider) {
             providers.push(call.provider.clone());
         }
-        if !call.model.trim().is_empty()
-            && call.model != "unknown"
-            && !models.contains(&call.model)
+        if !call.model.trim().is_empty() && call.model != "unknown" && !models.contains(&call.model)
         {
             models.push(call.model.clone());
         }
@@ -440,15 +432,16 @@ pub fn report(days: i64, provider: &str, model: &str) -> crate::models::UsageRep
     providers.sort();
     models.sort();
 
-    let mut projects = summarize(&filtered);
+    let (mut projects, costs) = summarize(filtered, if days > 0 { days } else { 90 }, true);
     if filter_provider.is_empty() && filter_model.is_empty() {
         merge_native_usage(&mut projects, cutoff.as_deref());
     }
-    attach_series(&mut projects, &filtered, if days > 0 { days } else { 90 });
     crate::models::UsageReport {
         projects,
         providers,
         models,
+        costs,
+        truncated: std::fs::metadata(calls_file()).is_ok_and(|meta| meta.len() > TAIL_LIMIT),
     }
 }
 
@@ -461,12 +454,15 @@ fn merge_native_usage(out: &mut Vec<ProjectUsage>, min_date: Option<&str>) {
     if sessions.is_empty() {
         return;
     }
-    let mut gateway_keys: std::collections::HashSet<(String, String)> =
-        std::collections::HashSet::new();
+    let mut gateway_keys = std::collections::HashSet::new();
     for usage in out.iter() {
         for agent in &usage.agents {
             if agent.gateway_tokens > 0 {
-                gateway_keys.insert((usage.project.clone(), agent.agent.clone()));
+                gateway_keys.insert((
+                    usage.project_id.clone(),
+                    usage.project.clone(),
+                    agent.agent.clone(),
+                ));
             }
         }
     }
@@ -514,10 +510,13 @@ fn merge_native_usage(out: &mut Vec<ProjectUsage>, min_date: Option<&str>) {
         } else {
             session.agent.clone()
         };
-        if gateway_keys.contains(&(project.clone(), agent.clone())) {
+        if gateway_keys.contains(&(project_id.clone(), project.clone(), agent.clone())) {
             continue;
         }
-        let index = match out.iter().position(|usage| usage.project == project) {
+        let index = match out
+            .iter()
+            .position(|usage| usage.project == project && usage.project_id == project_id)
+        {
             Some(index) => index,
             None => {
                 out.push(ProjectUsage {
@@ -561,10 +560,15 @@ fn merge_native_usage(out: &mut Vec<ProjectUsage>, min_date: Option<&str>) {
 /// Newest calls first, for the usage page's attribution table. The UI needs to
 /// answer "which model/agent spent these tokens", not just a project total.
 pub fn recent_calls(limit: usize) -> Vec<LlmCall> {
-    let mut calls = load_calls_cached();
-    calls.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
-    calls.truncate(limit);
-    calls
+    let calls = load_calls_cached();
+    let mut recent: Vec<_> = calls.iter().collect();
+    let newest = |left: &&LlmCall, right: &&LlmCall| right.timestamp.cmp(&left.timestamp);
+    if recent.len() > limit {
+        recent.select_nth_unstable_by(limit, newest);
+        recent.truncate(limit);
+    }
+    recent.sort_by(newest);
+    recent.into_iter().cloned().collect()
 }
 
 /// Token totals per todo, using the `x-logtrace-todo` attribution header the
@@ -572,7 +576,7 @@ pub fn recent_calls(limit: usize) -> Vec<LlmCall> {
 /// stay in the project-level totals only.
 pub fn task_summaries() -> Vec<crate::models::TaskUsage> {
     let mut map: HashMap<String, crate::models::TaskUsage> = HashMap::new();
-    for call in load_calls_cached() {
+    for call in load_calls_cached().iter() {
         if call.todo_id.trim().is_empty() {
             continue;
         }
@@ -582,66 +586,15 @@ pub fn task_summaries() -> Vec<crate::models::TaskUsage> {
                 todo_id: call.todo_id.clone(),
                 ..Default::default()
             });
-        entry.tokens += call.total_tokens.max(call.input_tokens + call.output_tokens);
+        entry.tokens += call
+            .total_tokens
+            .max(call.input_tokens + call.output_tokens);
         entry.calls += 1;
         if call.timestamp > entry.last_at {
             entry.last_at = call.timestamp.clone();
         }
     }
     map.into_values().collect()
-}
-
-/// Attach a zero-filled daily series (oldest first) so the UI can draw a
-/// compact usage-over-time chart without another command.
-fn attach_series(out: &mut [ProjectUsage], calls: &[LlmCall], days: i64) {
-    use std::collections::BTreeMap;
-
-    let today = chrono::Local::now().date_naive();
-    let start = today - chrono::Duration::days(days.saturating_sub(1));
-    let mut per_project: HashMap<String, BTreeMap<String, (i64, usize)>> = HashMap::new();
-    for call in calls {
-        let Some(date) = call.timestamp.get(0..10) else {
-            continue;
-        };
-        let Ok(day) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
-            continue;
-        };
-        if day < start || day > today {
-            continue;
-        }
-        let project = if call.project.trim().is_empty() {
-            "未归属".to_string()
-        } else {
-            call.project.clone()
-        };
-        let total = call.total_tokens.max(call.input_tokens + call.output_tokens);
-        let slot = per_project
-            .entry(project)
-            .or_default()
-            .entry(date.to_string())
-            .or_insert((0, 0));
-        slot.0 += total;
-        slot.1 += 1;
-    }
-    for usage in out.iter_mut() {
-        let by_day = per_project.get(&usage.project);
-        let mut series = Vec::with_capacity(days as usize);
-        let mut day = start;
-        while day <= today {
-            let key = day.format("%Y-%m-%d").to_string();
-            let (tokens, calls) = by_day
-                .and_then(|map| map.get(&key))
-                .copied()
-                .unwrap_or((0, 0));
-            series.push(UsagePoint {
-                date: key,
-                tokens,
-                calls,
-            });
-            day += chrono::Duration::days(1);
-        }
-        usage.series = series;
-    }
 }
 
 #[cfg(test)]
