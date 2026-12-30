@@ -68,6 +68,10 @@ export function shortPath(path: string, max = 56): string {
 
 export function kindMeta(kind: string): { label: string; tone: string } {
   switch (kind) {
+    case "remote_control":
+      return { label: "手机远控", tone: "info" };
+    case "executor_change":
+      return { label: "执行人变更", tone: "violet" };
     case "agent_record":
       return { label: "Agent 记录", tone: "accent" };
     case "commit_proposal":
