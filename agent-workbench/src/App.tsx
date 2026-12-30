@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -11,12 +11,10 @@ import { TruncationDetailHost } from "./components/TruncationDetail";
 import { QuickCapture } from "./components/QuickCapture";
 import { DiscoveryModal } from "./components/DiscoveryModal";
 import { Overview } from "./pages/Overview";
-import { Progress } from "./pages/Progress";
 import { Approvals } from "./pages/Approvals";
 import { Agents } from "./pages/Agents";
 import { Projects } from "./pages/Projects";
 import { Todos } from "./pages/Todos";
-import { Usage } from "./pages/Usage";
 import { Personas } from "./pages/Personas";
 import { Settings } from "./pages/Settings";
 import { Workspace } from "./pages/Workspace";
@@ -31,11 +29,14 @@ import { useWorkspaceUnread } from "./lib/workspace-prefs";
 import { stabilizeSnapshot } from "./lib/snapshot-stability";
 import type { AppNotification, ProjectView, Snapshot } from "./lib/types";
 
+const Usage = lazy(() => import("./pages/Usage").then(module => ({ default: module.Usage })));
+const Progress = lazy(() => import("./pages/Progress").then(module => ({ default: module.Progress })));
+
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
   overview: { title: "总览", subtitle: "项目、待办与今天的进展" },
   progress: { title: "进度", subtitle: "项目变更记录与 Git 提交节点" },
   todos: { title: "待办", subtitle: "执行、派发与任务级人设" },
-  usage: { title: "用量与耗时", subtitle: "按项目累计 Token、Agent 拆分与待办周期" },
+  usage: { title: "用量与耗时", subtitle: "成本估算、Token 分布与待办周期" },
   approvals: { title: "审批", subtitle: "提交建议与受控执行" },
   agents: { title: "Agent 检测", subtitle: "本机 Agent、指令目标与最近会话" },
   personas: { title: "人设池", subtitle: "人设池、文件与 Agent 分配" },
@@ -605,6 +606,7 @@ export default function App() {
             />
           )}
           {page === "progress" && (
+            <Suspense fallback={<p role="status">正在加载进度…</p>}>
             <Progress
               snapshot={snapshot}
               selectedProjectId={selectedProject}
@@ -615,6 +617,7 @@ export default function App() {
               onOpenPath={openPath}
               notify={notify}
             />
+            </Suspense>
           )}
           {page === "todos" && (
             <Todos
@@ -657,12 +660,14 @@ export default function App() {
             />
           )}
           {page === "usage" && (
+            <Suspense fallback={<p role="status">正在加载用量…</p>}>
             <Usage
               snapshot={snapshot}
               onOpenPath={openPath}
               notify={notify}
               refresh={refresh}
             />
+            </Suspense>
           )}
           {page === "projects" && (
             <Projects

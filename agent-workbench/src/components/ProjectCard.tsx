@@ -12,7 +12,7 @@ import {
   Timer,
   Trash2,
 } from "lucide-react";
-import type { ProjectTiming, ProjectUsage, ProjectView } from "../lib/types";
+import type { DetectedAgent, ProjectTiming, ProjectUsage, ProjectView } from "../lib/types";
 import { fmtDuration, fmtTokens, shortPath } from "../lib/format";
 import { AgentIcon } from "./AgentIcon";
 
@@ -32,6 +32,11 @@ function abbrOf(project: ProjectView): string {
 export function ProjectCard({
   project,
   todoCount,
+  running,
+  failed,
+  agents,
+  assigning,
+  onAssign,
   usage,
   timing,
   dragging = false,
@@ -45,6 +50,11 @@ export function ProjectCard({
 }: {
   project: ProjectView;
   todoCount: number;
+  running: number;
+  failed: number;
+  agents: DetectedAgent[];
+  assigning: boolean;
+  onAssign: (agent: string) => void;
   usage?: ProjectUsage;
   timing?: ProjectTiming;
   dragging?: boolean;
@@ -61,7 +71,7 @@ export function ProjectCard({
   const tokenCount = usage && usage.totalTokens > 0 ? usage.totalTokens : project.tokens;
   const tokenSource =
     usage && usage.totalTokens > 0
-      ? "网关实测"
+      ? usage.nativeTokens ? "含本地会话用量" : "网关记录"
       : project.tokens > 0
         ? "本地会话，仅供参考"
         : "尚未统计到 Token 消耗";
@@ -250,20 +260,20 @@ export function ProjectCard({
         {project.lastSummary || "尚无账本记录。向该项目注入记账契约后，Agent 会在工作结束时自动写入。"}
       </p>
 
-      {project.lastAgent && (
-        <div
-          className="row muted small"
-          style={{ marginTop: 6, gap: 6, alignItems: "center" }}
-          title={`上次接手：${project.lastAgent}`}
-        >
-          <AgentIcon
-            id={project.lastAgentId || ""}
-            name={project.lastAgent}
-            size={16}
-          />
-          <span>上次接手：{project.lastAgent}</span>
-        </div>
-      )}
+      <div className="project-executor" onClick={event => event.stopPropagation()}>
+        <span>执行</span>
+        {project.executorAgent && <AgentIcon id={project.executorAgent} name={project.executorAgent} size={15} />}
+        <select aria-label={`${project.alias || project.name} 执行 Agent`} value={project.executorAgent || ""}
+          disabled={assigning} onChange={event => onAssign(event.target.value)}>
+          <option value="">自动分配</option>
+          {project.executorAgent && !agents.some(agent => agent.id === project.executorAgent) &&
+            <option value={project.executorAgent} disabled>{project.executorAgent}（未检测到）</option>}
+          {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+        </select>
+        {!!running && <span className="chip ok">{running} 执行中</span>}
+        {!!failed && <span className="chip danger">{failed} 失败</span>}
+        {!running && !failed && project.lastAgent && <span className="project-last-agent">上次：{project.lastAgent}</span>}
+      </div>
 
       <div className="project-actions-row">
         <button className="card-action" title="为该项目登记待办" onClick={stop(onAddTodo)}>

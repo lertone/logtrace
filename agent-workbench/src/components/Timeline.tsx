@@ -38,7 +38,7 @@ export function Timeline({
                 data-expandable
                 data-expandable-title={`${meta.label}详情`}
               >
-                {e.summary || e.message || "（无摘要）"}
+                {e.summary || e.message || e.content || "（无摘要）"}
               </div>
               <div className="tl-sub">
                 <span className="chip muted" style={{ padding: "0 6px", fontSize: 9.5 }}>
