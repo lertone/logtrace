@@ -1,7 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -24,19 +23,25 @@ import {
 import { statusLabel, timeAgo } from '../../lib/format';
 import { ConversationsButton } from '../../components/ConversationsDrawer';
 import { useApp } from '../../lib/store';
-import { radius, space } from '../../lib/theme';
+import { radius } from '../../lib/theme';
 import type { TodoStatus, TodoView } from '../../lib/types';
 
 const FILTERS: { key: 'all' | TodoStatus; label: string }[] = [
   { key: 'all', label: '全部' },
   { key: 'open', label: '未开始' },
   { key: 'doing', label: '进行中' },
+  { key: 'failed', label: '失败' },
   { key: 'done', label: '已完成' },
 ];
 
 export default function TodosScreen() {
+  const { activeHostId } = useApp();
+  return <HostTodos key={activeHostId} />;
+}
+
+function HostTodos() {
   const insets = useSafeAreaInsets();
-  const { snapshot, palette, api, syncing, refresh, online, pending, queueAction, patchSnapshot } =
+  const { snapshot, palette, api, syncing, refresh, online, pending, queueAction, patchSnapshot, hosts, activeHostId } =
     useApp();
   const { show } = useToast();
   const { open: openDetail } = useDetail();
@@ -44,6 +49,16 @@ export default function TodosScreen() {
   const [busyId, setBusyId] = useState('');
   const [agentId, setAgentId] = useState('');
   const [agentPick, setAgentPick] = useState<TodoView | null>(null);
+  const [stopPick, setStopPick] = useState<TodoView | null>(null);
+  const [limit, setLimit] = useState(40);
+  const [receipt, setReceipt] = useState('');
+  const controlling = useRef(false);
+  const mounted = useRef(false);
+  const hostName = hosts.find(host => host.id === activeHostId)?.name || '配对电脑';
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const installedAgents = useMemo(
     () => (snapshot?.agents ?? []).filter((agent) => agent.installed),
@@ -63,88 +78,67 @@ export default function TodosScreen() {
 
   if (!snapshot) return <Loading label="正在同步待办…" />;
 
-  const counts = {
-    open: snapshot.todos.filter((item) => item.status === 'open').length,
-    doing: snapshot.todos.filter((item) => item.status === 'doing').length,
-    done: snapshot.todos.filter((item) => item.status === 'done').length,
-  };
+  const counts = { open: 0, doing: 0, failed: 0, done: 0 };
+  for (const item of snapshot.todos) counts[item.status] += 1;
 
   const runAction = async (
     todo: TodoView,
     action: 'run' | 'stop' | 'done' | 'open',
     agent = '',
   ) => {
-    if (!api) return;
-    if (!online) {
-      const isLocal = todo.id.startsWith('local-todo-');
-      if (action === 'run') {
-        if (!isLocal) queueAction({ kind: 'run', todoId: todo.id, agentId: agent || undefined });
-        show(isLocal ? '这条待办还没同步，联网后才能执行' : '已记录，联网后自动执行', 'ok');
+    if (controlling.current || !mounted.current) return;
+    if (action === 'run' || action === 'stop') {
+      if (!api || !online || todo.id.startsWith('local-')) {
+        show('请连接电脑并同步待办后再试', 'error');
         return;
       }
-      const status = action === 'stop' ? 'failed' : action === 'done' ? 'done' : 'open';
-      patchSnapshot((current) => ({
-        ...current,
-        todos: current.todos.map((item) =>
-          item.id === todo.id ? { ...item, status, updatedAt: new Date().toISOString() } : item,
-        ),
-      }));
-      // 本地待办也照样入队：回放 capture 拿到真实 id 后会自动映射这条状态动作。
-      if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
-      else queueAction({ kind: 'todo_status', todoId: todo.id, status });
-      show('已离线记录，联网后同步', 'ok');
+      controlling.current = true;
+      setBusyId(todo.id);
+      setReceipt('正在等待电脑确认…');
+      try {
+        const result = action === 'run'
+          ? await api.runTodo(todo.id, agent || undefined, todo.updatedAt)
+          : await api.stopTodo(todo.id, todo.updatedAt);
+        if (!mounted.current) return;
+        if (!result?.ok) throw new Error('未收到有效回执，请刷新确认');
+        const message = result.receipt || result.message;
+        setReceipt(`${todo.project} · ${message}${result.recorded === false ? '（历程未写入）' : ''}`);
+        show(message, 'ok');
+      } catch (error) {
+        if (!mounted.current) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setReceipt(`${todo.project} · ${message}。请刷新确认状态，不会自动重发。`);
+        show(message, 'error');
+      } finally {
+        if (mounted.current) await refresh(true);
+        controlling.current = false;
+        setBusyId('');
+      }
       return;
     }
-    // 先改本地状态让触控立即有反馈，再后台通知电脑；失败时恢复原状态。
-    const optimisticStatus: TodoStatus =
-      action === 'run'
-        ? 'doing'
-        : action === 'stop'
-          ? 'failed'
-          : action === 'done'
-            ? 'done'
-            : 'open';
-    patchSnapshot((current) => ({
+    patchSnapshot(current => ({
       ...current,
-      todos: current.todos.map((item) =>
-        item.id === todo.id
-          ? { ...item, status: optimisticStatus, updatedAt: new Date().toISOString() }
-          : item,
-      ),
+      todos: current.todos.map(item => item.id === todo.id
+        ? { ...item, status: action, updatedAt: new Date().toISOString() } : item),
     }));
+    if (!api || !online || todo.id.startsWith('local-')) {
+      queueAction({ kind: 'todo_status', todoId: todo.id, status: action });
+      show('已记录，联网后同步', 'ok');
+      return;
+    }
     setBusyId(todo.id);
-    show(
-      action === 'run'
-        ? '已在电脑上启动'
-        : action === 'stop'
-          ? '已标记失败'
-          : action === 'done'
-            ? '已完成'
-            : '已重开',
-      'ok',
-    );
     try {
-      if (action === 'run') await api.runTodo(todo.id, agent || undefined);
-      if (action === 'stop') await api.stopTodo(todo.id);
-      if (action === 'done') await api.setTodoStatus(todo.id, 'done');
-      if (action === 'open') await api.setTodoStatus(todo.id, 'open');
+      await api.setTodoStatus(todo.id, action);
+      show(action === 'done' ? '已完成' : '已重开', 'ok');
       void refresh(true);
-    } catch (e) {
-      if (action !== 'run') {
-        // 断网瞬间（online 可能还没翻成 false）：保留本地状态并排队，联网后补发。
-        if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
-        else queueAction({ kind: 'todo_status', todoId: todo.id, status: optimisticStatus });
-        show('网络不稳定，已先记录，联网后自动同步', 'ok');
+    } catch (error) {
+      if (!mounted.current) return;
+      if (error instanceof Error && 'status' in error) {
+        show(error.message, 'error');
+        void refresh(true);
       } else {
-        patchSnapshot((current) => ({
-          ...current,
-          todos: current.todos.map((item) =>
-            item.id === todo.id
-              ? { ...item, status: todo.status, updatedAt: todo.updatedAt }
-              : item,
-          ),
-        }));
-        show(e instanceof Error ? e.message : String(e), 'error');
+        queueAction({ kind: 'todo_status', todoId: todo.id, status: action });
+        show('已记录，联网后同步', 'ok');
       }
     } finally {
       setBusyId('');
@@ -161,13 +155,6 @@ export default function TodosScreen() {
     if (todo) void runAction(todo, 'run', agent);
   };
 
-  const confirmStop = (todo: TodoView) => {
-    Alert.alert('停止待办', '将把待办标记为失败；系统终端里的进程需要你在电脑上手动关闭。', [
-      { text: '取消', style: 'cancel' },
-      { text: '标记失败', style: 'destructive', onPress: () => runAction(todo, 'stop') },
-    ]);
-  };
-
   return (
     <>
       <Screen refreshing={syncing} onRefresh={() => refresh()}>
@@ -177,10 +164,22 @@ export default function TodosScreen() {
               <Text style={[styles.eyebrow, { color: palette.muted }]}>TODOS</Text>
               <Text style={[styles.title, { color: palette.text }]}>待办</Text>
               <Text style={[styles.subtitle, { color: palette.muted }]}>
-                {counts.doing} 进行中 · {counts.open} 未开始 · {counts.done} 已完成
+                {counts.doing} 进行中 · {counts.open} 未开始 · {counts.failed} 失败 · {counts.done} 已完成
               </Text>
             </View>
             <ConversationsButton />
+          </View>
+          <View style={[styles.control, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+            <View style={styles.controlHead}>
+              <Ionicons name="desktop-outline" size={16} color={online ? palette.ok : palette.warn} />
+              <Text numberOfLines={1} style={{ color: palette.text, flex: 1, fontWeight: '600' }}>
+                {hostName} · {online ? '在线' : '离线'}
+              </Text>
+              <Btn small variant="ghost" title={syncing ? '同步中' : '刷新'} disabled={syncing || !api} onPress={() => void refresh()} />
+            </View>
+            <Text style={{ color: palette.muted, fontSize: 12, lineHeight: 18 }}>
+              {online ? receipt || '远程启停以电脑回执为准。' : '离线可编辑待办，启停指令不会排队执行。'}
+            </Text>
           </View>
           {!online && pending.length > 0 ? (
             <Text style={{ color: palette.warn, fontSize: 10.5, marginTop: 6 }}>
@@ -258,7 +257,7 @@ export default function TodosScreen() {
               return (
                 <Pressable
                   key={item.key}
-                  onPress={() => setFilter(item.key)}
+                  onPress={() => { setFilter(item.key); setLimit(40); }}
                   style={[
                     styles.filter,
                     {
@@ -289,7 +288,7 @@ export default function TodosScreen() {
             />
           ) : (
             <View style={{ gap: 9 }}>
-              {todos.map((todo) => (
+              {todos.slice(0, limit).map((todo) => (
                 <Card key={todo.id} style={{ gap: 9 }}>
                   <View style={styles.todoHead}>
                     <View
@@ -387,14 +386,17 @@ export default function TodosScreen() {
                       {timeAgo(todo.updatedAt)}
                     </Text>
                   </View>
+                  {todo.status === 'failed' && Boolean(todo.lastError) && (
+                    <Text numberOfLines={3} style={{ color: palette.danger, fontSize: 12 }}>{todo.lastError}</Text>
+                  )}
                   <View style={styles.actions}>
                     {todo.status === 'open' && (
                       <>
                         <Btn
-                          title="开始"
+                          title={busyId === todo.id ? '确认中…' : '开始'}
                           icon="play"
                           small
-                          disabled={busyId === todo.id || todo.ready === false}
+                          disabled={Boolean(busyId) || !online || todo.ready === false || todo.id.startsWith('local-')}
                           onPress={() => confirmRun(todo)}
                         />
                         <Btn
@@ -402,7 +404,7 @@ export default function TodosScreen() {
                           icon="checkmark"
                           small
                           variant="ghost"
-                          disabled={busyId === todo.id}
+                          disabled={Boolean(busyId)}
                           onPress={() => runAction(todo, 'done')}
                         />
                       </>
@@ -413,16 +415,16 @@ export default function TodosScreen() {
                           title="完成"
                           icon="checkmark"
                           small
-                          disabled={busyId === todo.id}
+                          disabled={Boolean(busyId)}
                           onPress={() => runAction(todo, 'done')}
                         />
                         <Btn
-                          title="停止"
+                          title={busyId === todo.id ? '确认中…' : '停止'}
                           icon="stop"
                           small
                           variant="danger"
-                          disabled={busyId === todo.id}
-                          onPress={() => confirmStop(todo)}
+                          disabled={Boolean(busyId) || !online}
+                          onPress={() => setStopPick(todo)}
                         />
                       </>
                     )}
@@ -432,27 +434,45 @@ export default function TodosScreen() {
                         icon="refresh"
                         small
                         variant="ghost"
-                        disabled={busyId === todo.id}
+                        disabled={Boolean(busyId)}
                         onPress={() => runAction(todo, 'open')}
                       />
                     )}
                   </View>
                 </Card>
               ))}
+              {todos.length > limit && <Btn variant="ghost" title={`加载更多 · 还有 ${todos.length - limit} 条`} onPress={() => setLimit(limit + 40)} />}
             </View>
           )}
         </View>
       </Screen>
 
+      <Sheet visible={Boolean(stopPick)} onClose={() => setStopPick(null)} title="停止待办">
+        <Text style={{ color: palette.text }} numberOfLines={3}>{stopPick?.project} · {stopPick?.content}</Text>
+        <Text style={{ color: palette.muted, marginVertical: 14 }}>
+          将尝试在{hostName}上终止任务并标记失败。若未确认终止，请在电脑上检查。
+        </Text>
+        <View style={styles.actions}>
+          <Btn title="取消" variant="ghost" onPress={() => setStopPick(null)} />
+          <Btn title="请求停止" variant="danger" disabled={!online || Boolean(busyId)} onPress={() => {
+            setStopPick(null);
+            if (stopPick) void runAction(stopPick, 'stop');
+          }} />
+        </View>
+      </Sheet>
       <Sheet
         visible={Boolean(agentPick)}
         onClose={() => setAgentPick(null)}
-        title="选择执行 Agent"
+        title={`${hostName} · 选择执行 Agent`}
       >
         <Text style={{ color: palette.muted, fontSize: 11.5, lineHeight: 17, marginBottom: 6 }}>
-          {agentPick?.content || ''}
+          {agentPick?.project} · {agentPick?.content || ''}
         </Text>
         <ScrollView style={{ maxHeight: 400 }} contentContainerStyle={{ paddingBottom: 12 }}>
+          {Boolean(agentId) && installedAgents.some(agent => agent.id === agentId) && (
+            <Btn title={`用 ${installedAgents.find(agent => agent.id === agentId)?.name} 执行`}
+              disabled={!online || Boolean(busyId)} onPress={() => startWithAgent(agentId)} />
+          )}
           <Pressable
             onPress={() => startWithAgent('')}
             style={[styles.pickRow, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border }]}
@@ -466,14 +486,13 @@ export default function TodosScreen() {
             </View>
             <Ionicons name="chevron-forward" size={15} color={palette.faint} />
           </Pressable>
-          {installedAgents.map((agent) => (
+          {installedAgents.filter(agent => agent.id !== agentId).map((agent) => (
             <Pressable key={agent.id} onPress={() => startWithAgent(agent.id)} style={styles.pickRow}>
               <AgentBadge id={agent.id} name={agent.name} size={18} />
               <View style={{ flex: 1 }}>
                 <Text style={[styles.pickName, { color: palette.text }]}>{agent.name}</Text>
                 <Text style={{ color: palette.faint, fontSize: 10.5 }}>
                   {agent.command ? 'CLI · 可直接执行' : 'IDE · 需在电脑上确认'}
-                  {agentId === agent.id ? ' · 已选为默认' : ''}
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={15} color={palette.faint} />
@@ -486,6 +505,8 @@ export default function TodosScreen() {
 }
 
 const styles = StyleSheet.create({
+  control: { paddingHorizontal: 13, paddingVertical: 10, marginTop: 14, borderRadius: 14, borderWidth: 1, gap: 4 },
+  controlHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   attachments: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
@@ -506,7 +527,7 @@ const styles = StyleSheet.create({
   pickRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 12 },
   pickName: { fontSize: 13, fontWeight: '600' },
   filters: { flexDirection: 'row', gap: 7, marginTop: 14, marginBottom: 12, flexWrap: 'wrap' },
-  filter: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, borderWidth: 1 },
+  filter: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 7, paddingVertical: 9, borderRadius: radius.pill, borderWidth: 1 },
   todoHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
   statusDot: { width: 7, height: 7, borderRadius: 4, marginTop: 6 },
   todoText: { flex: 1, fontSize: 13.5, fontWeight: '600', lineHeight: 19 },

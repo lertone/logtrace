@@ -18,7 +18,7 @@ import {
   ShieldCheck,
   StickyNote,
   Trash2,
-  TrendingUp,
+  Coins,
   Waypoints,
 } from "lucide-react";
 import type { LedgerEntry, ProjectView, Snapshot, TodoView } from "../lib/types";
@@ -27,7 +27,9 @@ import { ProjectCard } from "../components/ProjectCard";
 import { ProjectSearchBar, type ProjectSortMode } from "../components/ProjectSearchBar";
 import { Timeline } from "../components/Timeline";
 import { api } from "../lib/api";
-import { fmtDuration, timeAgo } from "../lib/format";
+import { fmtDuration, fmtTokens, timeAgo } from "../lib/format";
+import { indexByProject, todoIndex, usesAgent } from "../lib/project-index";
+import { ActivityHistory } from "../components/ActivityHistory";
 import { readRecentProjects, recentRank, setRecentOrder } from "../lib/recent-projects";
 import "../styles-overview.css";
 
@@ -161,6 +163,10 @@ export function Overview({
   const [dragId, setDragId] = useState<string | null>(null);
   const [noteBusy, setNoteBusy] = useState("");
   const [query, setQuery] = useState("");
+  const [agentFilter, setAgentFilter] = useState("");
+  const [status, setStatus] = useState<"all" | "running" | "failed" | "unassigned">("all");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [assigning, setAssigning] = useState("");
   const [sortMode, setSortMode] = useState<ProjectSortMode>("default");
   const [openPanel, setOpenPanel] = useState<"notes" | "todos" | "brief" | "">("notes");
   const [quickNote, setQuickNote] = useState("");
@@ -194,37 +200,56 @@ export function Overview({
     () => new Map(snapshot.projects.map((p) => [p.id, p])),
     [snapshot.projects],
   );
+  const agents = useMemo(() => snapshot.agents.filter(agent => agent.installed), [snapshot.agents]);
+  const usage = useMemo(() => indexByProject(snapshot.projects, snapshot.usage ?? []), [snapshot.projects, snapshot.usage]);
+  const timings = useMemo(() => indexByProject(snapshot.projects, snapshot.timing ?? []), [snapshot.projects, snapshot.timing]);
+  const tasks = useMemo(() => todoIndex(snapshot.todos), [snapshot.todos]);
+  const counts = useMemo(() => {
+    const result = new Map<string, ReturnType<typeof tasks.get>>();
+    for (const project of snapshot.projects) {
+      result.set(project.id, tasks.get(project.name) ?? (project.alias ? tasks.get(project.alias) : undefined));
+    }
+    return result;
+  }, [tasks, snapshot.projects]);
   const canDragRef = useRef(true);
-  canDragRef.current = !query.trim() && sortMode === "default";
+  canDragRef.current = !query.trim() && !agentFilter && status === "all" && sortMode === "default";
+  const assignAgent = async (project: ProjectView, executor: string) => {
+    setAssigning(project.id);
+    try {
+      await api.setProjectExecutor(project.id, executor || null);
+      await onRefresh();
+      onNotify("ok", `${project.alias || project.name} · 已更新执行 Agent`);
+    } catch (error) {
+      onNotify("error", String(error));
+    } finally {
+      setAssigning("");
+    }
+  };
   const orderedProjects = useMemo(() => {
     const base = (previewIds ?? projectIds)
       .map((id) => projectsById.get(id))
       .filter((p): p is ProjectView => Boolean(p));
     if (previewIds) return base;
     const needle = query.trim().toLowerCase();
-    const filtered = needle
-      ? base.filter((project) =>
-          [project.name, project.alias, project.path, project.note]
-            .filter((value): value is string => Boolean(value))
-            .some((value) => value.toLowerCase().includes(needle)),
-        )
-      : base;
+    const list = base.filter(project => {
+      if (!usesAgent(project, agentFilter)) return false;
+      if (status === "unassigned" && project.executorAgent) return false;
+      if ((status === "running" || status === "failed") && !counts.get(project.id)?.[status]) return false;
+      return !needle || [project.name, project.alias, project.path, project.note]
+        .some(value => value?.toLowerCase().includes(needle));
+    });
     const recent = readRecentProjects();
-    const list = [...filtered];
     if (sortMode === "default") {
       list.sort((a, b) => recentRank(a.id, recent) - recentRank(b.id, recent));
     } else if (sortMode === "tokens") {
       list.sort(
         (a, b) =>
-          ((snapshot.usage ?? []).find((u) => u.projectId === b.id)?.totalTokens ??
-            b.tokens) -
-          ((snapshot.usage ?? []).find((u) => u.projectId === a.id)?.totalTokens ??
-            a.tokens),
+          (usage.get(b.id)?.totalTokens ?? b.tokens) - (usage.get(a.id)?.totalTokens ?? a.tokens),
       );
     } else if (sortMode === "time") {
       list.sort((a, b) => {
         const time = (project: ProjectView) => {
-          const timing = (snapshot.timing ?? []).find((t) => t.projectId === project.id);
+          const timing = timings.get(project.id);
           return (
             timing?.todayMinutes ||
             timing?.sessionMinutes ||
@@ -239,7 +264,7 @@ export function Overview({
       list.sort((a, b) => b.entryCount - a.entryCount);
     }
     return list;
-  }, [previewIds, projectIds, projectsById, query, sortMode, snapshot.usage, snapshot.timing]);
+  }, [previewIds, projectIds, projectsById, query, sortMode, usage, timings, status, agentFilter, counts]);
 
   // FLIP：重排后先量新位置，再用上一次的可见位置倒推位移，平滑滑过去。
   useLayoutEffect(() => {
@@ -661,7 +686,8 @@ export function Overview({
     };
   }, []);
 
-  const entriesDesc = [...snapshot.entries].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  const entriesDesc = useMemo(() => [...snapshot.entries].sort((left, right) =>
+    Date.parse(right.timestamp) - Date.parse(left.timestamp)), [snapshot.entries]);
   const recent = entriesDesc.slice(0, 4);
   const quickNotes = entriesDesc.filter((entry) => entry.kind === "quick_note").slice(0, 6);
 
@@ -765,7 +791,7 @@ export function Overview({
       <div className="overview-board">
         <section className="overview-main">
           <div className="stat-strip">
-            <div className="stat-seg">
+            <button className="stat-seg stat-seg-btn" onClick={() => onNavigate("projects")}>
               <span className="stat-seg-icon">
                 <Waypoints size={14} />
               </span>
@@ -777,23 +803,23 @@ export function Overview({
               <span className="stat-seg-foot">
                 <span className="dot ok" /> {guarded} 个守卫已安装
               </span>
-            </div>
-            <div className="stat-seg">
+            </button>
+            <button className="stat-seg stat-seg-btn" onClick={() => setHistoryOpen(true)}>
               <span className="stat-seg-icon">
                 <BookOpen size={14} />
               </span>
               <span className="stat-label">累计记录</span>
               <span className="stat-num">{snapshot.stats.totalEntries}</span>
-              <span className="stat-seg-foot">{updatedFoot}</span>
-            </div>
-            <div className="stat-seg">
+              <span className="stat-seg-foot" title={updatedFoot}>近 7 天新增 {snapshot.stats.entriesLast7d} 条</span>
+            </button>
+            <button className="stat-seg stat-seg-btn" onClick={() => onNavigate("usage")}>
               <span className="stat-seg-icon">
-                <TrendingUp size={14} />
+                <Coins size={14} />
               </span>
-              <span className="stat-label">近 7 天新增</span>
-              <span className="stat-num">{snapshot.stats.entriesLast7d}</span>
-              <span className="stat-seg-foot">Agent 自动记账 + 手动速记</span>
-            </div>
+              <span className="stat-label">Token 用量</span>
+              <span className="stat-num">{fmtTokens((snapshot.usage ?? []).reduce((sum, item) => sum + item.totalTokens, 0))}</span>
+              <span className="stat-seg-foot">查看成本与用量 →</span>
+            </button>
             <div className="stat-seg">
               <span className="stat-seg-icon">
                 <Clock3 size={14} />
@@ -817,14 +843,20 @@ export function Overview({
             onQuery={setQuery}
             sortMode={sortMode}
             onSortMode={setSortMode}
-            showAgentFilter={false}
+            agents={agents}
+            agentFilter={agentFilter}
+            onAgentFilter={setAgentFilter}
             onOpenPath={onOpenPath}
           />
 
           <div className="section-head">
             <h2>
-              项目账本 <span className="count">{orderedProjects.length}</span>
+              项目 <span className="count">{orderedProjects.length}</span>
             </h2>
+            <div className="project-status-tabs">
+              {([["all", "全部"], ["running", "执行中"], ["failed", "有失败"], ["unassigned", "自动分配"]] as const)
+                .map(([key, label]) => <button key={key} aria-pressed={status === key} onClick={() => setStatus(key)}>{label}</button>)}
+            </div>
             <button className="btn sm" onClick={onAddProject}>
               <FolderPlus size={12} /> 添加项目
             </button>
@@ -869,6 +901,10 @@ export function Overview({
                 </button>
               </div>
             </div>
+          ) : orderedProjects.length === 0 ? (
+            <div className="empty"><h3>没有匹配的项目</h3>
+              <button className="btn" onClick={() => { setQuery(""); setAgentFilter(""); setStatus("all"); }}>清除筛选</button>
+            </div>
           ) : (
             <div
               className="project-grid"
@@ -884,33 +920,15 @@ export function Overview({
                 <ProjectCard
                   key={p.id}
                   project={p}
-                  usage={(() => {
-                    const sameName = snapshot.projects.filter(
-                      (item) => item.name === p.name,
-                    ).length;
-                    return (
-                      (snapshot.usage ?? []).find((item) => item.projectId === p.id) ??
-                      (sameName === 1
-                        ? (snapshot.usage ?? []).find(
-                            (item) => !item.projectId && item.project === p.name,
-                          )
-                        : undefined)
-                    );
-                  })()}
-                  timing={
-                    (snapshot.timing ?? []).find((item) => item.projectId === p.id) ??
-                    (snapshot.projects.filter((item) => item.name === p.name).length === 1
-                      ? (snapshot.timing ?? []).find(
-                          (item) => !item.projectId && item.project === p.name,
-                        )
-                      : undefined)
-                  }
+                  usage={usage.get(p.id)}
+                  timing={timings.get(p.id)}
                   dragging={dragId === p.id}
-                  todoCount={
-                    snapshot.todos.filter(
-                      (t) => t.status !== "done" && (t.project === p.name || t.project === p.alias),
-                    ).length
-                  }
+                  todoCount={counts.get(p.id)?.pending ?? 0}
+                  running={counts.get(p.id)?.running ?? 0}
+                  failed={counts.get(p.id)?.failed ?? 0}
+                  agents={agents}
+                  assigning={Boolean(assigning)}
+                  onAssign={agent => void assignAgent(p, agent)}
                   onOpen={() => onOpenProject(p.id)}
                   onOpenFolder={() => onOpenPath(p.path)}
                   onRename={() => onRenameProject(p)}
@@ -1018,7 +1036,7 @@ export function Overview({
                       <div className="quick-row-main">
                         <div className="quick-row-text">{todo.content}</div>
                         <div className="quick-row-meta">
-                          {todo.project} · {todo.status === "doing" ? "进行中" : "待开始"}
+                          {todo.project} · {todo.status === "doing" ? "进行中" : todo.status === "failed" ? "失败" : "待开始"}
                         </div>
                       </div>
                       <button
@@ -1083,6 +1101,7 @@ export function Overview({
             <h2>
               最近活动 <span className="count">{recent.length}</span>
             </h2>
+            <button className="btn ghost sm" onClick={() => setHistoryOpen(true)}>查看历程 →</button>
           </div>
           <div className="panel overview-recent">
             <div className="panel-body" style={{ paddingTop: 6, paddingBottom: 6 }}>
@@ -1091,6 +1110,7 @@ export function Overview({
           </div>
         </aside>
       </div>
+      {historyOpen && <ActivityHistory entries={entriesDesc} onClose={() => setHistoryOpen(false)} />}
     </div>
   );
 }

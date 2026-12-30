@@ -1376,6 +1376,79 @@ fn handle(mut request: tiny_http::Request) {
     dispatch(request, &method, &path, &auth, value);
 }
 
+struct RemoteTodoGuard(String);
+
+fn busy_todos() -> &'static Mutex<std::collections::HashSet<String>> {
+    static BUSY: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    BUSY.get_or_init(Default::default)
+}
+
+impl RemoteTodoGuard {
+    fn acquire(id: &str) -> Option<Self> {
+        busy_todos().lock().ok()?.insert(id.to_owned()).then(|| Self(id.to_owned()))
+    }
+}
+
+impl Drop for RemoteTodoGuard {
+    fn drop(&mut self) {
+        if let Ok(mut busy) = busy_todos().lock() {
+            busy.remove(&self.0);
+        }
+    }
+}
+
+fn current_control(start: bool, status: &str, updated: &str, expected: Option<&str>) -> bool {
+    status == (if start { "open" } else { "doing" }) && expected.is_none_or(|value| value == updated)
+}
+
+fn control_todo(value: &Value, start: bool) -> Result<Value, (u16, String)> {
+    crate::permissions::require(crate::permissions::Capability::Execute)
+        .map_err(|error| (403, error))?;
+    let id = value.get("todo_id").or_else(|| value.get("todoId"))
+        .and_then(Value::as_str).filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| (400, "缺少待办编号".to_string()))?;
+    let _guard = RemoteTodoGuard::acquire(id)
+        .ok_or_else(|| (409, "该待办正在处理，请稍后刷新".to_string()))?;
+    let todo = crate::todos::build(&ledger::load_entries()).into_iter()
+        .find(|todo| todo.id == id).ok_or_else(|| (404, "待办不存在".to_string()))?;
+    if !current_control(start, &todo.status, &todo.updated_at, value.get("expectedAt").and_then(Value::as_str)) {
+        return Err((409, "待办已变更，请刷新后重新确认".into()));
+    }
+    let outcome = if start {
+        let app = app_slot().get().cloned().ok_or_else(|| (503, "桌面端未就绪".to_string()))?;
+        let agent_id = value.get("agent_id").or_else(|| value.get("agentId"))
+            .and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()).map(str::to_string);
+        if projects::load_projects().iter().filter(|project| project.name == todo.project).count() > 1 {
+            return Err((409, "有同名项目，无法安全派单，请在电脑端确认".into()));
+        }
+        commands::run_todo_remote_agent(app, id.to_string(), agent_id)
+    } else {
+        commands::stop_todo_process(id)
+    };
+    let after = crate::todos::build(&ledger::load_entries()).into_iter().find(|item| item.id == id);
+    let action = if start { "派单" } else { "停止" };
+    let receipt = match &outcome {
+        Ok(_) if start => after.as_ref().map(|item| item.dispatch_stage.clone())
+            .filter(|stage| !stage.is_empty()).unwrap_or_else(|| "已提交，等待状态更新".into()),
+        Ok(message) => message.clone(),
+        Err(_) => "操作失败".to_string(),
+    };
+    let entry = crate::models::LedgerEntry {
+        kind: "remote_control".into(),
+        timestamp: paths::now_iso(),
+        project: todo.project,
+        agent: after.map(|item| item.dispatch_agent).filter(|name| !name.is_empty()).unwrap_or_else(|| "Log Trace".into()),
+        summary: format!("手机{action} · {receipt} · 待办 {id}"),
+        todo_id: id.to_string(),
+        status: if outcome.is_ok() { "ok" } else { "failed" }.into(),
+        ..Default::default()
+    };
+    commands::invalidate_snapshot_cache();
+    let recorded = ledger::append_entry(&entry).is_ok();
+    outcome.map(|message| json!({ "ok": true, "message": message, "receipt": receipt, "recorded": recorded }))
+        .map_err(|error| (500, error))
+}
+
 fn dispatch(
     request: tiny_http::Request,
     method: &str,
@@ -2234,59 +2307,14 @@ fn dispatch(
                 Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e.to_string() })),
             }
         }
-        ("POST", "/companion/v1/run") => {
+        ("POST", "/companion/v1/run" | "/companion/v1/stop") => {
             if !auth.allows("run") {
                 respond_json(request, 403, Some(auth), json!({ "error": "device cannot run todos" }));
                 return;
             }
-            let todo_id = value
-                .get("todo_id")
-                .or_else(|| value.get("todoId"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if todo_id.trim().is_empty() {
-                respond_json(request, 400, Some(auth), json!({ "error": "todo_id is required" }));
-                return;
-            }
-            let Some(app) = app_slot().get().cloned() else {
-                respond_json(request, 503, Some(auth), json!({ "error": "desktop is not ready" }));
-                return;
-            };
-            let agent_id = value
-                .get("agent_id")
-                .or_else(|| value.get("agentId"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            match commands::run_todo_remote_agent(app, todo_id.to_string(), agent_id) {
-                Ok(message) => {
-                    respond_json(request, 200, Some(auth), json!({ "ok": true, "message": message }))
-                }
-                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
-            }
-        }
-        ("POST", "/companion/v1/stop") => {
-            if !auth.allows("run") {
-                respond_json(request, 403, Some(auth), json!({ "error": "device cannot run todos" }));
-                return;
-            }
-            let todo_id = value
-                .get("todo_id")
-                .or_else(|| value.get("todoId"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if todo_id.trim().is_empty() {
-                respond_json(request, 400, Some(auth), json!({ "error": "todo_id is required" }));
-                return;
-            }
-            match crate::commands::stop_todo_process(todo_id) {
-                Ok(message) => respond_json(
-                    request,
-                    200,
-                    Some(auth),
-                    json!({ "ok": true, "message": message }),
-                ),
-                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            match control_todo(&value, path == "/companion/v1/run") {
+                Ok(result) => respond_json(request, 200, Some(auth), result),
+                Err((status, error)) => respond_json(request, status, Some(auth), json!({ "error": error })),
             }
         }
         ("POST", "/companion/v1/todo/status") => {
@@ -2675,6 +2703,19 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_controls_reject_stale_and_concurrent_requests() {
+        assert!(current_control(true, "open", "1", Some("1")));
+        assert!(current_control(false, "doing", "2", None));
+        assert!(!current_control(false, "doing", "2", Some("1")));
+        assert!(!current_control(true, "doing", "2", None));
+        assert!(!current_control(false, "done", "3", None));
+        let guard = RemoteTodoGuard::acquire("demo").unwrap();
+        assert!(RemoteTodoGuard::acquire("demo").is_none());
+        drop(guard);
+        assert!(RemoteTodoGuard::acquire("demo").is_some());
+    }
 
     fn ip(text: &str) -> std::net::Ipv4Addr {
         text.parse().unwrap()

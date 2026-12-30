@@ -1,6 +1,8 @@
-import { registerWidgetTaskHandler } from 'react-native-android-widget';
-import { widgetTaskHandler } from './src/widget/task-handler';
-
-registerWidgetTaskHandler(widgetTaskHandler);
-
+import { Platform } from 'react-native';
 import 'expo-router/entry';
+
+if (Platform.OS === 'android') {
+  const { registerWidgetTaskHandler } = require('react-native-android-widget');
+  const { widgetTaskHandler } = require('./src/widget/task-handler');
+  registerWidgetTaskHandler(widgetTaskHandler);
+}

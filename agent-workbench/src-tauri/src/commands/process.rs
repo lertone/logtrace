@@ -159,11 +159,11 @@ pub fn stop_todo_process(todo_id: &str) -> Result<String, String> {
             }
         }
     }
-    let _ = todos::record_failure(todo_id, "进程被手动终止，未回写完成");
+    todos::record_failure(todo_id, if killed { "进程被手动终止，未回写完成" } else { "已标记失败，未确认进程终止" })?;
     Ok(if killed {
         "已终止进程树并标记待办失败".to_string()
     } else {
-        "未找到运行中的进程；已标记待办失败".to_string()
+        "已标记失败，未确认进程终止，请在电脑上检查".to_string()
     })
 }
 

@@ -213,6 +213,25 @@ pub struct UsageReport {
     pub projects: Vec<ProjectUsage>,
     pub providers: Vec<String>,
     pub models: Vec<String>,
+    pub costs: Vec<CostGroup>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CostGroup {
+    pub project: String,
+    pub project_id: String,
+    pub agent: String,
+    pub provider: String,
+    pub model: String,
+    pub calls: usize,
+    pub unmetered: usize,
+    pub input: i64,
+    pub output: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+    pub cached_input: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

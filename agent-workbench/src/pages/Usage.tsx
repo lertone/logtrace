@@ -13,6 +13,8 @@ import { Clock3, Coins, FolderOpen } from "lucide-react";
 import type { ProjectUsage, Snapshot, UsageReport } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
+import { CostPanel } from "../components/CostPanel";
+import { indexByProject } from "../lib/project-index";
 import { fmtDuration, fmtTokens, timeAgo } from "../lib/format";
 
 type DayRow = {
@@ -56,29 +58,7 @@ function heatLevel(value: number, max: number): number {
   return 5;
 }
 
-/**
- * Attribute a usage row to a registered project. Ids are authoritative; a
- * name match is only accepted when the name is unique, because two projects
- * can share a folder name (two "new-chat" directories) and would otherwise
- * both display the same native session total.
- */
-function usageForProject(
-  project: { id: string; name: string },
-  usage: ProjectUsage[],
-  projects: { name: string }[],
-) {
-  const byId = usage.find((row) => row.projectId && row.projectId === project.id);
-  if (byId) return byId;
-  if (projects.filter((item) => item.name === project.name).length !== 1) return undefined;
-  return usage.find((row) => !row.projectId && row.project === project.name);
-}
-
-function projectTokens(
-  project: { id: string; name: string; tokens: number },
-  usage: ProjectUsage[],
-  projects: { name: string }[],
-) {
-  const item = usageForProject(project, usage, projects);
+function projectTokens(item?: ProjectUsage) {
   if (item && item.totalTokens > 0) {
     const gateway = item.gatewayTokens ?? item.totalTokens;
     const native = item.nativeTokens ?? 0;
@@ -89,9 +69,6 @@ function projectTokens(
         | "原生"
         | "混合",
     };
-  }
-  if (project.tokens > 0) {
-    return { tokens: project.tokens, source: "本地" as const };
   }
   return { tokens: 0, source: "—" as const };
 }
@@ -114,26 +91,39 @@ export function Usage({
   const [providerFilter, setProviderFilter] = useState("");
   const [modelFilter, setModelFilter] = useState("");
   const [report, setReport] = useState<UsageReport | null>(null);
+  const [reportError, setReportError] = useState("");
+  const [retry, setRetry] = useState(0);
   // 调用明细可能上千条，默认折叠；否则会把「按项目」等真正要看的模块顶到很下面。
   const [showCalls, setShowCalls] = useState(false);
 
+  useEffect(() => { setReport(null); }, [rangeDays, providerFilter, modelFilter]);
   useEffect(() => {
     let alive = true;
+    setReportError("");
     api
       .usageReport(rangeDays, providerFilter, modelFilter)
       .then((next) => {
         if (alive) setReport(next);
       })
-      .catch(() => {});
+      .catch(error => {
+        if (alive) {
+          setReport(null);
+          setReportError(errText(error));
+        }
+      });
     return () => {
       alive = false;
     };
-  }, [rangeDays, providerFilter, modelFilter, snapshot.usage]);
+  }, [rangeDays, providerFilter, modelFilter, snapshot.usage, retry]);
 
-  const usage = report?.projects ?? snapshot.usage ?? [];
+  const usage = report?.projects ?? [];
   const gatewayCalls = snapshot.gatewayCalls ?? [];
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - rangeDays + 1);
   const filteredCalls = gatewayCalls.filter(
     (call) =>
+      (!rangeDays || Date.parse(call.timestamp) >= start.getTime()) &&
       (!providerFilter || call.provider === providerFilter) &&
       (!modelFilter || call.model === modelFilter),
   );
@@ -141,6 +131,8 @@ export function Usage({
   const modelLabel = (call: { model: string; provider: string }) =>
     call.model && call.model !== "unknown" ? call.model : call.provider || "未知模型";
   const timing = snapshot.timing ?? [];
+  const usageIndex = useMemo(() => indexByProject(snapshot.projects, usage), [snapshot.projects, usage]);
+  const timingIndex = useMemo(() => indexByProject(snapshot.projects, timing), [snapshot.projects, timing]);
   const isLight = document.documentElement.dataset.theme === "light";
   const totalTokens = usage.reduce((sum, item) => sum + item.totalTokens, 0);
   const totalCalls = usage.reduce((sum, item) => sum + item.calls, 0);
@@ -162,7 +154,7 @@ export function Usage({
   const modelOptions = report?.models ?? [];
   const localTotal = snapshot.projects.reduce((sum, project) => sum + project.tokens, 0);
   const gatewayOn = snapshot.config.gatewayEnabled;
-  const doneTodos = snapshot.todos.filter((todo) => todo.status === "done");
+  const doneTodos = useMemo(() => snapshot.todos.filter(todo => todo.status === "done"), [snapshot.todos]);
   const timingWithData = timing.filter((item) => item.doneTodos > 0);
   const overallAvg = timingWithData.length
     ? Math.round(
@@ -181,10 +173,10 @@ export function Usage({
       snapshot.projects
         .map((project) => ({
           project,
-          ...projectTokens(project, usage, snapshot.projects),
+          ...projectTokens(usageIndex.get(project.id)),
         }))
         .sort((a, b) => b.tokens - a.tokens),
-    [snapshot.projects, usage],
+    [snapshot.projects, usageIndex],
   );
   const rankedMax = Math.max(1, ...ranked.map((row) => row.tokens));
   const totalMeasured = ranked.reduce((sum, row) => sum + row.tokens, 0);
@@ -233,13 +225,9 @@ export function Usage({
           snapshot.projects.find(
             (item) => item.name === todo.project || item.alias === todo.project,
           ) ?? snapshot.projects.find((item) => item.id === todo.project);
-        const timingItem = timing.find(
-          (item) =>
-            (project && (item.projectId === project.id || item.project === project.name)) ||
-            item.project === todo.project,
-        );
+        const timingItem = project && timingIndex.get(project.id);
         const measured = project
-          ? projectTokens(project, usage, snapshot.projects)
+          ? projectTokens(usageIndex.get(project.id))
           : { tokens: 0, source: "—" as const };
         const doneCount = Math.max(0, timingItem?.doneTodos ?? 0);
         const estTokens = doneCount > 0 ? Math.round(measured.tokens / doneCount) : 0;
@@ -260,7 +248,7 @@ export function Usage({
         };
       })
       .sort((a, b) => b.todo.updatedAt.localeCompare(a.todo.updatedAt));
-  }, [doneTodos, snapshot.projects, snapshot.taskUsage, timing, usage]);
+  }, [doneTodos, snapshot.projects, snapshot.taskUsage, timingIndex, usageIndex]);
 
   const timedRows = doneRows.filter((row) => row.minutes > 0);
   const avgTaskMinutes = timedRows.length
@@ -404,7 +392,7 @@ export function Usage({
               </button>
             ))}
           </div>
-          <select
+          <select aria-label="供应商筛选"
             value={providerFilter}
             onChange={(e) => setProviderFilter(e.target.value)}
           >
@@ -415,7 +403,7 @@ export function Usage({
               </option>
             ))}
           </select>
-          <select
+          <select aria-label="模型筛选"
             value={modelFilter}
             onChange={(e) => setModelFilter(e.target.value)}
           >
@@ -432,11 +420,16 @@ export function Usage({
             </span>
           )}
         </div>
+        {report ? <CostPanel report={report} projects={snapshot.projects} /> : reportError ? (
+          <div className="error-banner" role="alert">无法读取用量：{reportError}
+            <button className="btn sm" onClick={() => setRetry(value => value + 1)}>重试</button>
+          </div>
+        ) : <p role="status">正在计算用量…</p>}
         <div className="usage-insight-grid">
           <section className="chart-card usage-panel">
             <div className="usage-panel-head">
               <h3>Token 活动方阵</h3>
-              <span>近 30 天 · {activeDays} 天有消耗</span>
+              <span>近 {rangeDays || 90} 天 · {activeDays} 天有消耗</span>
             </div>
             {!hasGatewayDaily ? (
               <div className="usage-empty-note">
@@ -537,7 +530,6 @@ export function Usage({
                     </span>
                     <span className="usage-rank-value">
                       {fmtTokens(row.tokens)}
-                      {row.source === "本地" ? <em>本地</em> : null}
                       {row.source === "原生" ? <em>原生</em> : null}
                       {row.source === "混合" ? <em>混合</em> : null}
                     </span>
@@ -695,14 +687,12 @@ export function Usage({
             {snapshot.projects
               .filter((project) => {
                 if (agentFilter === "all") return true;
-                const item = usageForProject(project, usage, snapshot.projects);
+                const item = usageIndex.get(project.id);
                 return !!item?.agents.some((agent) => agent.agent === agentFilter);
               })
               .map((project) => {
-              const usageItem = usageForProject(project, usage, snapshot.projects);
-              const timingItem = timing.find(
-                (item) => item.projectId === project.id || item.project === project.name,
-              );
+              const usageItem = usageIndex.get(project.id);
+              const timingItem = timingIndex.get(project.id);
               const nativeCalls = usageItem?.nativeCalls ?? 0;
               const gatewayCalls = Math.max(0, (usageItem?.calls ?? 0) - nativeCalls);
               const sourceLine =
@@ -718,9 +708,7 @@ export function Usage({
                         .map((agent) => `${agent.agent} ${fmtTokens(agent.tokens)}`)
                         .join(" / ") || "Agent 未知"
                     }`
-                  : project.tokens > 0
-                    ? `本地会话 ${fmtTokens(project.tokens)} tok · ${project.tokenSessions} 个会话（未经网关）`
-                    : "未经过网关，暂无 Token 数据";
+                  : "当前筛选范围内暂无 Token 数据";
               const measuredMinutes = timingItem
                 ? timingItem.sessionMinutes || timingItem.ledgerMinutes || 0
                 : 0;
@@ -746,9 +734,7 @@ export function Usage({
               const tokenDisplay =
                 usageItem && usageItem.totalTokens > 0
                   ? fmtTokens(usageItem.totalTokens)
-                  : project.tokens > 0
-                    ? `本地 ${fmtTokens(project.tokens)}`
-                    : "—";
+                  : "—";
               const lastActivity = usageItem?.lastAt || timingItem?.lastSessionAt || "";
               const hasSeries = (usageItem?.series?.length ?? 0) > 0;
 
@@ -763,13 +749,6 @@ export function Usage({
                       {usageItem && usageItem.totalTokens > 0 ? (
                         <span className="chip violet">
                           <Coins size={11} /> {fmtTokens(usageItem.totalTokens)} tok
-                        </span>
-                      ) : project.tokens > 0 ? (
-                        <span
-                          className="chip muted"
-                          title={`来自 ${project.tokenSessions} 个本地会话，未经网关，仅供参考`}
-                        >
-                          <Coins size={11} /> 本地 {fmtTokens(project.tokens)} tok
                         </span>
                       ) : (
                         <span className="chip muted">
@@ -853,7 +832,7 @@ export function Usage({
                   </div>
                   {hasSeries && (
                     <div className="usage-card-chart">
-                      <span className="usage-chart-label">近 30 天</span>
+                      <span className="usage-chart-label">近 {Math.min(rangeDays || 90, 30)} 天</span>
                       <div className="usage-mini-bars">
                         {(usageItem?.series ?? []).slice(-30).map((point) => {
                           const max = Math.max(

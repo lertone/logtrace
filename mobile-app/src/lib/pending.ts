@@ -22,8 +22,6 @@ export type PendingAction = { id: string; at: number } & (
   | { kind: 'note_status'; noteId: string; done: boolean }
   | { kind: 'note_edit'; noteId: string; content: string }
   | { kind: 'todo_status'; todoId: string; status: TodoStatus }
-  | { kind: 'run'; todoId: string; agentId?: string }
-  | { kind: 'stop'; todoId: string }
   | { kind: 'delete_entry'; entryId: string }
   /// 人设与技能：离线编辑先落本地，联网后按顺序回放。
   | { kind: 'persona_assign'; agentId: string; poolId: string | null }
@@ -59,7 +57,8 @@ export function sanitizePending(list: PendingAction[]): PendingAction[] {
     if (action.kind === 'note_status' || action.kind === 'note_edit') {
       return !isLocalId(action.noteId) || localCaptures.has(action.noteId);
     }
-    if (action.kind === 'todo_status' || action.kind === 'run' || action.kind === 'stop') {
+    if (['run', 'stop'].includes(action.kind)) return false;
+    if (action.kind === 'todo_status') {
       return !isLocalId(action.todoId) || localCaptures.has(action.todoId);
     }
     if (action.kind === 'delete_entry') {
@@ -116,7 +115,7 @@ export function mergePendingActions(
             (action.kind === 'capture' && action.localId === target) ||
             ((action.kind === 'note_status' || action.kind === 'note_edit') &&
               action.noteId === target) ||
-            ((action.kind === 'todo_status' || action.kind === 'run' || action.kind === 'stop') &&
+            (action.kind === 'todo_status' &&
               action.todoId === target)
           ),
       ),
@@ -282,10 +281,6 @@ export function applyPendingToSnapshot(snapshot: Snapshot, pending: PendingActio
   for (const action of pending) {
     if (action.kind === 'todo_status') {
       todoStatus.set(action.todoId, { status: action.status, at: action.at });
-    } else if (action.kind === 'stop') {
-      todoStatus.set(action.todoId, { status: 'failed', at: action.at });
-    } else if (action.kind === 'run') {
-      todoStatus.set(action.todoId, { status: 'doing', at: action.at });
     }
   }
   todos = [...localTodos, ...todos].map((todo) => {

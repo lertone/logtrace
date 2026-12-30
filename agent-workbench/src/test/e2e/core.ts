@@ -55,8 +55,48 @@ const snapshot = {
   gatewayHijack: { enabled: false, files: [], entries: 0 },
 };
 
-export async function invoke<T = unknown>(command: string): Promise<T> {
-  if (command === "get_snapshot") return snapshot as T;
+const records = [
+  ["Log Trace", "claude-code", "Claude Code", "完成远程派单回执与待办同步", "doing"],
+  ["Atlas API", "codex", "Codex", "核对请求缓存和模型用量归属", "failed"],
+  ["Orbit Web", "", "Claude Code", "调整项目列表在平板上的布局", "open"],
+  ["Cloud Notes", "codex", "Codex", "离线速记合并已完成", "done"],
+];
+const projects = records.map(([name, executorAgent, lastAgent, lastSummary], index) => ({
+  id: `project-${index}`, name, path: `/workspace/${name}`, executorAgent, lastAgent, lastSummary,
+  agents: [], injected: [], agentHints: [], isGit: true, branch: "main", currentVersion: `v0.${index + 1}.0`,
+  entryCount: 48 - index * 6, tokens: 0, guardInstalled: index !== 1, dirty: index === 0,
+}));
+const entries = projects.map((project, index) => ({
+  id: `entry-${index}`, project: project.name, agent: project.lastAgent,
+  kind: index === 0 ? "remote_control" : "agent_record", summary: index === 0 ? "手机派单 · 已启动（终端） · 待办 0001" : project.lastSummary,
+  timestamp: new Date(Date.now() - index * 600000).toISOString(),
+}));
+const costs = projects.map((project, index) => ({
+  project: project.name, projectId: project.id, agent: project.lastAgent, provider: "example.test", model: "Demo-1",
+  input: (4 - index) * 100000, output: (4 - index) * 10000, calls: 4 - index, unmetered: 0,
+  cacheRead: 0, cacheWrite: 0, cachedInput: 0,
+}));
+const usage = costs.map(group => ({
+  ...group, totalTokens: group.input + group.output, gatewayTokens: group.input + group.output, unobservedCalls: 0,
+  agents: [{ agent: group.agent, tokens: group.input + group.output, calls: group.calls }],
+  series: [{ date: new Date().toISOString().slice(0, 10), tokens: group.input + group.output, calls: group.calls }],
+}));
+const demo = new URLSearchParams(location.search).has("workspace");
+
+export async function invoke<T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (command === "get_snapshot") return (demo ? structuredClone({
+    ...snapshot, projects, entries, usage,
+    stats: { ...snapshot.stats, totalProjects: 4, installedAgents: 2, totalEntries: 156, entriesLast7d: 25, todayMinutes: 103 },
+    agents: records.slice(0, 2).map(([, id, name]) => ({ id, name, installed: true })),
+    todos: records.map(([project, , , content, status], index) => ({ id: `todo-${index}`, project, content, status, updatedAt: entries[index].timestamp })),
+  }) : snapshot) as T;
+  if (command === "set_project_executor" && demo) {
+    const project = projects.find(item => item.id === args?.projectId);
+    if (project) project.executorAgent = String(args?.agentId ?? "");
+    return undefined as T;
+  }
+  if (command === "usage_report" && demo) return { projects: usage, providers: ["example.test"], models: ["Demo-1"], costs, truncated: false } as T;
+  if (command === "search_project_files") return [] as T;
   if (command === "get_permissions") {
     return {
       read: true,
@@ -134,7 +174,7 @@ export async function invoke<T = unknown>(command: string): Promise<T> {
   if (command === "send_session_message") return "run-demo" as T;
   if (command === "stop_session_chat") return null as T;
   if (command === "list_history") return [] as T;
-  if (command === "get_usage_report") return [] as T;
+  if (command === "usage_report") return { projects: [], providers: [], models: [], costs: [], truncated: false } as T;
   if (command === "list_skills") return [] as T;
   if (command === "list_persona_pools") return [] as T;
   if (command === "companion_devices") return [] as T;

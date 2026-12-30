@@ -100,6 +100,23 @@ export interface UsageReport {
   projects: ProjectUsage[];
   providers: string[];
   models: string[];
+  costs: CostGroup[];
+  truncated: boolean;
+}
+
+export interface CostGroup {
+  project: string;
+  projectId: string;
+  agent: string;
+  provider: string;
+  model: string;
+  calls: number;
+  unmetered: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cachedInput: number;
 }
 
 export interface ProjectUsage {
