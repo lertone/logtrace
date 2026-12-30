@@ -68,7 +68,24 @@ pub fn update_todo(id: String, status: String, content: Option<String>) -> Resul
 #[tauri::command]
 pub fn set_project_executor(project_id: String, agent_id: Option<String>) -> Result<(), String> {
     crate::permissions::require(crate::permissions::Capability::Manage)?;
-    projects::set_executor(&project_id, agent_id.as_deref().unwrap_or(""))
+    let project = projects::get_project(&project_id).ok_or("项目不存在")?;
+    let agent = agent_id.as_deref().unwrap_or("").trim();
+    if project.executor_agent == agent {
+        return Ok(());
+    }
+    projects::set_executor(&project_id, agent)?;
+    invalidate_snapshot_cache();
+    let label = if agent.is_empty() { "自动分配" } else { agent };
+    ledger::append_entry(&LedgerEntry {
+        kind: "executor_change".into(),
+        project: project.name,
+        timestamp: paths::now_iso(),
+        agent: "Log Trace".into(),
+        summary: format!("执行 Agent：{} → {label}", if project.executor_agent.is_empty() {
+            "自动分配"
+        } else { &project.executor_agent }),
+        ..Default::default()
+    }).map(|_| ()).map_err(|error| format!("设置已保存，但历程写入失败：{error}"))
 }
 
 #[tauri::command]

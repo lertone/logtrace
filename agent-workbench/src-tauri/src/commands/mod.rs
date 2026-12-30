@@ -1454,7 +1454,7 @@ fn run_todo_inner(
         // 非 Windows 启动脚本需要的环境变量：只注入当前进程里还没设置的那些，
         // 避免覆盖用户自己的 Base URL。
         let mut posix_env: Vec<(String, String)> = Vec::new();
-        if let Some((openai, anthropic)) = crate::gateway::agent_env(&project.name) {
+        if let Some((openai, anthropic)) = crate::gateway::agent_env(&project) {
             for (key, value) in [
                 ("OPENAI_BASE_URL", openai.clone()),
                 ("OPENAI_API_BASE", openai),
@@ -1515,7 +1515,7 @@ fn run_todo_inner(
                 id = todo_id.replace('\'', "''"),
                 project = project.name.replace('\'', "''"),
             );
-            if let Some((openai, anthropic)) = crate::gateway::agent_env(&project.name) {
+            if let Some((openai, anthropic)) = crate::gateway::agent_env(&project) {
                 // Keep the user's own base URL; the local gateway is only a default.
                 for (key, value) in [
                     ("OPENAI_BASE_URL", openai.clone()),
@@ -2135,12 +2135,14 @@ pub fn relax_data_acl() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn usage_report(
+pub async fn usage_report(
     days: i64,
     provider: String,
     model: String,
-) -> crate::models::UsageReport {
-    crate::usage::report(days, &provider, &model)
+) -> Result<crate::models::UsageReport, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::usage::report(days, &provider, &model))
+        .await
+        .map_err(|error| format!("用量统计失败：{error}"))
 }
 
 #[tauri::command]
