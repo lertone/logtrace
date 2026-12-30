@@ -164,10 +164,22 @@ function HostTodos() {
               <Text style={[styles.eyebrow, { color: palette.muted }]}>TODOS</Text>
               <Text style={[styles.title, { color: palette.text }]}>待办</Text>
               <Text style={[styles.subtitle, { color: palette.muted }]}>
-                {counts.doing} 进行中 · {counts.open} 未开始 · {counts.done} 已完成
+                {counts.doing} 进行中 · {counts.open} 未开始 · {counts.failed} 失败 · {counts.done} 已完成
               </Text>
             </View>
             <ConversationsButton />
+          </View>
+          <View style={[styles.control, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+            <View style={styles.controlHead}>
+              <Ionicons name="desktop-outline" size={16} color={online ? palette.ok : palette.warn} />
+              <Text numberOfLines={1} style={{ color: palette.text, flex: 1, fontWeight: '600' }}>
+                {hostName} · {online ? '在线' : '离线'}
+              </Text>
+              <Btn small variant="ghost" title={syncing ? '同步中' : '刷新'} disabled={syncing || !api} onPress={() => void refresh()} />
+            </View>
+            <Text style={{ color: palette.muted, fontSize: 12, lineHeight: 18 }}>
+              {online ? receipt || '远程启停以电脑回执为准。' : '离线可编辑待办，启停指令不会排队执行。'}
+            </Text>
           </View>
           {!online && pending.length > 0 ? (
             <Text style={{ color: palette.warn, fontSize: 10.5, marginTop: 6 }}>
@@ -245,7 +257,7 @@ function HostTodos() {
               return (
                 <Pressable
                   key={item.key}
-                  onPress={() => setFilter(item.key)}
+                  onPress={() => { setFilter(item.key); setLimit(40); }}
                   style={[
                     styles.filter,
                     {
@@ -276,7 +288,7 @@ function HostTodos() {
             />
           ) : (
             <View style={{ gap: 9 }}>
-              {todos.map((todo) => (
+              {todos.slice(0, limit).map((todo) => (
                 <Card key={todo.id} style={{ gap: 9 }}>
                   <View style={styles.todoHead}>
                     <View
@@ -374,14 +386,17 @@ function HostTodos() {
                       {timeAgo(todo.updatedAt)}
                     </Text>
                   </View>
+                  {todo.status === 'failed' && Boolean(todo.lastError) && (
+                    <Text numberOfLines={3} style={{ color: palette.danger, fontSize: 12 }}>{todo.lastError}</Text>
+                  )}
                   <View style={styles.actions}>
                     {todo.status === 'open' && (
                       <>
                         <Btn
-                          title="开始"
+                          title={busyId === todo.id ? '确认中…' : '开始'}
                           icon="play"
                           small
-                          disabled={busyId === todo.id || todo.ready === false}
+                          disabled={Boolean(busyId) || !online || todo.ready === false || todo.id.startsWith('local-')}
                           onPress={() => confirmRun(todo)}
                         />
                         <Btn
@@ -389,7 +404,7 @@ function HostTodos() {
                           icon="checkmark"
                           small
                           variant="ghost"
-                          disabled={busyId === todo.id}
+                          disabled={Boolean(busyId)}
                           onPress={() => runAction(todo, 'done')}
                         />
                       </>
@@ -400,16 +415,16 @@ function HostTodos() {
                           title="完成"
                           icon="checkmark"
                           small
-                          disabled={busyId === todo.id}
+                          disabled={Boolean(busyId)}
                           onPress={() => runAction(todo, 'done')}
                         />
                         <Btn
-                          title="停止"
+                          title={busyId === todo.id ? '确认中…' : '停止'}
                           icon="stop"
                           small
                           variant="danger"
-                          disabled={busyId === todo.id}
-                          onPress={() => confirmStop(todo)}
+                          disabled={Boolean(busyId) || !online}
+                          onPress={() => setStopPick(todo)}
                         />
                       </>
                     )}
@@ -419,27 +434,45 @@ function HostTodos() {
                         icon="refresh"
                         small
                         variant="ghost"
-                        disabled={busyId === todo.id}
+                        disabled={Boolean(busyId)}
                         onPress={() => runAction(todo, 'open')}
                       />
                     )}
                   </View>
                 </Card>
               ))}
+              {todos.length > limit && <Btn variant="ghost" title={`加载更多 · 还有 ${todos.length - limit} 条`} onPress={() => setLimit(limit + 40)} />}
             </View>
           )}
         </View>
       </Screen>
 
+      <Sheet visible={Boolean(stopPick)} onClose={() => setStopPick(null)} title="停止待办">
+        <Text style={{ color: palette.text }} numberOfLines={3}>{stopPick?.project} · {stopPick?.content}</Text>
+        <Text style={{ color: palette.muted, marginVertical: 14 }}>
+          将尝试在{hostName}上终止任务并标记失败。若未确认终止，请在电脑上检查。
+        </Text>
+        <View style={styles.actions}>
+          <Btn title="取消" variant="ghost" onPress={() => setStopPick(null)} />
+          <Btn title="请求停止" variant="danger" disabled={!online || Boolean(busyId)} onPress={() => {
+            setStopPick(null);
+            if (stopPick) void runAction(stopPick, 'stop');
+          }} />
+        </View>
+      </Sheet>
       <Sheet
         visible={Boolean(agentPick)}
         onClose={() => setAgentPick(null)}
-        title="选择执行 Agent"
+        title={`${hostName} · 选择执行 Agent`}
       >
         <Text style={{ color: palette.muted, fontSize: 11.5, lineHeight: 17, marginBottom: 6 }}>
-          {agentPick?.content || ''}
+          {agentPick?.project} · {agentPick?.content || ''}
         </Text>
         <ScrollView style={{ maxHeight: 400 }} contentContainerStyle={{ paddingBottom: 12 }}>
+          {Boolean(agentId) && installedAgents.some(agent => agent.id === agentId) && (
+            <Btn title={`用 ${installedAgents.find(agent => agent.id === agentId)?.name} 执行`}
+              disabled={!online || Boolean(busyId)} onPress={() => startWithAgent(agentId)} />
+          )}
           <Pressable
             onPress={() => startWithAgent('')}
             style={[styles.pickRow, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border }]}
@@ -453,14 +486,13 @@ function HostTodos() {
             </View>
             <Ionicons name="chevron-forward" size={15} color={palette.faint} />
           </Pressable>
-          {installedAgents.map((agent) => (
+          {installedAgents.filter(agent => agent.id !== agentId).map((agent) => (
             <Pressable key={agent.id} onPress={() => startWithAgent(agent.id)} style={styles.pickRow}>
               <AgentBadge id={agent.id} name={agent.name} size={18} />
               <View style={{ flex: 1 }}>
                 <Text style={[styles.pickName, { color: palette.text }]}>{agent.name}</Text>
                 <Text style={{ color: palette.faint, fontSize: 10.5 }}>
                   {agent.command ? 'CLI · 可直接执行' : 'IDE · 需在电脑上确认'}
-                  {agentId === agent.id ? ' · 已选为默认' : ''}
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={15} color={palette.faint} />
@@ -473,6 +505,8 @@ function HostTodos() {
 }
 
 const styles = StyleSheet.create({
+  control: { paddingHorizontal: 13, paddingVertical: 10, marginTop: 14, borderRadius: 14, borderWidth: 1, gap: 4 },
+  controlHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   attachments: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
@@ -493,7 +527,7 @@ const styles = StyleSheet.create({
   pickRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 12 },
   pickName: { fontSize: 13, fontWeight: '600' },
   filters: { flexDirection: 'row', gap: 7, marginTop: 14, marginBottom: 12, flexWrap: 'wrap' },
-  filter: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, borderWidth: 1 },
+  filter: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 7, paddingVertical: 9, borderRadius: radius.pill, borderWidth: 1 },
   todoHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
   statusDot: { width: 7, height: 7, borderRadius: 4, marginTop: 6 },
   todoText: { flex: 1, fontSize: 13.5, fontWeight: '600', lineHeight: 19 },
