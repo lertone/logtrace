@@ -1,7 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -24,19 +23,25 @@ import {
 import { statusLabel, timeAgo } from '../../lib/format';
 import { ConversationsButton } from '../../components/ConversationsDrawer';
 import { useApp } from '../../lib/store';
-import { radius, space } from '../../lib/theme';
+import { radius } from '../../lib/theme';
 import type { TodoStatus, TodoView } from '../../lib/types';
 
 const FILTERS: { key: 'all' | TodoStatus; label: string }[] = [
   { key: 'all', label: '全部' },
   { key: 'open', label: '未开始' },
   { key: 'doing', label: '进行中' },
+  { key: 'failed', label: '失败' },
   { key: 'done', label: '已完成' },
 ];
 
 export default function TodosScreen() {
+  const { activeHostId } = useApp();
+  return <HostTodos key={activeHostId} />;
+}
+
+function HostTodos() {
   const insets = useSafeAreaInsets();
-  const { snapshot, palette, api, syncing, refresh, online, pending, queueAction, patchSnapshot } =
+  const { snapshot, palette, api, syncing, refresh, online, pending, queueAction, patchSnapshot, hosts, activeHostId } =
     useApp();
   const { show } = useToast();
   const { open: openDetail } = useDetail();
@@ -44,6 +49,16 @@ export default function TodosScreen() {
   const [busyId, setBusyId] = useState('');
   const [agentId, setAgentId] = useState('');
   const [agentPick, setAgentPick] = useState<TodoView | null>(null);
+  const [stopPick, setStopPick] = useState<TodoView | null>(null);
+  const [limit, setLimit] = useState(40);
+  const [receipt, setReceipt] = useState('');
+  const controlling = useRef(false);
+  const mounted = useRef(false);
+  const hostName = hosts.find(host => host.id === activeHostId)?.name || '配对电脑';
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const installedAgents = useMemo(
     () => (snapshot?.agents ?? []).filter((agent) => agent.installed),
@@ -63,88 +78,67 @@ export default function TodosScreen() {
 
   if (!snapshot) return <Loading label="正在同步待办…" />;
 
-  const counts = {
-    open: snapshot.todos.filter((item) => item.status === 'open').length,
-    doing: snapshot.todos.filter((item) => item.status === 'doing').length,
-    done: snapshot.todos.filter((item) => item.status === 'done').length,
-  };
+  const counts = { open: 0, doing: 0, failed: 0, done: 0 };
+  for (const item of snapshot.todos) counts[item.status] += 1;
 
   const runAction = async (
     todo: TodoView,
     action: 'run' | 'stop' | 'done' | 'open',
     agent = '',
   ) => {
-    if (!api) return;
-    if (!online) {
-      const isLocal = todo.id.startsWith('local-todo-');
-      if (action === 'run') {
-        if (!isLocal) queueAction({ kind: 'run', todoId: todo.id, agentId: agent || undefined });
-        show(isLocal ? '这条待办还没同步，联网后才能执行' : '已记录，联网后自动执行', 'ok');
+    if (controlling.current || !mounted.current) return;
+    if (action === 'run' || action === 'stop') {
+      if (!api || !online || todo.id.startsWith('local-')) {
+        show('请连接电脑并同步待办后再试', 'error');
         return;
       }
-      const status = action === 'stop' ? 'failed' : action === 'done' ? 'done' : 'open';
-      patchSnapshot((current) => ({
-        ...current,
-        todos: current.todos.map((item) =>
-          item.id === todo.id ? { ...item, status, updatedAt: new Date().toISOString() } : item,
-        ),
-      }));
-      // 本地待办也照样入队：回放 capture 拿到真实 id 后会自动映射这条状态动作。
-      if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
-      else queueAction({ kind: 'todo_status', todoId: todo.id, status });
-      show('已离线记录，联网后同步', 'ok');
+      controlling.current = true;
+      setBusyId(todo.id);
+      setReceipt('正在等待电脑确认…');
+      try {
+        const result = action === 'run'
+          ? await api.runTodo(todo.id, agent || undefined, todo.updatedAt)
+          : await api.stopTodo(todo.id, todo.updatedAt);
+        if (!mounted.current) return;
+        if (!result?.ok) throw new Error('未收到有效回执，请刷新确认');
+        const message = result.receipt || result.message;
+        setReceipt(`${todo.project} · ${message}${result.recorded === false ? '（历程未写入）' : ''}`);
+        show(message, 'ok');
+      } catch (error) {
+        if (!mounted.current) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setReceipt(`${todo.project} · ${message}。请刷新确认状态，不会自动重发。`);
+        show(message, 'error');
+      } finally {
+        if (mounted.current) await refresh(true);
+        controlling.current = false;
+        setBusyId('');
+      }
       return;
     }
-    // 先改本地状态让触控立即有反馈，再后台通知电脑；失败时恢复原状态。
-    const optimisticStatus: TodoStatus =
-      action === 'run'
-        ? 'doing'
-        : action === 'stop'
-          ? 'failed'
-          : action === 'done'
-            ? 'done'
-            : 'open';
-    patchSnapshot((current) => ({
+    patchSnapshot(current => ({
       ...current,
-      todos: current.todos.map((item) =>
-        item.id === todo.id
-          ? { ...item, status: optimisticStatus, updatedAt: new Date().toISOString() }
-          : item,
-      ),
+      todos: current.todos.map(item => item.id === todo.id
+        ? { ...item, status: action, updatedAt: new Date().toISOString() } : item),
     }));
+    if (!api || !online || todo.id.startsWith('local-')) {
+      queueAction({ kind: 'todo_status', todoId: todo.id, status: action });
+      show('已记录，联网后同步', 'ok');
+      return;
+    }
     setBusyId(todo.id);
-    show(
-      action === 'run'
-        ? '已在电脑上启动'
-        : action === 'stop'
-          ? '已标记失败'
-          : action === 'done'
-            ? '已完成'
-            : '已重开',
-      'ok',
-    );
     try {
-      if (action === 'run') await api.runTodo(todo.id, agent || undefined);
-      if (action === 'stop') await api.stopTodo(todo.id);
-      if (action === 'done') await api.setTodoStatus(todo.id, 'done');
-      if (action === 'open') await api.setTodoStatus(todo.id, 'open');
+      await api.setTodoStatus(todo.id, action);
+      show(action === 'done' ? '已完成' : '已重开', 'ok');
       void refresh(true);
-    } catch (e) {
-      if (action !== 'run') {
-        // 断网瞬间（online 可能还没翻成 false）：保留本地状态并排队，联网后补发。
-        if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
-        else queueAction({ kind: 'todo_status', todoId: todo.id, status: optimisticStatus });
-        show('网络不稳定，已先记录，联网后自动同步', 'ok');
+    } catch (error) {
+      if (!mounted.current) return;
+      if (error instanceof Error && 'status' in error) {
+        show(error.message, 'error');
+        void refresh(true);
       } else {
-        patchSnapshot((current) => ({
-          ...current,
-          todos: current.todos.map((item) =>
-            item.id === todo.id
-              ? { ...item, status: todo.status, updatedAt: todo.updatedAt }
-              : item,
-          ),
-        }));
-        show(e instanceof Error ? e.message : String(e), 'error');
+        queueAction({ kind: 'todo_status', todoId: todo.id, status: action });
+        show('已记录，联网后同步', 'ok');
       }
     } finally {
       setBusyId('');
@@ -159,13 +153,6 @@ export default function TodosScreen() {
     const todo = agentPick;
     setAgentPick(null);
     if (todo) void runAction(todo, 'run', agent);
-  };
-
-  const confirmStop = (todo: TodoView) => {
-    Alert.alert('停止待办', '将把待办标记为失败；系统终端里的进程需要你在电脑上手动关闭。', [
-      { text: '取消', style: 'cancel' },
-      { text: '标记失败', style: 'destructive', onPress: () => runAction(todo, 'stop') },
-    ]);
   };
 
   return (
