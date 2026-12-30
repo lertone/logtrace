@@ -83,14 +83,18 @@ fn slug(value: &str) -> String {
     }
 }
 
-fn project_for(id: &str) -> Option<String> {
-    crate::projects::load_projects()
-        .into_iter()
-        .find(|p| slug(&p.id) == id || slug(&p.name) == id)
-        .map(|p| p.name)
+fn project_for(id: &str) -> Option<(String, String)> {
+    let projects = crate::projects::load_projects();
+    let mut matches = projects.iter().filter(|project| slug(&project.id) == id);
+    if let Some(project) = matches.next() {
+        return matches.next().is_none().then(|| (project.name.clone(), project.id.clone()));
+    }
+    let mut names = projects.iter().filter(|project| slug(&project.name) == id);
+    let project = names.next()?;
+    Some((project.name.clone(), if names.next().is_none() { project.id.clone() } else { String::new() }))
 }
 
-pub fn agent_env(project_name: &str) -> Option<(String, String)> {
+pub fn agent_env(project: &crate::models::Project) -> Option<(String, String)> {
     if !RUNNING.load(Ordering::Relaxed) {
         return None;
     }
@@ -98,9 +102,6 @@ pub fn agent_env(project_name: &str) -> Option<(String, String)> {
     if port == 0 {
         return None;
     }
-    let project = crate::projects::load_projects()
-        .into_iter()
-        .find(|p| p.name == project_name)?;
     let key = if project.id.trim().is_empty() {
         slug(&project.name)
     } else {
@@ -466,10 +467,11 @@ fn handle(mut request: tiny_http::Request) {
 
     // /p/<project-slug>/v1/... gives per-project attribution without headers.
     let mut project = header(&request, "x-logtrace-project").unwrap_or_default();
+    let mut project_id = String::new();
     let mut forward_path = path.clone();
     if let Some(rest) = path.strip_prefix("/p/") {
         if let Some((id, tail)) = rest.split_once('/') {
-            project = project_for(id).unwrap_or_else(|| "未归属".into());
+            (project, project_id) = project_for(id).unwrap_or_default();
             forward_path = format!("/{tail}");
         }
     }
@@ -664,6 +666,7 @@ fn handle(mut request: tiny_http::Request) {
         }
         let mut call = usage::new_call();
         call.project = project_name;
+        call.project_id = project_id;
         call.run_id = run_id;
         call.todo_id = todo_header;
         call.agent = agent_header
