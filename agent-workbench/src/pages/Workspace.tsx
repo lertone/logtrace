@@ -1053,73 +1053,7 @@ export function Workspace({
                         />
                       </div>
                     ) : null}
-                    {session.messageCount > 0 ? ` · ${session.messageCount} 条消息` : ""} ·{" "}
-                    {ago(session.updatedAt)}
-                  </span>
-                </div>
-                <div className="workspace-item-actions">
-                  <button
-                    className="icon-btn"
-                    title="重命名"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      startRename(session);
-                    }}
-                  >
-                    <Pencil size={12} />
-                  </button>
-                  <button
-                    className="icon-btn"
-                    title="打开该会话的项目文件夹"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (!session.cwd) {
-                        notify("error", "这个会话没有记录工作目录");
-                        return;
-                      }
-                      void api
-                        .openPath(session.cwd)
-                        .catch((e) => notify("error", errText(e)));
-                    }}
-                  >
-                    <FolderOpen size={12} />
-                  </button>
-                  <button
-                    className="icon-btn"
-                    title="转交给另一个 Agent"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void handover(session);
-                    }}
-                  >
-                    <ArrowLeftRight size={12} />
-                  </button>
-                  <button
-                    className="icon-btn"
-                    title="删除对话（电脑和手机列表同步移除，不删 CLI 原始会话）"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void hideSession(session);
-                    }}
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                </div>
-                {renaming === sessionKey(session) ? (
-                  <div className="workspace-rename" onClick={(event) => event.stopPropagation()}>
-                    <input
-                      autoFocus
-                      value={renameValue}
-                      onChange={(event) => setRenameValue(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") commitRename();
-                        if (event.key === "Escape") setRenaming(null);
-                      }}
-                      onBlur={commitRename}
-                    />
                   </div>
-                ) : null}
-              </div>
                 ))}
               </div>
             ))
@@ -1154,44 +1088,6 @@ export function Workspace({
             </div>
           ) : null}
         </div>
-
-        {newOpen ? (
-          <div className="workspace-new">
-            <strong>新建会话</strong>
-            <select value={newProject} onChange={(event) => setNewProject(event.target.value)}>
-              {orderedProjects.map((project) => (
-                <option key={project.id} value={project.path}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-            <select value={newAgent} onChange={(event) => setNewAgent(event.target.value)}>
-              {agentOptions.map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.label}
-                  {agent.installed ? "" : "（未安装）"}
-                </option>
-              ))}
-            </select>
-            <button
-              className="btn ghost sm"
-              onClick={() => {
-                setNewOpen(false);
-                setCatalogOpen(true);
-              }}
-            >
-              <PackagePlus size={12} /> 发现 / 安装更多 CLI
-            </button>
-            <div className="workspace-new-actions">
-              <button className="btn ghost sm" onClick={() => setNewOpen(false)}>
-                取消
-              </button>
-              <button className="btn sm" onClick={createSession}>
-                创建
-              </button>
-            </div>
-          </div>
-        ) : null}
       </aside>
 
       <section className="workspace-main">
