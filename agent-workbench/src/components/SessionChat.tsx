@@ -1747,26 +1747,96 @@ export function SessionChat({
                   <span className="chat-permission-kind">{permission.kind}</span>
                 ) : null}
               </div>
-              {permission.detail ? (
-                <pre className="chat-permission-detail">{permission.detail}</pre>
-              ) : null}
-              <div className="chat-permission-actions">
-                {permission.options.map((option) => {
-                  const reject = option.kind.startsWith("reject");
-                  return (
+              {permission.questions && permission.questions.length > 0 ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  {permission.questions.map((question) => {
+                    const picked = questionPicked[question.id] ?? [];
+                    return (
+                      <div key={question.id} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                        {question.header ? (
+                          <span className="muted small">{question.header}</span>
+                        ) : null}
+                        <strong style={{ fontSize: 12.5 }}>{question.question}</strong>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                          {(question.options ?? []).map((option) => {
+                            const active = picked.includes(option.label);
+                            return (
+                              <button
+                                key={option.label}
+                                type="button"
+                                className={`btn sm${active ? "" : " ghost"}`}
+                                style={{ justifyContent: "flex-start", textAlign: "left", height: "auto", padding: "6px 10px" }}
+                                disabled={Boolean(permissionBusy)}
+                                onClick={() =>
+                                  setQuestionPicked((prev) => {
+                                    const current = prev[question.id] ?? [];
+                                    if (question.multiSelect) {
+                                      return {
+                                        ...prev,
+                                        [question.id]: active
+                                          ? current.filter((value) => value !== option.label)
+                                          : [...current, option.label],
+                                      };
+                                    }
+                                    return { ...prev, [question.id]: [option.label] };
+                                  })
+                                }
+                              >
+                                <span style={{ display: "flex", flexDirection: "column", gap: 2, alignItems: "flex-start", whiteSpace: "normal" }}>
+                                  <span>{option.label}{active ? " ✓" : ""}</span>
+                                  {option.description ? (
+                                    <span className="muted" style={{ fontSize: 10.5, fontWeight: 400 }}>
+                                      {option.description}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <input
+                    className="input"
+                    value={questionOther}
+                    onChange={(event) => setQuestionOther(event.target.value)}
+                    placeholder="其他补充（可选）"
+                  />
+                  <div className="chat-permission-actions">
                     <button
-                      key={option.optionId}
-                      className={`btn sm${reject ? " ghost" : ""}`}
+                      className="btn sm"
                       disabled={Boolean(permissionBusy)}
-                      onClick={() => void answerPermission(option.optionId)}
+                      onClick={() => void submitQuestionAnswers()}
                     >
-                      {permissionBusy === option.optionId
-                        ? "处理中…"
-                        : option.name || (reject ? "拒绝" : "允许")}
+                      {permissionBusy ? "正在提交…" : "提交回答"}
                     </button>
-                  );
-                })}
-              </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {permission.detail ? (
+                    <pre className="chat-permission-detail">{permission.detail}</pre>
+                  ) : null}
+                  <div className="chat-permission-actions">
+                    {permission.options.map((option) => {
+                      const reject = option.kind.startsWith("reject");
+                      return (
+                        <button
+                          key={option.optionId}
+                          className={`btn sm${reject ? " ghost" : ""}`}
+                          disabled={Boolean(permissionBusy)}
+                          onClick={() => void answerPermission(option.optionId)}
+                        >
+                          {permissionBusy === option.optionId
+                            ? "处理中…"
+                            : option.name || (reject ? "拒绝" : "允许")}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
               <p className="chat-permission-hint">
                 3 分钟内不选择会自动取消这一步，Agent 会另想办法继续。
               </p>
@@ -2058,6 +2128,11 @@ export function SessionChat({
             </div>
           ) : null}
           <div className="chat-composer-row">
+            {terminal ? (
+              <span className="chat-term-prompt" aria-hidden>
+                ❯
+              </span>
+            ) : null}
             <button
               className="btn ghost icon-only"
               onClick={() => void pickAttachments()}
