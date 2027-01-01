@@ -153,6 +153,11 @@ pub const AGENTS: &[AgentDef] = &[
         &["~/.augment"], &["auggie"], ".augment-guidelines", false
     ),
     agent!(
+        "auggie", "Auggie", "Augment", "global", "cli",
+        "Augment 终端 Agent（Auggie），支持 ACP。",
+        &["~/.augment"], &["auggie"], "AGENTS.md", false
+    ),
+    agent!(
         "amazon-q", "Amazon Q Developer", "AWS", "global", "cli",
         "AWS 编码 Agent，读取 AGENTS.md。",
         &["~/.aws/amazonq"], &["q"], "AGENTS.md", false
@@ -209,6 +214,12 @@ pub const AGENTS: &[AgentDef] = &[
         ".trae/rules/agent-ledger.md", false
     ),
     agent!(
+        "trae-cli", "Trae CLI", "字节跳动", "cn", "cli",
+        "TRAE 命令行 Agent，支持 ACP 与 Codex 风格 rollout 会话，读取 AGENTS.md。",
+        &["~/.trae/cli", "%LOCALAPPDATA%/TraeCLI", "%LOCALAPPDATA%/Programs/TraeCLI"],
+        &["traecli", "traex"], "AGENTS.md", false
+    ),
+    agent!(
         "workbuddy", "WorkBuddy", "腾讯", "cn", "desktop",
         "腾讯桌面 AI 助手，会话位于 ~/.workbuddy/projects；与 CodeBuddy IDE 分开统计。",
         &["~/.workbuddy", "%APPDATA%/WorkBuddy", "%LOCALAPPDATA%/Programs/WorkBuddy"],
@@ -245,6 +256,12 @@ pub const AGENTS: &[AgentDef] = &[
         ".qoder/rules/agent-ledger.md", false
     ),
     agent!(
+        "qoder-cli", "Qoder CLI", "阿里巴巴", "cn", "cli",
+        "Qoder 命令行 Agent，支持 ACP，会话保存在 ~/.qoder/projects。",
+        &["~/.qoder", "%LOCALAPPDATA%/Programs/QoderCLI"],
+        &["qodercli", "qoder"], "AGENTS.md", false
+    ),
+    agent!(
         "qwen-code", "Qwen Code", "阿里巴巴", "cn", "cli",
         "通义千问终端 Agent，读取 QWEN.md。",
         &["~/.qwen"], &["qwen"], "QWEN.md", false
@@ -260,6 +277,12 @@ pub const AGENTS: &[AgentDef] = &[
         "腾讯云 AI 编程助手，读取 CODEBUDDY.md。",
         &["~/.codebuddy", "%LOCALAPPDATA%/CodeBuddy"], &["codebuddy"],
         "CODEBUDDY.md", false
+    ),
+    agent!(
+        "codebuddy-code", "CodeBuddy Code", "腾讯云", "cn", "cli",
+        "腾讯 CodeBuddy Code 终端 Agent，支持 ACP 与本地项目会话，读取 CODEBUDDY.md。",
+        &["~/.codebuddy", "%LOCALAPPDATA%/Programs/CodeBuddy Code"],
+        &["codebuddy", "cbc"], "CODEBUDDY.md", false
     ),
     agent!(
         "comate", "文心快码 Comate", "百度", "cn", "ide",

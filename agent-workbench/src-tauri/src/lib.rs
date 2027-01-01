@@ -50,6 +50,90 @@ pub(crate) const DEFAULT_RELAY_BASE: &str = match option_env!("LOGTRACE_RELAY_BA
 
 pub use commands::push_project_cli;
 
+/// 用户请求退出时如果还有 Agent 会话在跑：先隐藏窗口与托盘，让进程留在后台
+/// 等这些 CLI 自己跑完，再自动退出，避免中断正在执行的任务。
+static QUIT_WHEN_IDLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn request_quit(app: &tauri::AppHandle) {
+    if commands::running_chats().is_empty() {
+        app.exit(0);
+        return;
+    }
+    for label in ["main", "widget"] {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.hide();
+        }
+    }
+    let _ = app.remove_tray_by_id("logtrace-tray");
+    // 已经决定退出：先停掉手机伴侣与中继，避免「退出后手机还能连上电脑」。
+    stop_background_services();
+    if QUIT_WHEN_IDLE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        // 最多在后台守候 30 分钟，避免某个卡在授权确认的会话让进程永远不退出。
+        for _ in 0..(30 * 60) {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if !QUIT_WHEN_IDLE.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if commands::running_chats().is_empty() {
+                QUIT_WHEN_IDLE.store(false, std::sync::atomic::Ordering::SeqCst);
+                handle.exit(0);
+                return;
+            }
+        }
+        QUIT_WHEN_IDLE.store(false, std::sync::atomic::Ordering::SeqCst);
+        handle.exit(0);
+    });
+}
+
+/// 启动本机后台服务：网关、手机伴侣、中继连接。退出守候期间会被停掉，
+/// 用户重新打开窗口时再恢复。
+fn start_background_services(app: &tauri::AppHandle) {
+    let config = ledger::load_config();
+    if config.gateway_enabled {
+        let _ = gateway::start(config.gateway_port);
+    }
+    // Older builds injected a bare gateway URL and lost each provider's
+    // path. Re-apply once with route ids so multi-provider setups keep
+    // their own upstreams.
+    let _ = gateway_hijack::migrate(config.gateway_port);
+    if config.companion_enabled {
+        let _ = companion::start(
+            app.clone(),
+            config.companion_port,
+            config.companion_lan,
+        );
+    }
+    if config.relay_enabled {
+        let _ = relay::start(&config);
+    }
+    // 公共中继：地址可以在设置里换成自定义域名（workers.dev 在部分地区被
+    // DNS 污染，手机端解析不到）；没填就用构建时注入的官方地址。
+    let relay_base = {
+        let custom = config.relay_remote_base.trim();
+        if custom.is_empty() {
+            DEFAULT_RELAY_BASE.to_string()
+        } else {
+            custom.trim_end_matches('/').to_string()
+        }
+    };
+    if config.companion_enabled && !relay_base.is_empty() {
+        if let Ok(url) = relay_remote::ensure_room(&relay_base) {
+            let _ = relay_remote::start(&url);
+        }
+    }
+}
+
+fn stop_background_services() {
+    companion::stop();
+    relay_remote::stop();
+    relay::stop();
+    gateway::stop();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
