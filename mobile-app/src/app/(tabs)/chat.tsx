@@ -2198,3 +2198,113 @@ function ChatSessionPane({
     </KeyboardAvoidingView>
   );
 }
+
+const TABS_KEY = 'logtrace.chat.tabs.v1';
+
+/**
+ * 手机端 Agent 终端：顶部像终端一样横向排开多个会话标签，
+ * 内容区用横向分页，左右滑屏直接切换标签；没有标签时显示开始新对话与最近对话。
+ */
+export default function ChatScreen() {
+  const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const { api, palette, snapshot, mode } = useApp();
+  applyTermTheme(mode);
+  const router = useRouter();
+  const params = useLocalSearchParams<{
+    sessionId?: string;
+    agentId?: string;
+    new?: string;
+    t?: string;
+  }>();
+  const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [tabs, setTabs] = useState<ChatTab[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [hydrated, setHydrated] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
+  const [tabMenu, setTabMenu] = useState(false);
+  const [waiting, setWaiting] = useState<Record<string, boolean>>({});
+  const [busyTabs, setBusyTabs] = useState<Record<string, boolean>>({});
+  const [pageWidth, setPageWidth] = useState(windowWidth);
+  const pagerRef = useRef<FlatList<ChatTab>>(null);
+  const tabScrollRef = useRef<any>(null);
+  const tabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
+  const pendingScrollRef = useRef<number | null>(null);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activeIndexRef = useRef(activeIndex);
+  activeIndexRef.current = activeIndex;
+  const widthRef = useRef(pageWidth);
+  widthRef.current = pageWidth;
+
+  const loadSessions = useCallback(
+    async (fresh = false) => {
+      if (!api) return [];
+      // 先用本地缓存铺满列表，网络结果回来后再替换，进页面不再白屏等待。
+      const cached = await readSessionCache();
+      if (cached.length) {
+        setSessions((prev) =>
+          prev.length
+            ? prev
+            : cached.filter((session) => session.messageCount > 0 || session.source),
+        );
+      }
+      try {
+        const list = await api.sessions(60, fresh);
+        void writeSessionCache(list);
+        setSessions(list);
+        // 同步更新已打开标签里的标题、消息数和更新时间；没有变化就返回原数组，避免整页重绘。
+        setTabs((prev) => {
+          let changed = false;
+          const next = prev.map((tab) => {
+            if (tab.session.id.startsWith('draft-')) return tab;
+            const freshSession = list.find(
+              (session) =>
+                session.id === tab.session.id && session.agentId === tab.session.agentId,
+            );
+            if (!freshSession) return tab;
+            const merged = { ...tab.session, ...freshSession };
+            if (
+              merged.title === tab.session.title &&
+              merged.updatedAt === tab.session.updatedAt &&
+              merged.messageCount === tab.session.messageCount &&
+              merged.tokens === tab.session.tokens &&
+              merged.source === tab.session.source
+            ) {
+              return tab;
+            }
+            changed = true;
+            return { ...tab, session: merged };
+          });
+          return changed ? next : prev;
+        });
+        return list;
+      } catch {
+        // 离线时保留缓存列表，不打断对话。
+        return [];
+      } finally {
+        setLoading(false);
+      }
+    },
+    [api],
+  );
+
+  // 恢复上次打开的标签页；草稿不落盘。
+  useEffect(() => {
+    let alive = true;
+    AsyncStorage.getItem(TABS_KEY)
+      .then((raw) => {
+        if (!alive || !raw) return;
+        try {
+          const data = JSON.parse(raw) as { tabs?: ChatTab[]; activeIndex?: number };
+          const list = (data.tabs ?? []).filter(
+            (tab) =>
+              tab?.tabId &&
+              tab?.session?.agentId &&
+              tab?.session?.id &&
+              !tab.session.id.startsWith('draft-'),
+          );
+          if (list.length) {
+            const restored = Math.max(0, Math.min(list.length - 1, Number(data.activeIndex) || 0));
+            setTabs(list);
