@@ -155,57 +155,7 @@ export function Usage({
     );
   }
 
-  const timedRows = doneRows.filter((row) => row.minutes > 0);
-  const avgTaskMinutes = timedRows.length
-    ? Math.round(timedRows.reduce((sum, row) => sum + row.minutes, 0) / timedRows.length)
-    : 0;
-  const measuredTasks = doneRows.filter((row) => row.measured);
-  const avgTaskTokens =
-    measuredTasks.length > 0
-      ? Math.round(
-          measuredTasks.reduce((sum, row) => sum + row.tokens, 0) / measuredTasks.length,
-        )
-      : doneRows.length > 0 && totalMeasured > 0
-        ? Math.round(totalMeasured / doneRows.length)
-        : 0;
-  const tokensPerHour =
-    totalMinutes > 0 && totalMeasured > 0
-      ? Math.round(totalMeasured / (totalMinutes / 60))
-      : 0;
-
-  const toggleHijack = async () => {
-    const enabling = !hijack.enabled;
-    const ok = await dialog.confirm({
-      title: enabling ? "开启网关接管" : "恢复 Agent 配置",
-      message: enabling
-        ? "将把 Claude Code / OpenCode / Codex 的 Base URL 改到 Log Trace 网关，并保留密钥与模型；修改前备份，可随时恢复。继续？"
-        : "将恢复接管前的 Base URL。继续？",
-      confirmText: enabling ? "开启" : "恢复",
-      danger: !enabling,
-    });
-    if (!ok) return;
-    setHijackBusy(true);
-    try {
-      const status = enabling
-        ? await api.gatewayHijackEnable(snapshot.config.gatewayPort)
-        : await api.gatewayHijackDisable();
-      notify(
-        status.enabled ? "ok" : "info",
-        status.enabled
-          ? `已接管 ${status.entries} 处 Base URL；新会话生效`
-          : "已恢复原始 Base URL",
-      );
-      await refresh();
-    } catch (e) {
-      notify("error", errText(e));
-    } finally {
-      setHijackBusy(false);
-    }
-  };
-
-  const chartColor = isLight ? "#20242b" : "#e6e6e6";
-  const gridColor = isLight ? "#e3e6ec" : "#262626";
-  const axisColor = isLight ? "#7b8290" : "#777777";
+  const sourceNote = (row: UsageSourceRow) => row.note;
 
   return (
     <div className="usage-page">
