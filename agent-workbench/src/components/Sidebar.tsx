@@ -8,19 +8,13 @@ import {
   FolderCog,
   LayoutDashboard,
   ListTodo,
-  MonitorUp,
-  Rocket,
-  Settings2,
   ShieldCheck,
   Sparkles,
-  Terminal,
   Timer,
   Users,
 } from "lucide-react";
 import type { Snapshot } from "../lib/types";
 import { api } from "../lib/api";
-import { shortPath } from "../lib/format";
-import { AssistantDock } from "./AssistantDock";
 
 export type Page =
   | "overview"
@@ -58,8 +52,6 @@ const AGENT_ITEMS: NavItem[] = [
   { id: "assistant", label: "AI 助手", icon: Sparkles },
 ];
 
-const SETTINGS_ITEM: NavItem = { id: "settings", label: "设置", icon: Settings2 };
-
 export function Sidebar({
   page,
   snapshot,
@@ -74,9 +66,6 @@ export function Sidebar({
   const memoryActive = page === "personas" || page === "skills";
   const [memoryOpen, setMemoryOpen] = useState(true);
   const [version, setVersion] = useState("");
-  const [widgetBusy, setWidgetBusy] = useState(false);
-  const [cleaning, setCleaning] = useState(false);
-  const [cleanupFreed, setCleanupFreed] = useState<number | null>(null);
 
   useEffect(() => {
     if (memoryActive) setMemoryOpen(true);
@@ -88,44 +77,6 @@ export function Sidebar({
       .then((info) => setVersion(info.version))
       .catch(() => {});
   }, []);
-
-  const setWidgetVisible = async (visible: boolean) => {
-    setWidgetBusy(true);
-    try {
-      await api.setWidgetVisible(visible);
-    } catch {
-      // The widget window is optional; keep the sidebar usable on failure.
-    } finally {
-      setWidgetBusy(false);
-    }
-  };
-
-  const dataDir = snapshot.ledgerPath.replace(/[\\/][^\\/]+$/, "");
-
-  const fmtSize = (bytes: number) => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-    return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
-  };
-
-  const runCleanup = async () => {
-    if (cleaning) return;
-    setCleaning(true);
-    setCleanupFreed(null);
-    const started = performance.now();
-    try {
-      const result = await api.cleanupDevArtifacts();
-      const remaining = 1100 - (performance.now() - started);
-      if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
-      setCleanupFreed(result.freed);
-    } catch {
-      setCleanupFreed(-1);
-    } finally {
-      setCleaning(false);
-      window.setTimeout(() => setCleanupFreed(null), 3600);
-    }
-  };
 
   const badgeFor = (id: Page) => {
     if (id === "approvals") return pending;
