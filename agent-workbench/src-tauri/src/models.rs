@@ -263,6 +263,116 @@ pub struct ProjectUsage {
     pub cache_write_tokens: i64,
 }
 
+/// 统一用量账本：把网关实测、本地 CLI 日志实测、文本粗估与未计量会话
+/// 全部摊开，按 Agent / 模型 / 项目 / 会话 / 日期聚合，每条都标明来源。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedger {
+    pub generated_at: String,
+    pub total_tokens: i64,
+    pub observed_tokens: i64,
+    pub estimated_tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub total_calls: usize,
+    pub total_sessions: usize,
+    pub unmetered_sessions: usize,
+    pub active_minutes: i64,
+    pub gateway_latency_ms: i64,
+    pub sources: Vec<UsageSourceRow>,
+    pub agents: Vec<UsageAgentRow>,
+    pub models: Vec<UsageModelRow>,
+    pub projects: Vec<UsageProjectRow>,
+    pub sessions: Vec<UsageSessionRow>,
+    pub daily: Vec<UsageDayRow>,
+    pub recent: Vec<UsageCallRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSourceRow {
+    pub id: String,
+    pub label: String,
+    pub tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub calls: usize,
+    pub sessions: usize,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAgentRow {
+    pub agent_id: String,
+    pub agent: String,
+    pub tokens: i64,
+    pub observed_tokens: i64,
+    pub estimated_tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub calls: usize,
+    pub sessions: usize,
+    pub minutes: i64,
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelRow {
+    pub model: String,
+    pub provider: String,
+    pub tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub calls: usize,
+    pub agents: Vec<String>,
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageProjectRow {
+    pub project: String,
+    pub project_id: String,
+    pub tokens: i64,
+    pub observed_tokens: i64,
+    pub estimated_tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub calls: usize,
+    pub sessions: usize,
+    pub unmetered_sessions: usize,
+    pub minutes: i64,
+    pub last_at: String,
+    pub agents: Vec<UsageAgentRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSessionRow {
+    pub session_id: String,
+    pub agent_id: String,
+    pub agent: String,
+    pub project: String,
+    pub cwd: String,
+    pub title: String,
+    pub tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub calls: usize,
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTiming {
