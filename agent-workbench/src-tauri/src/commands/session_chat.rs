@@ -6331,6 +6331,36 @@ pub(crate) enum CliKind {
     Shell,
 }
 
+/// 部分 CLI（例如 Trae CLI）安装在用户目录下但不会自动加入 PATH，
+/// 这里补上常见的安装位置，避免「装了却检测不到 / 启动不了」。
+fn extra_cli_dirs() -> Vec<PathBuf> {
+    [
+        "%LOCALAPPDATA%/TraeCLI/current",
+        "%LOCALAPPDATA%/Programs/TraeCLI/bin",
+        "~/.trae/cli/bin",
+        "~/.local/bin",
+        "%USERPROFILE%/.local/bin",
+        "%LOCALAPPDATA%/Programs/QoderCLI",
+        "%LOCALAPPDATA%/Programs/CodeBuddy Code",
+    ]
+    .iter()
+    .map(|raw| paths::expand(raw))
+    .filter(|dir| dir.is_dir())
+    .collect()
+}
+
+fn find_in_dir(dir: &Path, name: &str) -> Option<(PathBuf, CliKind)> {
+    let exe = dir.join(format!("{name}.exe"));
+    if exe.is_file() {
+        return Some((exe, CliKind::Exe));
+    }
+    let script = dir.join(format!("{name}.cmd"));
+    if script.is_file() {
+        return Some((script, CliKind::Shell));
+    }
+    None
+}
+
 /// 先找 npm 全局安装，再按 PATH 找 exe/cmd；Copilot 这类 winget 安装的
 /// CLI 不在 npm 目录里，只有 PATH 能找到。
 pub(crate) fn resolve_cli(name: &str) -> Option<(PathBuf, CliKind)> {
@@ -6344,15 +6374,16 @@ pub(crate) fn resolve_cli(name: &str) -> Option<(PathBuf, CliKind)> {
             },
         ));
     }
-    let path_env = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_env) {
-        let exe = dir.join(format!("{name}.exe"));
-        if exe.is_file() {
-            return Some((exe, CliKind::Exe));
+    if let Some(path_env) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            if let Some(found) = find_in_dir(&dir, name) {
+                return Some(found);
+            }
         }
-        let script = dir.join(format!("{name}.cmd"));
-        if script.is_file() {
-            return Some((script, CliKind::Shell));
+    }
+    for dir in extra_cli_dirs() {
+        if let Some(found) = find_in_dir(&dir, name) {
+            return Some(found);
         }
     }
     None
