@@ -5,6 +5,8 @@ use super::*;
 pub struct SessionWork {
     pub project: String,
     pub cwd: String,
+    /// 会话来源文件，用量页据此把活跃时长对齐到具体会话。
+    pub source: String,
     pub minutes: i64,
     pub updated_at: String,
     /// Wall-clock window of the session file, used to avoid counting parallel
@@ -19,6 +21,77 @@ pub struct SessionWork {
 /// DB file is shared by many sessions and would overstate the span.
 pub fn work_spans_fast() -> Vec<SessionWork> {
     work_spans_from(scan_fast())
+}
+
+/// 带 Agent 与会话起止时间的活跃时段，供「今天」的 Agent 时间线和用量页的
+/// 每日时长分布使用（与项目时长共用同一套活跃分钟算法与缓存）。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSpan {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub project: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub source: String,
+    pub start_at: i64,
+    pub end_at: i64,
+    pub minutes: i64,
+}
+
+pub fn agent_spans() -> Vec<AgentSpan> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for session in scan_fast() {
+        let path = Path::new(&session.source);
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "db" | "sqlite" | "sqlite3" | "vscdb") {
+            continue;
+        }
+        let key = path.to_string_lossy().to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            continue;
+        };
+        let (Ok(created), Ok(modified)) = (meta.created(), meta.modified()) else {
+            continue;
+        };
+        let Ok(span) = modified.duration_since(created) else {
+            continue;
+        };
+        let minutes = (span.as_secs() / 60) as i64;
+        if !(1..=720).contains(&minutes) {
+            continue;
+        }
+        let minutes = active_minutes(path, minutes);
+        let start_at = created
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+        let end_at = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+        out.push(AgentSpan {
+            agent_id: session.agent_id,
+            agent_name: session.agent,
+            project: session.project,
+            cwd: session.cwd,
+            source: session.source,
+            start_at,
+            end_at,
+            minutes,
+        });
+    }
+    out
 }
 
 /// 账本事件会频繁触发快照；工作时长 20 秒内复用，避免反复解析大会话文件。
@@ -201,6 +274,7 @@ fn work_spans_from(sessions: Vec<AgentSession>) -> Vec<SessionWork> {
         out.push(SessionWork {
             project: session.project,
             cwd: session.cwd,
+            source: session.source,
             minutes,
             updated_at: session.updated_at,
             start_at,

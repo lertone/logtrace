@@ -107,7 +107,7 @@ mod work;
 use agents::*;
 pub use messages::{read_messages, ChatMessage};
 pub(crate) use messages::collect_messages;
-pub use work::{work_spans_cached, work_spans_fast, SessionWork};
+pub use work::{agent_spans, work_spans_cached, work_spans_fast, AgentSpan, SessionWork};
 
 /// 强制重扫：新建会话或回复结束后立刻拿到新条目，不等 30 秒缓存。
 pub fn scan_fresh() -> Vec<AgentSession> {
@@ -143,6 +143,9 @@ pub fn scan() -> Vec<AgentSession> {
         }
     }
     scan_codex(&mut out);
+    // 新版 Copilot session-state 优先，旧 session-store.db 仅作历史兜底；
+    // 同一 id 在后面统一去重，先出现的（events.jsonl）保留。
+    scan_copilot_state(&mut out);
     scan_copilot(&mut out);
     // Different installs use different data roots. Try the common per-user
     // locations instead of assuming this machine's layout.

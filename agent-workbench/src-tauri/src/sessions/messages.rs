@@ -903,6 +903,34 @@ mod tests {
     }
 
     #[test]
+    fn copilot_events_history_reads_user_assistant_and_task_summary() {
+        let path = std::env::temp_dir().join(format!(
+            "logtrace-copilot-events-{}.jsonl",
+            std::process::id()
+        ));
+        let body = concat!(
+            "{\"type\":\"user.message\",\"data\":{\"content\":\"帮我看下日志\"},\"timestamp\":\"2027-01-01T06:00:00Z\"}\n",
+            "{\"type\":\"assistant.message\",\"data\":{\"content\":\"\",\"toolRequests\":[{\"name\":\"powershell\",\"arguments\":{}}]},\"timestamp\":\"2027-01-01T06:00:05Z\"}\n",
+            "{\"type\":\"assistant.turn_end\",\"data\":{\"turnId\":\"0\"},\"timestamp\":\"2027-01-01T06:00:06Z\"}\n",
+            "{\"type\":\"assistant.message\",\"data\":{\"content\":\"\",\"toolRequests\":[{\"name\":\"task_complete\",\"arguments\":{\"summary\":\"日志看完了，没有问题。\"}}]},\"timestamp\":\"2027-01-01T06:01:00Z\"}\n",
+            "{\"type\":\"session.task_complete\",\"data\":{\"summary\":\"日志看完了，没有问题。\"},\"timestamp\":\"2027-01-01T06:01:01Z\"}\n",
+            "{\"type\":\"user.message\",\"data\":{\"content\":\"谢谢\"},\"timestamp\":\"2027-01-01T06:02:00Z\"}\n",
+            "{\"type\":\"assistant.message\",\"data\":{\"content\":\"不客气\"},\"timestamp\":\"2027-01-01T06:02:02Z\"}\n"
+        );
+        fs::write(&path, body).unwrap();
+        let messages = copilot_events_messages(&path, 20);
+        let _ = fs::remove_file(&path);
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].text, "帮我看下日志");
+        assert_eq!(messages[0].at, "2027-01-01T06:00:00Z");
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].text, "日志看完了，没有问题。");
+        assert_eq!(messages[2].text, "谢谢");
+        assert_eq!(messages[3].text, "不客气");
+    }
+
+    #[test]
     fn copilot_turns_are_extracted() {
         let path = std::env::temp_dir().join("logtrace-copilot-test.db");
         let _ = fs::remove_file(&path);
