@@ -155,6 +155,25 @@ export default function TodosScreen() {
     setAgentPick(todo);
   };
 
+  /** 让电脑端内部 AI 先拆解任务说明，再派发并监督执行（与桌面「AI 拆解并派发」一致）。 */
+  const dispatchWithAi = async (todo: TodoView) => {
+    if (!api) return;
+    if (!online) {
+      show('AI 拆解并派发需要连接电脑端后使用', 'info');
+      return;
+    }
+    setBusyId(todo.id);
+    try {
+      const result = await api.dispatchTodo(todo.id);
+      show(result.message || 'AI 已接手，正在拆解并派发', 'ok');
+      void refresh(true);
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setBusyId('');
+    }
+  };
+
   const startWithAgent = (agent: string) => {
     const todo = agentPick;
     setAgentPick(null);
@@ -387,15 +406,36 @@ export default function TodosScreen() {
                       {timeAgo(todo.updatedAt)}
                     </Text>
                   </View>
+                  {todo.dispatchDetail ? (
+                    <Text
+                      style={{
+                        color: palette.faint,
+                        fontSize: 11.5,
+                        lineHeight: 16,
+                        marginTop: 6,
+                      }}
+                      numberOfLines={3}
+                    >
+                      {todo.dispatchDetail}
+                    </Text>
+                  ) : null}
                   <View style={styles.actions}>
                     {todo.status === 'open' && (
                       <>
                         <Btn
-                          title="开始"
+                          title="执行"
                           icon="play"
                           small
                           disabled={busyId === todo.id || todo.ready === false}
                           onPress={() => confirmRun(todo)}
+                        />
+                        <Btn
+                          title="AI 派发"
+                          icon="sparkles-outline"
+                          small
+                          variant="soft"
+                          disabled={busyId === todo.id || todo.ready === false}
+                          onPress={() => void dispatchWithAi(todo)}
                         />
                         <Btn
                           title="完成"
@@ -452,7 +492,27 @@ export default function TodosScreen() {
         <Text style={{ color: palette.muted, fontSize: 11.5, lineHeight: 17, marginBottom: 6 }}>
           {agentPick?.content || ''}
         </Text>
+        <Text style={{ color: palette.faint, fontSize: 10.5, lineHeight: 16, marginBottom: 8 }}>
+          选一个 Agent 直接启动；也可以先让电脑端 AI 拆解成执行说明，再交给项目 Agent 并自动监督。
+        </Text>
         <ScrollView style={{ maxHeight: 400 }} contentContainerStyle={{ paddingBottom: 12 }}>
+          <Pressable
+            onPress={() => {
+              const todo = agentPick;
+              setAgentPick(null);
+              if (todo) void dispatchWithAi(todo);
+            }}
+            style={[styles.pickRow, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border }]}
+          >
+            <Ionicons name="sparkles-outline" size={16} color={palette.accent} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.pickName, { color: palette.text }]}>AI 拆解并派发</Text>
+              <Text style={{ color: palette.faint, fontSize: 10.5 }}>
+                先让内部 AI 生成执行说明，再启动项目 Agent 并监督到回写完成
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={15} color={palette.faint} />
+          </Pressable>
           <Pressable
             onPress={() => startWithAgent('')}
             style={[styles.pickRow, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border }]}

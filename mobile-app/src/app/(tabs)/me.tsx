@@ -185,6 +185,13 @@ export default function MeScreen() {
             hint="最近的记录与通知"
             onPress={() => router.push('/ledger')}
           />
+          <Divider />
+          <MenuRow
+            icon="stats-chart-outline"
+            title="Token 与耗时"
+            hint="各 Agent、模型、项目与对话的消耗（实测 / 估算 / 未计量）"
+            onPress={() => router.push('/usage')}
+          />
         </Card>
 
         <Text style={[styles.group, { color: palette.text }]}>设置</Text>
