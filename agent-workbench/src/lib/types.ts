@@ -689,6 +689,116 @@ export interface Snapshot {
   chatSessionMeta?: Record<string, ChatSessionMeta>;
   /// 最近的任务完成/失败通知事件（按时间升序）。
   notifications?: AppNotification[];
+  /// 统一用量账本：本地日志实测 + 网关实测 + 文本粗估 + 未计量会话。
+  usageLedger?: UsageLedger;
+}
+
+export interface UsageSourceRow {
+  id: string;
+  label: string;
+  tokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  calls: number;
+  sessions: number;
+  note: string;
+}
+
+export interface UsageAgentRow {
+  agentId: string;
+  agent: string;
+  tokens: number;
+  observedTokens: number;
+  estimatedTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  calls: number;
+  sessions: number;
+  minutes: number;
+  sources: string[];
+}
+
+export interface UsageModelRow {
+  model: string;
+  provider: string;
+  tokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  calls: number;
+  agents: string[];
+  sources: string[];
+}
+
+export interface UsageProjectRow {
+  project: string;
+  projectId: string;
+  tokens: number;
+  observedTokens: number;
+  estimatedTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  calls: number;
+  sessions: number;
+  unmeteredSessions: number;
+  minutes: number;
+  lastAt: string;
+  agents: UsageAgentRow[];
+}
+
+export interface UsageSessionRow {
+  sessionId: string;
+  agentId: string;
+  agent: string;
+  project: string;
+  cwd: string;
+  title: string;
+  tokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  calls: number;
+  model: string;
+  estimated: boolean;
+  metered: boolean;
+  source: string;
+  updatedAt: string;
+  minutes: number;
+  messageCount: number;
+}
+
+export interface UsageDayRow {
+  date: string;
+  tokens: number;
+  observedTokens: number;
+  estimatedTokens: number;
+  calls: number;
+}
+
+export interface UsageCallRow {
+  timestamp: string;
+  source: string;
+  agent: string;
+  agentId: string;
+  project: string;
+  model: string;
+  provider: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  tokens: number;
+  observed: boolean;
+  estimated: boolean;
+  calls: number;
 }
 
 /** 任务结束/失败等共享通知事件；手机端按 id 去重后弹系统通知。 */
