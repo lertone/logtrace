@@ -429,3 +429,59 @@ fn handle_envelope(text: &str) -> Option<String> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_url_keeps_relay_path_prefix() {
+        assert_eq!(
+            build_url("https://relay.example:8443/relay/", "room01", "tok01"),
+            "https://relay.example:8443/relay/v1/room/room01/tok01"
+        );
+    }
+
+    #[test]
+    fn migrates_legacy_room_url_preserving_room_and_token() {
+        let legacy = "https://logtrace-relay.logtrace-app.workers.dev/v1/room/6bd71601070831a2/58a2ac09";
+        let (url, changed) =
+            migrated_room_url("https://relay.example:8443/relay", legacy).unwrap();
+        assert!(changed);
+        assert_eq!(
+            url,
+            "https://relay.example:8443/relay/v1/room/6bd71601070831a2/58a2ac09"
+        );
+    }
+
+    #[test]
+    fn keeps_room_url_already_under_base() {
+        let current = "https://relay.example:8443/relay/v1/room/room01/tok01";
+        let (url, changed) =
+            migrated_room_url("https://relay.example:8443/relay/", current).unwrap();
+        assert!(!changed);
+        assert_eq!(url, current);
+    }
+
+    #[test]
+    fn path_boundary_is_respected_when_matching_base() {
+        let other = "https://relay.example:8443/relay-old/v1/room/room01/tok01";
+        let (url, changed) =
+            migrated_room_url("https://relay.example:8443/relay", other).unwrap();
+        assert!(changed);
+        assert_eq!(url, "https://relay.example:8443/relay/v1/room/room01/tok01");
+        assert!(migrated_room_url("https://relay.example:8443/relay", "").is_none());
+    }
+
+    #[test]
+    fn http_404_is_reported_as_path_hint_not_tls_failure() {
+        let response = tungstenite::http::Response::builder()
+            .status(404)
+            .body(None)
+            .unwrap();
+        let message = describe_ws_error(&tungstenite::Error::Http(response));
+        assert!(message.contains("HTTP 404"));
+        assert!(message.contains("路径"));
+        assert!(!message.contains("TLS"));
+    }
+}
+
