@@ -548,3 +548,113 @@ function ChatSessionPane({
                 return;
               }
               // 落盘读取短暂返回空列表时，保留本机缓存/当前正文，不把界面清空。
+              const merged = compactText(
+                list
+                  .filter((item) => item.role === 'assistant')
+                  .map((item) => item.text)
+                  .join('\n'),
+              );
+              const missingExpected = Boolean(target) && !merged.includes(target);
+              if (missingExpected && index + 1 < delays.length) {
+                // CLI 还没把本轮回复落盘：先保留刚显示的正文，等下一次重试再替换。
+                attempt(index + 1);
+                return;
+              }
+              if (list.length > 0) {
+                setMessages(list);
+                void writeChatHistory(session.agentId, session.id, list);
+              }
+            })
+            .catch(() => {
+              if (index + 1 < delays.length) attempt(index + 1);
+            });
+        };
+        const delay = delays[index] ?? 0;
+        if (delay <= 0) fire();
+        else setTimeout(fire, delay);
+      };
+      attempt(0);
+    },
+    [api],
+  );
+
+  const stopPolling = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+    runRef.current = null;
+  }, []);
+
+  // 另一端删除了当前会话：同步退出对话页，避免继续查看已移除的对话。
+  useEffect(() => {
+    if (!active || !active.id || active.id.startsWith('draft-')) return;
+    if (!activeMeta?.hidden) return;
+    stopPolling();
+    setBusy(false);
+    activeRef.current = null;
+    setMessages([]);
+    show('这个对话已在另一端删除', 'info');
+    onRemoveSelf();
+  }, [activeMeta?.hidden, active?.agentId, active?.id, stopPolling, show, onRemoveSelf]);
+
+  useEffect(() => () => stopPolling(), [stopPolling]);
+
+  // 切换会话时重置模型选择器，并用缓存里的标签做初始显示。
+  useEffect(() => {
+    setModelInfo(null);
+    setModelOpen(false);
+    setModelLoading(false);
+    setModelError('');
+    setModelQuery('');
+    setModelSaving('');
+    setOptionSaving('');
+    setPermission(null);
+    setPermissionBusy('');
+    permissionBusyRef.current = false;
+    setQuestionPicked({});
+    setQuestionOther('');
+    if (!active) {
+      setModelLabel('');
+      return;
+    }
+    const sid = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
+    setModelLabel(modelLabelCache.get(`${active.agentId}:${sid}`) ?? '');
+  }, [active?.id, active?.agentId]);
+
+  useEffect(() => {
+    setQuestionPicked({});
+    setQuestionOther('');
+  }, [permission?.permissionId]);
+
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', (event) => {
+      setKeyboardHeight(event.endCoordinates?.height ?? 0);
+    });
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardHeight(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
+  const loadSessions = refreshSessions;
+
+  // 桌面端正在回复的会话（退出对话页后仍显示状态）。
+  const running = useMemo(() => {
+    const map = new Map<string, ChatRunView>();
+    for (const run of snapshot?.chatRuns ?? []) {
+      map.set(`${run.agentId}:${run.sessionId}`, run);
+    }
+    return map;
+  }, [snapshot?.chatRuns]);
+  const runningRef = useRef(running);
+  runningRef.current = running;
+
+  // 任一端正在推进的回复：都接上同一份完整事件流（chat/poll），
+  // 结束后重读落盘消息，保证手机和电脑看到同一份结果。
+  const desktopRunId = useRef('');
+  useEffect(() => {
+    if (!active || !api) return;
+    const run = running.get(`${active.agentId}:${active.id}`);
+    const next = run?.runId ?? '';
+    const previous = desktopRunId.current;
+    desktopRunId.current = next;
