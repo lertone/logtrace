@@ -11973,3 +11973,113 @@ body.widget-body::before {
 }
 .chat-term-welcome-main {
   display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-family: var(--mono);
+}
+.chat-term-welcome-main strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--t-text-strong);
+}
+.chat-term-welcome-main span {
+  font-size: 11.5px;
+  color: var(--t-text-2, #a9a9a9);
+}
+.chat-term-welcome-hint {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--t-border, #262626);
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--t-text-3, #767676);
+}
+.chat-term .chat-msg {
+  gap: 5px;
+}
+.chat-term .chat-msg-role {
+  min-height: 22px;
+  font-family: var(--mono);
+  color: var(--t-text-3);
+}
+.chat-term .chat-msg-who.is-agent {
+  gap: 7px;
+  padding: 2px 9px 2px 3px;
+  border-radius: 7px;
+  background: var(--t-hover);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--t-text-strong);
+}
+.chat-term .chat-msg-who.is-agent .agent-avatar {
+  border-radius: 6px;
+}
+.chat-term .chat-msg-text {
+  color: var(--t-text);
+  font-family: var(--mono);
+  /* 跟随 .chat-body 的 font-size（Ctrl + 滚轮缩放），不要写死像素。 */
+  font-size: inherit;
+  line-height: 1.75;
+}
+.chat-term .chat-msg.is-user {
+  align-items: stretch;
+  padding: 9px 12px 10px;
+  border: 1px solid var(--t-user-border);
+  border-left: 3px solid var(--t-green);
+  border-radius: 9px;
+  background: var(--t-user-bg);
+}
+.chat-term .chat-msg.is-user .chat-msg-role {
+  justify-content: space-between;
+}
+.chat-term .chat-msg.is-user .chat-msg-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--t-green);
+}
+.chat-term .chat-msg-self {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--t-green);
+  color: var(--t-on-green);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+}
+.chat-term .chat-msg.is-user .chat-msg-text {
+  position: relative;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--t-text-strong);
+  white-space: pre-wrap;
+}
+.chat-term .chat-msg.is-user .chat-msg-text::before {
+  content: none;
+}
+.chat-term .chat-msg.is-agent {
+  padding: 2px 0 2px 11px;
+  border-left: 2px solid var(--t-agent-line);
+}
+.chat-term .chat-msg.is-agent .chat-msg-text {
+  padding-left: 0;
+}
+.chat-term .chat-msg-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+.chat-term .chat-msg-time {
+  font-size: 10px;
+  color: var(--t-text-3);
+  font-family: var(--mono);
+  margin-right: 3px;
