@@ -1445,6 +1445,59 @@ export function SessionChat({
     }
   };
 
+  /** 撤回/重试类便捷操作：把用户消息放回输入框，或原样重发。 */
+  const editMessage = (text: string) => {
+    if (busy) return;
+    setInput(text);
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+  };
+  const resendMessage = (text: string) => {
+    if (busy) return;
+    void sendText(text, [], false);
+  };
+  const lastUserText = (() => {
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+      if (history[i].role === "user") return history[i].text;
+    }
+    return "";
+  })();
+  const retryLast = () => {
+    if (busy || !lastUserText) return;
+    void sendText(lastUserText, [], false);
+  };
+
+  /** 重启会话：停掉当前回复，丢弃界面里的临时状态并重新读取 CLI 落盘的历史。 */
+  const restartSession = async () => {
+    if (busy) await stop();
+    setError("");
+    errorRef.current = "";
+    setStreamText("");
+    streamRef.current = "";
+    setTools([]);
+    setPending(false);
+    setRunId(null);
+    awaitingRef.current = false;
+    runRef.current = null;
+    finishedRemoteRef.current = "";
+    if (!session.source) {
+      notify("info", "已清空当前草稿，重新开始");
+      return;
+    }
+    setLoading(true);
+    try {
+      const list = await api.getSessionMessages(session.agentId, session.id, session.source, 400);
+      if (list.length > 0) {
+        setHistory(list);
+        writeHistoryCache(session.agentId, session.id, list);
+      }
+      notify("ok", "已重启会话并重新读取历史，下一条消息会重新连接 CLI");
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -1457,24 +1510,31 @@ export function SessionChat({
       {inline ? null : <div className="chat-scrim" onClick={onClose} />}
       <aside
         className={`${inline ? "chat-drawer chat-inline" : "chat-drawer"}${
-          intake.dragging ? " is-drop-target" : ""
-        }`}
+          terminal ? " chat-term" : ""
+        }${intake.dragging ? " is-drop-target" : ""}`}
         role="dialog"
         aria-modal="true"
         {...intake.zoneProps}
         onDragOver={intake.onDragOver}
         onDragLeave={intake.onDragLeave}
         onDrop={intake.onDrop}
+        style={{ "--chat-scale": fontScale } as CSSProperties}
       >
-        <header className="chat-head">
-          <AgentIcon id={session.agentId} name={session.agent} size={30} />
+        <header className={`chat-head${terminal ? " chat-term-head" : ""}`}>
+          <AgentIcon id={session.agentId} name={session.agent} size={terminal ? 18 : 30} />
           <div className="chat-head-main">
             <strong title={displayTitle || session.title}>
               {displayTitle || prettyTitle(session.title)}
             </strong>
             <span className="chat-head-sub">
               {session.agent}
-              {session.project ? ` · ${session.project}` : ""}
+              {terminal
+                ? session.cwd
+                  ? ` · ${session.cwd}`
+                  : ""
+                : session.project
+                  ? ` · ${session.project}`
+                  : ""}
               {baseTokens + usage.input + usage.output > 0 &&
                 ` · 本对话 ${formatTokens(baseTokens + usage.input + usage.output)} tok`}
               {(usage.input > 0 || usage.output > 0) &&
@@ -1496,6 +1556,26 @@ export function SessionChat({
           >
             <Lock size={11} /> {readOnly ? "只读" : "可改文件"}
           </button>
+          <button
+            type="button"
+            className="chat-zoom-pill"
+            title="Ctrl + 滚轮缩放正文；点击恢复 100%"
+            onClick={() => {
+              setFontScale(1);
+              localStorage.setItem("chat-font-scale.v1", "1");
+            }}
+          >
+            {Math.round(fontScale * 100)}%
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => void restartSession()}
+            title="重启会话：停止当前回复、清掉临时状态并重新读取历史"
+            aria-label="重启会话"
+          >
+            <RotateCcw size={14} />
+          </button>
           <button className="icon-btn" onClick={onClose} aria-label="关闭对话">
             <X size={15} />
           </button>
@@ -1504,7 +1584,7 @@ export function SessionChat({
         <div
           className="chat-body"
           ref={bodyRef}
-          style={{ fontSize: `${12.5 * fontScale}px` }}
+          style={{ fontSize: `${13.5 * fontScale}px` }}
           title="Ctrl + 滚轮可缩放正文"
         >
           <div className="chat-body-inner" ref={innerRef}>
