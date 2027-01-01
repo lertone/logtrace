@@ -344,33 +344,56 @@ export const Markdown = memo(function Markdown({
                 </Text>
               ))}
             </View>
-          );
-        }
-        if (block.kind === 'list') {
-          return (
-            <View
-              key={index}
-              style={{
-                flexDirection: 'row',
-                gap: 6,
-                paddingLeft: 2 + block.depth * 14,
-              }}
-            >
-              <Text selectable={selectable} style={{ color: palette.faint, fontSize: 12.5, lineHeight: 19 }}>
-                {block.ordered ? `${block.index}.` : '•'}
-              </Text>
-              <Text selectable={selectable} style={{ flex: 1, color, fontSize: 13, lineHeight: 20 }}>
-                {inlineNodes(block.text, color, 13, palette)}
-              </Text>
-            </View>
-          );
-        }
-        return (
-          <Text key={index} selectable={selectable} style={{ color, fontSize: 13, lineHeight: 20 }}>
-            {inlineNodes(block.text, color, 13, palette)}
-          </Text>
+          ))}
+        </View>,
+      );
+      return;
+    }
+    if (block.kind === 'divider') {
+      groups.push(
+        <View
+          key={`b-${index}`}
+          style={{ height: 1, backgroundColor: palette.border, marginVertical: 4 }}
+        />,
+      );
+      return;
+    }
+    if (block.kind === 'code') {
+      if (!expanded) {
+        const lines = block.text ? block.text.split('\n').length : 0;
+        groups.push(
+          <Text key={`b-${index}`} style={{ color: palette.faint, fontSize: 11 }}>
+            代码块已折叠（{lines} 行）
+          </Text>,
         );
-      })}
+        return;
+      }
+      groups.push(
+        <Text
+          key={`b-${index}`}
+          selectable
+          style={{
+            color: palette.text,
+            fontSize: 11.5,
+            lineHeight: 17,
+            backgroundColor: palette.surface2,
+            borderWidth: 1,
+            borderColor: palette.border,
+            borderRadius: 8,
+            padding: 9,
+            fontFamily: 'monospace',
+          }}
+        >
+          {block.text || ' '}
+        </Text>,
+      );
+    }
+  });
+  flushRun();
+
+  return (
+    <View style={{ gap: 5 }}>
+      {groups}
       {!expanded && (clean.length > budget || folded) ? (
         <Text
           onPress={() => setExpanded(true)}
@@ -382,15 +405,3 @@ export const Markdown = memo(function Markdown({
     </View>
   );
 });
-
-const stylesCode = {
-  color: '#d7dad9',
-  fontSize: 11.5,
-  lineHeight: 17,
-  backgroundColor: '#0b0c0d',
-  borderWidth: 1,
-  borderColor: 'rgba(255,255,255,0.08)',
-  borderRadius: 8,
-  padding: 9,
-  fontFamily: 'monospace' as const,
-};

@@ -35,7 +35,7 @@ export function QuickCaptureFab() {
     [snapshot?.projects, projectId],
   );
 
-  if (!snapshot || pathname.startsWith('/pair')) return null;
+  if (!snapshot || pathname.startsWith('/pair') || pathname.startsWith('/chat')) return null;
 
   const start = () => {
     setProjectId(snapshot.projects[0]?.id || '');
