@@ -344,30 +344,128 @@ export function Workspace({
     await load(true);
   };
 
+  const openTab = useCallback((session: AgentSession) => {
+    const key = sessionKey(session);
+    setTabs((prev) =>
+      prev.some((tab) => sessionKey(tab) === key) ? prev : [...prev, session],
+    );
+    setActiveKey(key);
+    if (session.id && !session.id.startsWith("draft-")) {
+      setSeen((prev) => {
+        const next = { ...prev, [key]: session.updatedAt || "" };
+        writeJson(SEEN_KEY, next);
+        return next;
+      });
+    }
+  }, []);
+
+  const activateTab = useCallback((session: AgentSession) => {
+    setActiveKey(sessionKey(session));
+    setTabMenu(null);
+    if (session.id && !session.id.startsWith("draft-")) {
+      setSeen((prev) => {
+        const next = { ...prev, [sessionKey(session)]: session.updatedAt || "" };
+        writeJson(SEEN_KEY, next);
+        return next;
+      });
+    }
+  }, []);
+
+  const closeTab = useCallback((session: AgentSession) => {
+    const key = sessionKey(session);
+    const list = tabsRef.current;
+    const index = list.findIndex((tab) => sessionKey(tab) === key);
+    if (index < 0) return;
+    const next = list.filter((tab) => sessionKey(tab) !== key);
+    setTabs(next);
+    if (activeKeyRef.current === key) {
+      const fallback = next[Math.min(index, next.length - 1)] ?? null;
+      setActiveKey(fallback ? sessionKey(fallback) : "");
+    }
+  }, []);
+
+  /** 新建标签页：不选项目，直接在用户主目录起一个普通 CLI 对话。 */
+  const createTab = useCallback(
+    (agentId: string, labelOverride?: string) => {
+      const option = agentOptions.find((item) => item.id === agentId) ?? agentOptions[0];
+      const label = labelOverride ?? option?.label ?? agentId;
+      if (option && !option.installed) {
+        notify("info", `${option.label} 还没有安装，已在「发现 CLI」里打开安装入口`);
+        setTabMenu(null);
+        setCatalogOpen(true);
+        return;
+      }
+      const draft: AgentSession = {
+        id: `draft-${Date.now()}`,
+        agentId,
+        agent: label,
+        title: "新对话",
+        project: "",
+        cwd: homeDir,
+        updatedAt: new Date().toISOString(),
+        messageCount: 0,
+        source: "",
+        tokens: 0,
+      };
+      setTabs((prev) => [...prev, draft]);
+      setActiveKey(sessionKey(draft));
+      setTabMenu(null);
+    },
+    [agentOptions, homeDir, notify],
+  );
+
   useEffect(() => {
     if (!open) return;
-    // Orca 式快捷键：Ctrl/⌘+K 聚焦搜索，Ctrl/⌘+N 新建，Esc 关闭弹层或工作台。
+    // 终端式快捷键：Ctrl+K 搜索，Ctrl+T / Ctrl+N 新建标签，Ctrl+W 关标签，Ctrl+Tab 切换。
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
-      if (mod && event.key.toLowerCase() === "k") {
+      const key = event.key.toLowerCase();
+      if (mod && key === "k") {
         event.preventDefault();
         searchRef.current?.focus();
         return;
       }
-      if (mod && event.key.toLowerCase() === "n") {
+      if (mod && (key === "n" || key === "t")) {
         event.preventDefault();
-        setNewOpen(true);
+        setTabMenu("new");
+        return;
+      }
+      if (mod && key === "w") {
+        const current = tabsRef.current.find((tab) => sessionKey(tab) === activeKeyRef.current);
+        if (current) {
+          event.preventDefault();
+          closeTab(current);
+        }
+        return;
+      }
+      if (event.ctrlKey && event.key === "Tab") {
+        const list = tabsRef.current;
+        if (list.length > 1) {
+          event.preventDefault();
+          const index = list.findIndex((tab) => sessionKey(tab) === activeKeyRef.current);
+          const step = event.shiftKey ? -1 : 1;
+          const next = list[(index + step + list.length) % list.length];
+          if (next) activateTab(next);
+        }
+        return;
+      }
+      if (mod && /^[1-9]$/.test(event.key)) {
+        const target = tabsRef.current[Number(event.key) - 1];
+        if (target) {
+          event.preventDefault();
+          activateTab(target);
+        }
         return;
       }
       if (event.key === "Escape") {
         if (catalogOpen) setCatalogOpen(false);
-        else if (newOpen) setNewOpen(false);
+        else if (tabMenu) setTabMenu(null);
         else onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, catalogOpen, newOpen, onClose]);
+  }, [open, catalogOpen, tabMenu, onClose, closeTab, activateTab]);
 
   useEffect(() => {
     // 打开时强制重扫一次：刚跑完的会话不用等 30 秒缓存。
