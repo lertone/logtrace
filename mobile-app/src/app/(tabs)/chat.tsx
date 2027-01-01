@@ -2256,7 +2256,7 @@ function ChatSessionPane({
                         return (
                           <Pressable
                             key={option.value || '__default'}
-                            disabled={busy || Boolean(optionSaving) || control.editable === false}
+                            disabled={busy || control.editable === false}
                             onPress={() => void pickOption(control.id, option.value)}
                             style={[
                               styles.optionChip,
@@ -2307,6 +2307,16 @@ function ChatSessionPane({
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{ paddingBottom: 8, gap: 10 }}
           >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <PulseIcon
+                name={permission.questions?.length ? 'help-circle' : 'shield-checkmark'}
+                size={15}
+                color={palette.warn}
+              />
+              <Text style={{ color: palette.warn, fontSize: 11, fontWeight: '700' }}>
+                {permission.questions?.length ? '需要你做一个选择' : '等待你的授权'}
+              </Text>
+            </View>
             {permission.questions && permission.questions.length > 0 ? (
               <>
                 {permission.questions.map((question) => {
@@ -2553,6 +2563,12 @@ function ChatSessionPane({
 const TABS_KEY = 'logtrace.chat.tabs.v1';
 
 /**
+ * 已打开标签的进程内缓存：重新进入对话页（或切回底部「对话」导航）时同步恢复，
+ * 不再先渲染落地页/第一页再跳到上次的标签。
+ */
+let chatTabsMemory: { tabs: ChatTab[]; activeIndex: number } | null = null;
+
+/**
  * 手机端 Agent 终端：顶部像终端一样横向排开多个会话标签，
  * 内容区用横向分页，左右滑屏直接切换标签；没有标签时显示开始新对话与最近对话。
  */
@@ -2568,11 +2584,13 @@ export default function ChatScreen() {
     new?: string;
     t?: string;
   }>();
-  const [sessions, setSessions] = useState<AgentSession[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [tabs, setTabs] = useState<ChatTab[]>([]);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [hydrated, setHydrated] = useState(false);
+  const [sessions, setSessions] = useState<AgentSession[]>(
+    () => readSessionCacheSync() ?? [],
+  );
+  const [loading, setLoading] = useState(() => readSessionCacheSync() === null);
+  const [tabs, setTabs] = useState<ChatTab[]>(() => chatTabsMemory?.tabs ?? []);
+  const [activeIndex, setActiveIndex] = useState(() => chatTabsMemory?.activeIndex ?? 0);
+  const [hydrated, setHydrated] = useState(() => chatTabsMemory !== null);
   const [newOpen, setNewOpen] = useState(false);
   const [tabMenu, setTabMenu] = useState(false);
   const [waiting, setWaiting] = useState<Record<string, boolean>>({});
@@ -2582,6 +2600,9 @@ export default function ChatScreen() {
   const tabScrollRef = useRef<any>(null);
   const tabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const pendingScrollRef = useRef<number | null>(null);
+  // 程序化滚动（点标签/开新标签）期间忽略 onScroll 的中间页码，避免高亮跳回旧标签。
+  const pagerSyncRef = useRef({ suppressUntil: 0 });
+  const tabsPersistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const activeIndexRef = useRef(activeIndex);
@@ -2641,8 +2662,12 @@ export default function ChatScreen() {
     [api],
   );
 
-  // 恢复上次打开的标签页；草稿不落盘。
+  // 恢复上次打开的标签页；草稿不落盘。进程内已有缓存时同步恢复，不再闪落地页。
   useEffect(() => {
+    if (chatTabsMemory) {
+      setHydrated(true);
+      return;
+    }
     let alive = true;
     AsyncStorage.getItem(TABS_KEY)
       .then((raw) => {
@@ -2656,7 +2681,7 @@ export default function ChatScreen() {
               tab?.session?.id &&
               !tab.session.id.startsWith('draft-'),
           );
-          if (list.length) {
+          if (list.length && tabsRef.current.length === 0) {
             const restored = Math.max(0, Math.min(list.length - 1, Number(data.activeIndex) || 0));
             setTabs(list);
             setActiveIndex(restored);
@@ -2675,14 +2700,37 @@ export default function ChatScreen() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!hydrated) return;
+  const persistTabsNow = useCallback(() => {
+    const latest = chatTabsMemory;
+    if (!latest) return;
     const payload = {
-      tabs: tabs.filter((tab) => !tab.session.id.startsWith('draft-')),
-      activeIndex,
+      tabs: latest.tabs.filter((tab) => !tab.session.id.startsWith('draft-')),
+      activeIndex: latest.activeIndex,
     };
     void AsyncStorage.setItem(TABS_KEY, JSON.stringify(payload)).catch(() => {});
-  }, [tabs, activeIndex, hydrated]);
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    // 进程内同步缓存立刻更新，落盘做防抖，滑屏切标签时不会频繁写 AsyncStorage。
+    chatTabsMemory = { tabs, activeIndex };
+    if (tabsPersistTimer.current) clearTimeout(tabsPersistTimer.current);
+    tabsPersistTimer.current = setTimeout(() => {
+      tabsPersistTimer.current = null;
+      persistTabsNow();
+    }, 300);
+  }, [tabs, activeIndex, hydrated, persistTabsNow]);
+
+  useEffect(
+    () => () => {
+      if (tabsPersistTimer.current) {
+        clearTimeout(tabsPersistTimer.current);
+        tabsPersistTimer.current = null;
+        persistTabsNow();
+      }
+    },
+    [persistTabsNow],
+  );
 
   useEffect(() => {
     void loadSessions();
@@ -2731,11 +2779,15 @@ export default function ChatScreen() {
         (tab.session.id === session.id && tab.session.agentId === session.agentId),
     );
     if (existing >= 0) {
+      Keyboard.dismiss();
+      pagerSyncRef.current.suppressUntil = Date.now() + 150;
       setActiveIndex(existing);
-      pendingScrollRef.current = existing;
+      // 已经在标签列表里的会话：直接同步分页位置，不等下一次 tabs 变化。
+      pagerRef.current?.scrollToOffset({ offset: existing * widthRef.current, animated: false });
       return;
     }
     const next = [...list, { tabId, session }];
+    pagerSyncRef.current.suppressUntil = Date.now() + 200;
     setTabs(next);
     setActiveIndex(next.length - 1);
     pendingScrollRef.current = next.length - 1;
@@ -2766,6 +2818,7 @@ export default function ChatScreen() {
     const list = tabsRef.current;
     if (index < 0 || index >= list.length) return;
     Keyboard.dismiss();
+    pagerSyncRef.current.suppressUntil = Date.now() + 500;
     setActiveIndex(index);
     pagerRef.current?.scrollToOffset({ offset: index * widthRef.current, animated: true });
   };
@@ -2839,13 +2892,17 @@ export default function ChatScreen() {
   }, [params.sessionId, params.agentId, params.new, params.t, sessions, openSession, api, router]);
 
   // 新增/关闭标签或宽度变化后，把横向分页对齐到当前标签（无动画，避免跳动）。
-  useEffect(() => {
+  // 用 layout effect 在绘制前完成对齐，避免先闪一下旧页再跳过去。
+  useLayoutEffect(() => {
     if (pendingScrollRef.current === null) return;
     const target = pendingScrollRef.current;
     pendingScrollRef.current = null;
-    const timer = setTimeout(() => {
+    pagerSyncRef.current.suppressUntil = Date.now() + 200;
+    const jump = () =>
       pagerRef.current?.scrollToOffset({ offset: target * widthRef.current, animated: false });
-    }, 0);
+    jump();
+    // 首次挂载时 FlatList 可能还没完成布局，再补一次对齐兜底。
+    const timer = setTimeout(jump, 60);
     return () => clearTimeout(timer);
   }, [tabs, pageWidth]);
 
@@ -2866,7 +2923,18 @@ export default function ChatScreen() {
     }
   }, [activeIndex, tabs]);
 
+  // 左右滑屏时实时同步标签高亮：越过半页就切到相邻标签，而不是等惯性滚动结束。
+  const onPagerScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (Date.now() < pagerSyncRef.current.suppressUntil) return;
+    const width = widthRef.current || 1;
+    const index = Math.round(event.nativeEvent.contentOffset.x / width);
+    if (index >= 0 && index < tabsRef.current.length && index !== activeIndexRef.current) {
+      setActiveIndex(index);
+    }
+  };
+
   const onPagerEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    pagerSyncRef.current.suppressUntil = 0;
     const width = widthRef.current || 1;
     const index = Math.round(event.nativeEvent.contentOffset.x / width);
     if (index >= 0 && index < tabsRef.current.length && index !== activeIndexRef.current) {
