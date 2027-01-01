@@ -1,6 +1,28 @@
+import { useState } from "react";
 import type { ReactNode } from "react";
-import { NotebookPen, PanelLeftClose, PanelLeftOpen, QrCode, RefreshCw, Search } from "lucide-react";
+import {
+  Bell,
+  Ellipsis,
+  FolderOpen,
+  NotebookPen,
+  PanelLeftClose,
+  PanelLeftOpen,
+  QrCode,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { PhonePresence } from "./PhonePresence";
+import { api, errText } from "../lib/api";
+import type { AppNotification } from "../lib/types";
+
+function fmtSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
 
 export function TopBar({
   title,
@@ -9,13 +31,15 @@ export function TopBar({
   onRefresh,
   onQuickCapture,
   captureDisabled,
-  onOpenWorkspace,
-  workspaceUnread = 0,
   sidebarHidden,
   onToggleSidebar,
   onOpenSearch,
+  onOpenAssistant,
   onOpenPhoneConnect,
   onNotify,
+  dataDir,
+  notifications,
+  onOpenNotification,
 }: {
   title: string;
   subtitle: ReactNode;
@@ -23,16 +47,20 @@ export function TopBar({
   onRefresh: () => void;
   onQuickCapture: () => void;
   captureDisabled: boolean;
-  /** Agent 工作台：顶部栏里的多 CLI 任务入口。 */
-  onOpenWorkspace?: () => void;
-  workspaceUnread?: number;
   sidebarHidden?: boolean;
   onToggleSidebar?: () => void;
   onOpenSearch?: () => void;
+  /** 原侧栏底部的 AI 助手入口，收进顶栏右侧。 */
+  onOpenAssistant?: () => void;
   /** 顶部快捷入口：直接打开连接手机二维码（局域网 / 公共中继切换）。 */
   onOpenPhoneConnect?: () => void;
   /** 顶部提示：例如断开手机连接后的结果反馈。 */
   onNotify?: (kind: "ok" | "error" | "info", message: string) => void;
+  /** Log Trace 数据目录，用于「更多」菜单里的打开目录。 */
+  dataDir?: string;
+  /** 最近的任务完成 / 对话结束通知，点一条直接进入对应会话或页面。 */
+  notifications?: AppNotification[];
+  onOpenNotification?: (item: AppNotification) => void;
 }) {
   return (
     <header className="topbar">
