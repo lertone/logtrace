@@ -53,17 +53,17 @@ if (-not [string]::IsNullOrWhiteSpace($TitleHint)) {
 $hwnd = $proc.MainWindowHandle
 
 function Focus-Target {
-  [LtVision]::ShowWindow($hwnd, 9) | Out-Null
-  try {
-    $shell = New-Object -ComObject WScript.Shell
-    [void]$shell.AppActivate($proc.Id)
-  } catch { }
-  Start-Sleep -Milliseconds 300
-  if ([LtVision]::GetForegroundWindow() -ne $hwnd) {
+  for ($try = 0; $try -lt 3; $try++) {
+    [LtVision]::ShowWindow($hwnd, 9) | Out-Null
+    try {
+      $shell = New-Object -ComObject WScript.Shell
+      [void]$shell.AppActivate($proc.Id)
+    } catch { }
+    Start-Sleep -Milliseconds 300
+    if ([LtVision]::GetForegroundWindow() -eq $hwnd) { return $true }
     [LtVision]::SetForegroundWindow($hwnd) | Out-Null
     Start-Sleep -Milliseconds 250
-  }
-  if ([LtVision]::GetForegroundWindow() -ne $hwnd) {
+    if ([LtVision]::GetForegroundWindow() -eq $hwnd) { return $true }
     # 前台锁阻止 SetForegroundWindow 时，附到当前前台线程再试一次。
     try {
       $fg = [LtVision]::GetForegroundWindow()
@@ -75,8 +75,10 @@ function Focus-Target {
       [LtVision]::AttachThreadInput($cur, $fgThread, $false) | Out-Null
       Start-Sleep -Milliseconds 250
     } catch { }
+    if ([LtVision]::GetForegroundWindow() -eq $hwnd) { return $true }
+    Start-Sleep -Milliseconds 250
   }
-  return ([LtVision]::GetForegroundWindow() -eq $hwnd)
+  return $false
 }
 
 $foreground = Focus-Target

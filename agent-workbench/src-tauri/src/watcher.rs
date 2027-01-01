@@ -27,7 +27,13 @@ fn should_refresh_path(path: &Path) -> bool {
     }
     !path.components().any(|component| {
         let part = component.as_os_str().to_string_lossy().to_ascii_lowercase();
-        part == "attachments" || part.starts_with(".git") || part == "backups"
+        part == "attachments"
+            || part.starts_with(".git")
+            || part == "backups"
+            // 由后台生成的 Agent 上下文与日志不是账本数据，写入它们不应让
+            // 桌面/手机反复重建快照。
+            || part == "agents"
+            || part == "logs"
     })
 }
 

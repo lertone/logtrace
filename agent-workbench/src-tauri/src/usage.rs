@@ -1603,6 +1603,76 @@ mod tests {
     }
 
     #[test]
+    fn estimate_tokens_handles_cjk_and_ascii() {
+        let cjk = estimate_text_tokens("你好世界");
+        let ascii = estimate_text_tokens("hello world");
+        assert!(cjk >= 3 && cjk <= 5, "cjk={cjk}");
+        assert!(ascii >= 2 && ascii <= 5, "ascii={ascii}");
+        assert_eq!(estimate_text_tokens(""), 0);
+    }
+
+    #[test]
+    fn gateway_agent_names_map_to_known_ids() {
+        assert_eq!(agent_id_for_name("Claude Code"), "claude-code");
+        assert_eq!(agent_id_for_name("GitHub Copilot"), "copilot-cli");
+        assert_eq!(agent_id_for_name("Gateway"), "");
+        assert_eq!(display_agent("Gateway"), "未标注 Agent");
+        assert_eq!(display_agent(""), "未标注 Agent");
+        assert_eq!(display_agent("Claude Code"), "Claude Code");
+    }
+
+    #[test]
+    #[ignore]
+    fn dump_real_ledger_for_manual_check() {
+        let sessions = crate::sessions::scan();
+        let ledger = ledger();
+        println!(
+            "sessions={} total={} observed={} estimated={} unmetered={} calls={} minutes={}",
+            sessions.len(),
+            ledger.total_tokens,
+            ledger.observed_tokens,
+            ledger.estimated_tokens,
+            ledger.unmetered_sessions,
+            ledger.total_calls,
+            ledger.active_minutes
+        );
+        for source in &ledger.sources {
+            println!(
+                "SOURCE {} tokens={} calls={} sessions={}",
+                source.id, source.tokens, source.calls, source.sessions
+            );
+        }
+        for agent in ledger.agents.iter().take(10) {
+            println!(
+                "AGENT {} tokens={} observed={} estimated={} sessions={} minutes={} sources={:?}",
+                agent.agent,
+                agent.tokens,
+                agent.observed_tokens,
+                agent.estimated_tokens,
+                agent.sessions,
+                agent.minutes,
+                agent.sources
+            );
+        }
+        for project in ledger.projects.iter().take(8) {
+            println!(
+                "PROJECT {} tokens={} sessions={} unmetered={} agents={}",
+                project.project,
+                project.tokens,
+                project.sessions,
+                project.unmetered_sessions,
+                project.agents.len()
+            );
+        }
+        for model in ledger.models.iter().take(8) {
+            println!(
+                "MODEL {} / {} tokens={} calls={} agents={:?}",
+                model.model, model.provider, model.tokens, model.calls, model.agents
+            );
+        }
+    }
+
+    #[test]
     fn duplicate_project_names_get_no_name_based_id() {
         let known = vec![
             ("new-chat".to_string(), "p1".to_string()),
