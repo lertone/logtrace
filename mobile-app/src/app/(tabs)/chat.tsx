@@ -1868,3 +1868,113 @@ function ChatSessionPane({
                       ) : activeOption ? (
                         <Ionicons name="checkmark-circle" size={18} color={palette.accent} />
                       ) : null}
+                    </Pressable>
+                  );
+                })}
+                {filteredModels.length === 0 ? (
+                  <Text style={{ color: palette.faint, fontSize: 11.5 }}>没有匹配的模型</Text>
+                ) : null}
+              </View>
+            </ScrollView>
+          ) : !modelLoading && !modelError && modelInfo ? (
+            <Text style={{ color: palette.faint, fontSize: 11.5 }}>
+              这个 Agent 没有提供可切换的模型。
+            </Text>
+          ) : null}
+          {(modelInfo?.options ?? []).length > 0 ? (
+            <ScrollView
+              style={{ maxHeight: 300 }}
+              nestedScrollEnabled
+              keyboardShouldPersistTaps="handled"
+            >
+              <View style={{ gap: 12 }}>
+                {(modelInfo?.options ?? []).map((control) => (
+                  <View key={control.id}>
+                    <Text style={{ color: palette.text, fontSize: 12, fontWeight: '700' }}>
+                      {control.label}
+                    </Text>
+                    {control.note ? (
+                      <Text style={{ color: palette.faint, fontSize: 10.5, lineHeight: 15, marginTop: 2 }}>
+                        {control.note}
+                      </Text>
+                    ) : null}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                      {control.options.map((option) => {
+                        const active = option.value === control.selected;
+                        const applying = optionSaving === `${control.id}:${option.value}`;
+                        return (
+                          <Pressable
+                            key={option.value || '__default'}
+                            disabled={busy || Boolean(optionSaving) || control.editable === false}
+                            onPress={() => void pickOption(control.id, option.value)}
+                            style={[
+                              styles.optionChip,
+                              {
+                                borderColor: active ? palette.accent : palette.border,
+                                backgroundColor: active ? palette.accentSoft : palette.surface,
+                                opacity: busy || control.editable === false ? 0.6 : 1,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={{
+                                color: active ? palette.accent : palette.text,
+                                fontSize: 11,
+                                fontWeight: '600',
+                              }}
+                            >
+                              {option.label}
+                            </Text>
+                            {applying ? (
+                              <ActivityIndicator size="small" color={palette.accent} />
+                            ) : null}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+          ) : null}
+          <Text style={{ color: palette.faint, fontSize: 10, lineHeight: 15 }}>
+            模型和参数只影响当前会话；回复进行中需等本轮结束后再切换。
+          </Text>
+        </View>
+      </Sheet>
+
+      <Sheet
+        visible={Boolean(permission) && isActive}
+        onClose={() => {
+          // 审批必须明确选择允许或拒绝；超时由桌面端自动取消。
+        }}
+        title={permission?.title || 'Agent 需要你的确认'}
+      >
+        {permission ? (
+          <ScrollView
+            style={{ maxHeight: 430 }}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingBottom: 8, gap: 10 }}
+          >
+            {permission.questions && permission.questions.length > 0 ? (
+              <>
+                {permission.questions.map((question) => {
+                  const picked = questionPicked[question.id] ?? [];
+                  return (
+                    <View key={question.id} style={{ gap: 6 }}>
+                      {question.header ? (
+                        <Text style={{ color: palette.faint, fontSize: 10 }}>
+                          {question.header}
+                        </Text>
+                      ) : null}
+                      <Text
+                        style={{
+                          color: palette.text,
+                          fontSize: 12.5,
+                          fontWeight: '600',
+                          lineHeight: 18,
+                        }}
+                      >
+                        {question.question}
+                      </Text>
+                      <View style={{ gap: 6 }}>
