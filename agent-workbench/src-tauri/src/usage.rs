@@ -1394,6 +1394,116 @@ pub fn ledger() -> crate::models::UsageLedger {
             slot.tokens += call.tokens;
             if call.estimated {
                 slot.estimated_tokens += call.tokens;
+            } else {
+                slot.observed_tokens += call.tokens;
+            }
+            slot.calls += call.calls;
+        }
+    }
+
+    // 会话维度的数量/时长也并回 Agent 与项目。
+    for session in &session_rows {
+        let agent_key = if session.agent_id.is_empty() {
+            session.agent.clone()
+        } else {
+            session.agent_id.clone()
+        };
+        let agent_row = agents.entry(agent_key).or_insert_with(|| UsageAgentRow {
+            agent_id: session.agent_id.clone(),
+            agent: session.agent.clone(),
+            ..Default::default()
+        });
+        agent_row.sessions += 1;
+        agent_row.minutes += session.minutes;
+        let project_row = projects
+            .entry(session.project.clone())
+            .or_insert_with(|| UsageProjectRow {
+                project: session.project.clone(),
+                ..Default::default()
+            });
+        project_row.sessions += 1;
+        project_row.minutes += session.minutes;
+        if !session.metered {
+            project_row.unmetered_sessions += 1;
+        }
+        if session.updated_at > project_row.last_at {
+            project_row.last_at = session.updated_at.clone();
+        }
+        if let Some(existing) = project_row
+            .agents
+            .iter_mut()
+            .find(|item| item.agent == session.agent)
+        {
+            existing.sessions += 1;
+            existing.minutes += session.minutes;
+        } else {
+            project_row.agents.push(UsageAgentRow {
+                agent_id: session.agent_id.clone(),
+                agent: session.agent.clone(),
+                sessions: 1,
+                minutes: session.minutes,
+                ..Default::default()
+            });
+        }
+        if let Some(pos) = source_pos(&sources, &session.source) {
+            sources[pos].sessions += 1;
+        }
+    }
+
+    let mut agent_list: Vec<UsageAgentRow> = agents.into_values().collect();
+    agent_list.sort_by(|a, b| b.tokens.cmp(&a.tokens).then(b.sessions.cmp(&a.sessions)));
+    let mut model_list: Vec<UsageModelRow> = models.into_values().collect();
+    model_list.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    let mut project_list: Vec<UsageProjectRow> = projects.into_values().collect();
+    for project in &mut project_list {
+        project
+            .agents
+            .sort_by(|a, b| b.tokens.cmp(&a.tokens).then(b.sessions.cmp(&a.sessions)));
+    }
+    project_list.sort_by(|a, b| b.tokens.cmp(&a.tokens).then(b.sessions.cmp(&a.sessions)));
+
+    session_rows.sort_by(|a, b| {
+        b.tokens
+            .cmp(&a.tokens)
+            .then(b.updated_at.cmp(&a.updated_at))
+    });
+    let total_sessions = session_rows.len();
+    let unmetered_sessions = session_rows.iter().filter(|s| !s.metered).count();
+    session_rows.truncate(200);
+
+    let today = chrono::Local::now().date_naive();
+    let start = today - chrono::Duration::days(59);
+    let mut daily: Vec<UsageDayRow> = Vec::new();
+    let mut day = start;
+    while day <= today {
+        let key = day.format("%Y-%m-%d").to_string();
+        daily.push(daily_map.remove(&key).unwrap_or_else(|| UsageDayRow {
+            date: key,
+            ..Default::default()
+        }));
+        day += chrono::Duration::days(1);
+    }
+
+    let mut recent_calls = all_calls.clone();
+    recent_calls.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    let recent: Vec<UsageCallRow> = recent_calls
+        .iter()
+        .take(80)
+        .map(|call| UsageCallRow {
+            timestamp: call.timestamp.clone(),
+            source: call.source.clone(),
+            agent: call.agent.clone(),
+            agent_id: call.agent_id.clone(),
+            project: call.project.clone(),
+            model: call.model.clone(),
+            provider: call.provider.clone(),
+            input_tokens: call.input,
+            output_tokens: call.output,
+            cache_read_tokens: call.cache_read,
+            cache_write_tokens: call.cache_write,
+            tokens: call.tokens,
+            observed: call.observed,
+            estimated: call.estimated,
 #[cfg(test)]
 mod tests {
     use super::*;
