@@ -475,6 +475,47 @@ export function Workspace({
     }
   }, [open, load, refreshCatalog]);
 
+  // 从搜索或左下角列表带会话进来：已经开着就切过去，没开就加一个标签。
+  const focusHandled = useRef("");
+  const focusRetried = useRef("");
+  useEffect(() => {
+    if (!open || !focusSession) {
+      focusHandled.current = "";
+      focusRetried.current = "";
+      return;
+    }
+    const key = `${focusSession.agentId}:${focusSession.id}`;
+    if (focusHandled.current === key) return;
+    const match =
+      sessions.find(
+        (session) =>
+          session.id === focusSession.id && session.agentId === focusSession.agentId,
+      ) ?? tabs.find((tab) => tab.id === focusSession.id && tab.agentId === focusSession.agentId);
+    if (match) {
+      focusHandled.current = key;
+      openTab(match);
+      return;
+    }
+    // 通知/搜索带进来的会话可能刚生成、还不在本地缓存里：强制重扫一次再匹配。
+    if (focusRetried.current !== key) {
+      focusRetried.current = key;
+      void load(true);
+    }
+  }, [open, focusSession, sessions, tabs, openTab, load]);
+
+  // 从「+ 新建对话」进来时直接弹出选择 CLI 的面板。
+  const autoNewRef = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      autoNewRef.current = false;
+      return;
+    }
+    if (autoNewTab && !autoNewRef.current) {
+      autoNewRef.current = true;
+      setTabMenu("new");
+    }
+  }, [open, autoNewTab]);
+
   useEffect(() => {
     let alive = true;
     let unlisten: (() => void) | undefined;
@@ -492,26 +533,6 @@ export function Workspace({
     };
   }, []);
 
-  // 搜索命中会话时，等列表加载完再定位；只处理一次，避免刷新时抢回焦点。
-  const focusHandled = useRef("");
-  useEffect(() => {
-    if (!open || !focusSession) {
-      // 关闭或清空目标后重置，下一次搜索同一会话仍能自动打开。
-      focusHandled.current = "";
-      return;
-    }
-    const key = `${focusSession.agentId}:${focusSession.id}`;
-    if (focusHandled.current === key) return;
-    const match = sessions.find(
-      (session) =>
-        session.id === focusSession.id && session.agentId === focusSession.agentId,
-    );
-    if (match) {
-      focusHandled.current = key;
-      setActive(match);
-    }
-  }, [open, focusSession, sessions]);
-
   // 任一端开始/结束回复时刷新任务栏：手机新建的会话会出现在这里，
   // 消息数、排序和标题也跟着更新，不再需要手动点刷新。
   const runKey = (snapshot.chatRuns ?? [])
@@ -527,40 +548,18 @@ export function Workspace({
     const ending = Boolean(previous) && !runKey;
     const timer = window.setTimeout(
       () => {
-        void load(ending).then((list) => {
-          if (!ending) return;
-          // 用最新扫描结果替换当前会话对象，刷新消息数与累计 token。
-          setActive((prev) =>
-            prev
-              ? list.find((s) => s.id === prev.id && s.agentId === prev.agentId) ?? prev
-              : prev,
-          );
-        });
+        void load(ending);
       },
       ending ? 450 : 160,
     );
     return () => window.clearTimeout(timer);
   }, [open, runKey, load]);
 
-  // 新建会话的项目下拉：刚聊过的项目排最前，并作为默认选项。
-  const orderedProjects = useMemo(() => {
-    const chats = readRecentChatProjects();
-    return [...snapshot.projects].sort(
-      (a, b) => projectChatTime(b, chats) - projectChatTime(a, chats),
-    );
-  }, [snapshot.projects]);
-
-  useEffect(() => {
-    if (!open) return;
-    const project = orderedProjects[0]?.path ?? snapshot.projects[0]?.path ?? "";
-    setNewProject((current) => current || project);
-  }, [open, snapshot.projects, orderedProjects]);
-
   const runningKeys = useMemo(
     () => new Set((snapshot.chatRuns ?? []).map((run) => `${run.agentId}:${run.sessionId}`)),
     [snapshot.chatRuns],
   );
-  // 等用户确认的会话：Orca 里这一态叫「waiting on you」，列表要能一眼看出来。
+  // 等用户确认的会话：列表和标签页上都要能一眼看出来。
   const [waitingKeys, setWaitingKeys] = useState<Record<string, true>>({});
   useEffect(() => {
     const unlistens: (() => void)[] = [];
