@@ -801,6 +801,116 @@ pub(crate) fn copilot_state_summary(path: &Path) -> CopilotStateSummary {
                             summary.tokens += pick("inputTokens") + pick("outputTokens");
                         }
                     }
+                    _ => {}
+                }
+            }
+        }
+        line.clear();
+    }
+    if let Ok(mut map) = cache.lock() {
+        map.insert(path.to_path_buf(), (stamp, len, summary.clone()));
+    }
+    summary
+}
+
+/// 扫描新版 Copilot session-state 目录；旧 session-store.db 作为历史兜底。
+pub(super) fn scan_copilot_state(out: &mut Vec<AgentSession>) {
+    let root = paths::home().join(".copilot").join("session-state");
+    let Ok(entries) = fs::read_dir(&root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let events = dir.join("events.jsonl");
+        let Ok(meta) = fs::metadata(&events) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        let summary = copilot_state_summary(&events);
+        if summary.user_count == 0 && summary.tokens == 0 {
+            continue;
+        }
+        let yaml_text = fs::read_to_string(dir.join("workspace.yaml")).unwrap_or_default();
+        let yaml_lines: Vec<String> = yaml_text.lines().map(|l| l.to_string()).collect();
+        let id = {
+            let value = yaml_value(&yaml_lines, "id");
+            if value.is_empty() {
+                name.clone()
+            } else {
+                value
+            }
+        };
+        let mut cwd = clean_windows_path(&yaml_value(&yaml_lines, "cwd"));
+        if cwd.is_empty() {
+            cwd = summary.cwd.clone();
+        }
+        let mut title = yaml_value(&yaml_lines, "name");
+        if title.is_empty() || title.eq_ignore_ascii_case("new session") {
+            title = if summary.first_user.is_empty() {
+                "Copilot 会话".to_string()
+            } else {
+                summary.first_user.clone()
+            };
+        }
+        let updated_at = {
+            let value = yaml_value(&yaml_lines, "updated_at");
+            if !value.is_empty() {
+                value
+            } else if !summary.last_at.is_empty() {
+                summary.last_at.clone()
+            } else {
+                iso_mtime(&events)
+            }
+        };
+        let project = Path::new(&cwd)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.push(AgentSession {
+            id,
+            agent_id: "copilot-cli".into(),
+            agent: "GitHub Copilot".into(),
+            title,
+            project,
+            cwd,
+            updated_at,
+            message_count: summary.user_count,
+            source: events.to_string_lossy().into_owned(),
+            tokens: summary.tokens,
+        });
+    }
+}
+
+#[cfg(test)]
+mod copilot_state_tests {
+    use super::*;
+
+    #[test]
+    fn copilot_state_summary_reads_usage_and_title() {
+        let path = std::env::temp_dir().join(format!(
+            "logtrace-copilot-state-{}.jsonl",
+            std::process::id()
+        ));
+        let body = concat!(
+            "{\"type\":\"session.start\",\"data\":{\"context\":{\"cwd\":\"\\\\\\\\?\\\\C:\\\\Users\\\\HP\\\\Desktop\\\\Log Trace\"}},\"timestamp\":\"2027-01-01T01:00:00Z\"}\n",
+            "{\"type\":\"user.message\",\"data\":{\"content\":\"修复登录页\"},\"timestamp\":\"2027-01-01T01:00:01Z\"}\n",
+            "{\"type\":\"session.usage_record\",\"data\":{\"usage\":{\"inputTokens\":100,\"outputTokens\":20,\"cacheReadTokens\":80,\"cacheWriteTokens\":10}},\"timestamp\":\"2027-01-01T01:00:02Z\"}\n",
+            "{\"type\":\"session.usage_record\",\"data\":{\"usage\":{\"inputTokens\":50,\"outputTokens\":5}},\"timestamp\":\"2027-01-01T01:00:03Z\"}\n"
+        );
+        fs::write(&path, body).unwrap();
+        let summary = copilot_state_summary(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(summary.user_count, 1);
+        // input 已含缓存读写，不能再叠加 cacheRead/cacheWrite。
 /// CodeBuddy CN stores conversation metadata (not message bodies) in a small
 /// SQLite ItemTable. WorkBuddy uses a different store (~/.workbuddy), so this
 /// keeps the two products from being merged into one list.
