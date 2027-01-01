@@ -11313,3 +11313,113 @@ body.widget-body::before {
   background: var(--border);
 }
 .topbar-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.topbar-menu-item:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.topbar-menu-item:disabled {
+  opacity: 0.55;
+}
+.btn.ghost.icon.is-active {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* =====================================================================
+   终端风格 Agent 工作台：顶部标签栏 + 近黑终端画布
+   ===================================================================== */
+.ws-term,
+.chat-term {
+  --t-bg: #0c0c0c;
+  --t-panel: #131313;
+  --t-panel-2: #1a1a1a;
+  --t-tab: #1f1f1f;
+  --t-tab-active: #2b2b2b;
+  --t-border: #262626;
+  --t-border-2: #363636;
+  --t-text: #d9d9d9;
+  --t-text-2: #a9a9a9;
+  --t-text-3: #767676;
+  --t-text-strong: #ffffff;
+  --t-green: #7ee787;
+  --t-amber: #e3b341;
+  --t-red: #ff7b72;
+  --t-blue: #79c0ff;
+  --t-hover: rgba(255, 255, 255, 0.06);
+  --t-active: rgba(255, 255, 255, 0.1);
+  --t-code-bg: #080808;
+  --t-input-bg: #0a0a0a;
+  --t-user-bg: rgba(126, 231, 135, 0.07);
+  --t-user-border: rgba(126, 231, 135, 0.28);
+  --t-agent-line: rgba(255, 255, 255, 0.09);
+  --t-on-green: #0b1a0f;
+  --t-logo-dim: #4a4a4a;
+  --t-logo-bg: rgba(255, 255, 255, 0.08);
+  --t-logo-border: rgba(255, 255, 255, 0.16);
+  --t-run-ring: rgba(126, 231, 135, 0.22);
+  --t-shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
+}
+
+/* 浅色主题下的终端皮肤：浅灰底 + 深色字，保证绿色提示符、状态点与用户气泡清晰。 */
+:root[data-theme="light"] .ws-term,
+:root[data-theme="light"] .chat-term {
+  --t-bg: #f6f7f9;
+  --t-panel: #eef0f3;
+  --t-panel-2: #e6e9ee;
+  --t-tab: #e8ebef;
+  --t-tab-active: #ffffff;
+  --t-border: #d7dbe2;
+  --t-border-2: #bfc5cf;
+  --t-text: #1f2328;
+  --t-text-2: #4f5866;
+  --t-text-3: #6e7781;
+  --t-text-strong: #0f1419;
+  --t-green: #1a7f37;
+  --t-amber: #9a6700;
+  --t-red: #cf222e;
+  --t-blue: #0969da;
+  --t-hover: rgba(15, 23, 42, 0.06);
+  --t-active: rgba(15, 23, 42, 0.1);
+  --t-code-bg: #eef1f5;
+  --t-input-bg: #ffffff;
+  --t-user-bg: rgba(26, 127, 55, 0.07);
+  --t-user-border: rgba(26, 127, 55, 0.28);
+  --t-agent-line: rgba(15, 23, 42, 0.12);
+  --t-on-green: #ffffff;
+  --t-logo-dim: #aeb6c2;
+  --t-logo-bg: rgba(15, 23, 42, 0.06);
+  --t-logo-border: rgba(15, 23, 42, 0.12);
+  --t-run-ring: rgba(26, 127, 55, 0.25);
+  --t-shadow: 0 18px 46px rgba(15, 23, 42, 0.18);
+}
+.ws-term {
+  background: var(--t-bg);
+  color: var(--t-text);
+  font-family: var(--mono);
+}
+.ws-term .workspace-list {
+  background: var(--t-panel);
+  border-right-color: var(--t-border);
+}
+.ws-term .workspace-head strong {
+  color: var(--t-text);
+  font-family: var(--mono);
+}
+.ws-term .icon-btn {
+  color: var(--t-text-2);
+}
+.ws-term .icon-btn:hover {
+  background: var(--t-hover);
+  color: var(--t-text-strong);
+}
+.ws-term .workspace-search {
