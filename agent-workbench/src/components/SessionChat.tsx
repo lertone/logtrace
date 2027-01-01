@@ -39,6 +39,63 @@ import { CHAT_AGENT_IDS } from "../lib/chatAgents";
 import { AgentIcon } from "./AgentIcon";
 import { useAttachmentIntake } from "./Attachments";
 import { Markdown } from "./Markdown";
+import { setChatWaiting } from "../lib/chat-status";
+
+/** 未发送的输入与附件草稿：按会话保存在本机，切换标签 / 关闭工作台后恢复。 */
+const DRAFT_KEY = "chat-drafts.v1";
+
+interface ChatDraft {
+  text: string;
+  attachments: string[];
+  at: number;
+}
+
+function readDraftMap(): Record<string, ChatDraft> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}");
+    return raw && typeof raw === "object" ? (raw as Record<string, ChatDraft>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readDraft(agentId: string, sessionId: string): ChatDraft | null {
+  const key = `${agentId}:${sessionId}`;
+  const draft = readDraftMap()[key];
+  if (!draft) return null;
+  return {
+    text: typeof draft.text === "string" ? draft.text : "",
+    attachments: Array.isArray(draft.attachments)
+      ? draft.attachments.filter((item) => typeof item === "string")
+      : [],
+    at: Number(draft.at) || 0,
+  };
+}
+
+function writeDraft(
+  agentId: string,
+  sessionId: string,
+  text: string,
+  attachments: string[],
+) {
+  if (!agentId || !sessionId) return;
+  try {
+    const map = readDraftMap();
+    const key = `${agentId}:${sessionId}`;
+    if (!text.trim() && attachments.length === 0) {
+      if (!(key in map)) return;
+      delete map[key];
+    } else {
+      map[key] = { text, attachments, at: Date.now() };
+    }
+    const entries = Object.entries(map)
+      .sort((a, b) => (b[1].at || 0) - (a[1].at || 0))
+      .slice(0, 120);
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // localStorage 满了只影响下次恢复草稿，不影响正常发送。
+  }
+}
 
 const EMPTY_REPLY_HINT =
   "这次 Agent 没有返回任何内容。常见原因：CLI 首次运行需要登录或选择模型、项目目录里没有可读上下文、或者这条消息被上游安全策略拦下。可以换个 Agent 重发，或先在该 CLI 里手动跑一次完成登录。";
@@ -325,21 +382,22 @@ const ChatHistoryRow = memo(function ChatHistoryRow({
             <button
               key={path}
               className="chat-artifact"
-              title={`双击直接打开 ${fileBaseName(path)}；单击复制路径`}
+              title={`点击直接打开 ${fileBaseName(path)}；右键复制路径`}
               onClick={() =>
-                void copyText(path).then((ok) =>
-                  notify(
-                    ok ? "ok" : "error",
-                    ok ? `已复制路径：${fileBaseName(path)}` : "复制失败，请重试",
-                  ),
-                )
-              }
-              onDoubleClick={() =>
                 void api
                   .openFile(path)
                   .then(() => notify("ok", `已打开 ${fileBaseName(path)}`))
                   .catch((e) => notify("error", errText(e)))
               }
+              onContextMenu={(event) => {
+                event.preventDefault();
+                void copyText(path).then((ok) =>
+                  notify(
+                    ok ? "ok" : "error",
+                    ok ? `已复制路径：${fileBaseName(path)}` : "复制失败，请重试",
+                  ),
+                );
+              }}
             >
               <FolderOpen size={11} />
               {fileBaseName(path)}
@@ -388,6 +446,8 @@ export function SessionChat({
   const [elapsed, setElapsed] = useState(0);
   const [streamText, setStreamText] = useState("");
   const [tools, setTools] = useState<{ label: string; result?: string }[]>([]);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const restoringDraftRef = useRef(false);
   const [error, setError] = useState("");
   // Agent 请求的工具审批：不用窗口确认（会挡住正文），直接显示在消息流末尾。
   const [permission, setPermission] = useState<ChatPermissionRequest | null>(null);
@@ -579,12 +639,19 @@ export function SessionChat({
     const cachedHistory = readHistoryCache(session.agentId, session.id) ?? [];
     setHistory(cachedHistory);
     setLoading(true);
-    setInput("");
-    setAttachments([]);
+    // 恢复该会话上次没发出去的输入与附件；草稿为空时保持空输入框。
+    const draft = readDraft(session.agentId, session.id);
+    restoringDraftRef.current = true;
+    setInput(draft?.text ?? "");
+    setAttachments(draft?.attachments ?? []);
+    window.setTimeout(() => {
+      restoringDraftRef.current = false;
+    }, 0);
     setRunId(null);
     setPending(false);
     setStreamText("");
     setTools([]);
+    setToolsOpen(false);
     setError("");
     // 切换会话后即使还留着上一个会话的 run 结束事件也不能再影响本会话。
     setUsage({ input: 0, output: 0, cost: 0 });
@@ -617,6 +684,19 @@ export function SessionChat({
       alive = false;
     };
   }, [session.agentId, session.id, session.source]);
+
+  // 输入或附件变化时写入本机会话草稿，切换标签 / 关闭工作台后回来还在。
+  useEffect(() => {
+    if (restoringDraftRef.current) return;
+    writeDraft(session.agentId, session.id, input, attachments);
+  }, [input, attachments, session.agentId, session.id]);
+
+  // 等待用户授权 / 抉择时告诉左下角会话列表和标签栏，用琥珀色图标而不是转圈。
+  useEffect(() => {
+    const key = `${session.agentId}:${session.id}`;
+    setChatWaiting(key, Boolean(permission));
+    return () => setChatWaiting(key, false);
+  }, [permission, session.agentId, session.id]);
 
   // 切换会话时重置历史窗口，重新从最近 80 条开始显示。
   useEffect(() => {
@@ -1402,6 +1482,7 @@ export function SessionChat({
     if (fromComposer) {
       setInput("");
       setAttachments([]);
+      writeDraft(session.agentId, session.id, "", []);
     }
     awaitingRef.current = true;
     setPending(true);
@@ -1436,7 +1517,8 @@ export function SessionChat({
   };
 
   const stop = async () => {
-    const current = runRef.current;
+    // 本端发起的 run 用 runRef；手机端发起的 run 用快照里的 remoteRunId，同样能停。
+    const current = runRef.current || remoteRunId;
     if (!current) return;
     try {
       await api.stopSessionChat(current);
