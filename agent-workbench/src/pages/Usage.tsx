@@ -378,59 +378,28 @@ export function Usage({
               <span>时长</span>
               <span>最近活动</span>
             </div>
-            {!hasGatewayDaily ? (
-              <div className="usage-empty-note">暂无每日网关序列。</div>
-            ) : (
-              <div className="usage-daily-chart">
-                <ResponsiveContainer width="100%" height={168}>
-                  <ComposedChart data={daily} margin={{ top: 8, right: 8, left: -6, bottom: 0 }}>
-                    <CartesianGrid stroke={gridColor} strokeDasharray="2 6" vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fill: axisColor, fontSize: 9 }}
-                      axisLine={{ stroke: gridColor }}
-                      tickLine={false}
-                      minTickGap={24}
-                      tickMargin={6}
-                    />
-                    <YAxis
-                      tick={{ fill: axisColor, fontSize: 9 }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={36}
-                      tickFormatter={compact}
-                    />
-                    <Tooltip content={<DailyTip />} cursor={{ fill: "rgba(127,127,127,0.08)" }} />
-                    <Bar dataKey="tokens" fill={chartColor} radius={[2, 2, 0, 0]} maxBarSize={12} />
-                    <Line
-                      dataKey="cumulative"
-                      type="monotone"
-                      stroke={isLight ? "#8b93a3" : "#9a9a9a"}
-                      strokeWidth={1.4}
-                      dot={false}
-                      isAnimationActive={false}
-                    />
-                  </ComposedChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </section>
-        </div>
-
-        <div className="usage-insight-grid">
-          <section className="chart-card usage-panel">
-            <div className="usage-panel-head">
-              <h3>项目 Token 对比</h3>
-              <span>总计 {fmtTokens(totalMeasured)}</span>
-            </div>
-            {ranked.length === 0 ? (
-              <div className="usage-empty-note">还没有项目。</div>
-            ) : (
-              <div className="usage-rank-list">
-                {ranked.map((row) => (
-                  <div className="usage-rank-row" key={row.project.id}>
-                    <span className="usage-rank-name" title={row.project.path}>
-                      {row.project.alias || row.project.name}
+            {projects.slice(0, 24).map((project) => (
+              <div className="ul-row ul-row-project" key={project.project}>
+                <span className="ul-project-cell">
+                  <FolderOpen size={14} />
+                  <strong>{project.project}</strong>
+                  {project.unmeteredSessions > 0 ? (
+                    <em>另有 {project.unmeteredSessions} 个未计量会话</em>
+                  ) : null}
+                </span>
+                <span className="ul-num">{compact(project.tokens)}</span>
+                <span className="ul-project-agents">
+                  {project.agents.slice(0, 5).map((agent) => (
+                    <span
+                      className="ul-project-agent"
+                      key={`${project.project}-${agent.agent}`}
+                      title={`${agent.agent}：${compact(agent.tokens)} tok${
+                        agent.estimatedTokens > 0 ? `（估算 ${compact(agent.estimatedTokens)}）` : ""
+                      }${agent.sessions > 0 ? ` · ${agent.sessions} 个会话` : ""}`}
+                    >
+                      <AgentIcon id={agent.agentId || agent.agent} name={agent.agent} size={16} />
+                      <span>{agent.agent}</span>
+                      <b>{agent.tokens > 0 ? compact(agent.tokens) : "未计量"}</b>
                     </span>
                     <span className="usage-rank-bar">
                       <i style={{ width: `${Math.round((row.tokens / rankedMax) * 100)}%` }} />
