@@ -86,30 +86,49 @@ fn room_and_token(url: &str) -> Option<(String, String)> {
     Some((room, token))
 }
 
+/// 已有地址是否已经位于当前中继前缀下（按路径边界匹配，避免
+/// `https://host/relay` 误匹配 `https://host/relay-old/...`）。
+fn under_base(existing: &str, base: &str) -> bool {
+    existing == base
+        || existing
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// 计算已有房间地址在新中继前缀下的结果：已属于当前前缀则原样复用，
+/// 否则保留 room/token 只迁移前缀（例如从 workers.dev 换成自有中继）。
+/// 返回 `None` 表示没有可复用的旧地址。
+fn migrated_room_url(base: &str, existing: &str) -> Option<(String, bool)> {
+    let base = base.trim().trim_end_matches('/');
+    let existing = existing.trim().trim_end_matches('/');
+    if existing.is_empty() {
+        return None;
+    }
+    if under_base(existing, base) {
+        return Some((existing.to_string(), false));
+    }
+    let (room, token) = room_and_token(existing)?;
+    Some((build_url(base, &room, &token), true))
+}
+
 /// 确保配置里有房间地址；没有就生成一个并保存。返回最终地址。
 pub fn ensure_room(base: &str) -> Result<String, String> {
     let mut config = ledger::load_config();
-    let base = base.trim_end_matches('/');
-    let existing = config.relay_remote_url.trim().trim_end_matches('/').to_string();
-    if !existing.is_empty() {
-        // 中继域名换了（例如从 workers.dev 换成自有域名）时，保留房间口令，
-        // 只把主机部分迁移到新地址，手机重新扫码即可，不用重新配对。
-        if existing.starts_with(base) {
-            return Ok(existing);
-        }
-        if let Some((room, token)) = room_and_token(&existing) {
-            let url = build_url(base, &room, &token);
-            config.relay_remote_url = url.clone();
-            let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-            std::fs::write(paths::config_file(), json)
-                .map_err(|e| format!("保存中继地址失败：{e}"))?;
-            return Ok(url);
-        }
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("中继地址为空".into());
     }
-    let url = build_url(base, &random_hex(8), &random_hex(16));
-    config.relay_remote_url = url.clone();
-    let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    std::fs::write(paths::config_file(), json).map_err(|e| format!("保存中继地址失败：{e}"))?;
+    let existing = config.relay_remote_url.trim().trim_end_matches('/').to_string();
+    let (url, changed) = match migrated_room_url(base, &existing) {
+        Some(result) => result,
+        None => (build_url(base, &random_hex(8), &random_hex(16)), true),
+    };
+    if changed {
+        config.relay_remote_url = url.clone();
+        let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+        std::fs::write(paths::config_file(), json)
+            .map_err(|e| format!("保存中继地址失败：{e}"))?;
+    }
     Ok(url)
 }
 
@@ -175,11 +194,29 @@ fn tls_config() -> Result<rustls::ClientConfig, String> {
     Ok(config)
 }
 
+/// 把 WebSocket 建连错误转成可读提示：HTTP 404 通常是中继路径前缀不对，
+/// 之前统一写成「TLS 握手失败」会掩盖真正原因。
+fn describe_ws_error(error: &tungstenite::Error) -> String {
+    match error {
+        tungstenite::Error::Http(response) => {
+            let code = response.status().as_u16();
+            let hint = if code == 404 {
+                "（中继地址路径不正确，请检查公共中继地址是否包含完整路径前缀）"
+            } else {
+                ""
+            };
+            format!("中继握手失败：HTTP {code}{hint}")
+        }
+        tungstenite::Error::Url(error) => format!("中继地址无效：{error}"),
+        other => format!("中继 TLS 握手失败：{other}"),
+    }
+}
+
 /// 连接公共中继 WebSocket。`wss://` 使用系统根证书 + 构建时注入的私有 CA，
 /// 这样连接自建 IP 证书服务器时不需要用户手动信任证书。
 fn connect_relay(ws_url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
     if !ws_url.starts_with("wss://") {
-        let (socket, _) = tungstenite::connect(ws_url).map_err(|e| format!("{e}"))?;
+        let (socket, _) = tungstenite::connect(ws_url).map_err(|e| describe_ws_error(&e))?;
         return Ok(socket);
     }
     let request = ws_url
@@ -213,7 +250,10 @@ fn connect_relay(ws_url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, S
         None,
         Some(tungstenite::Connector::Rustls(Arc::new(config))),
     )
-    .map_err(|e| format!("中继 TLS 握手失败：{e}"))?;
+    .map_err(|error| match error {
+        tungstenite::handshake::HandshakeError::Failure(err) => describe_ws_error(&err),
+        other => format!("中继 TLS 握手失败：{other}"),
+    })?;
     Ok(socket)
 }
 
@@ -263,15 +303,20 @@ pub fn start(base_url: &str) -> Result<(), String> {
                         }
                     }
                     connected_slot().store(false, Ordering::SeqCst);
+                    if !ENABLED.load(Ordering::SeqCst)
+                        || GENERATION.load(Ordering::SeqCst) != generation
+                    {
+                        break;
+                    }
+                    set_detail(format!("中继断开，{backoff} 秒后重试…"));
                 }
                 Err(error) => {
-                    set_detail(format!("中继连接失败：{error}"));
+                    // 把具体失败原因留在状态里，设置页能直接看到是 DNS、TCP、TLS
+                    // 还是中继路径（HTTP 404）出错，而不是只有“重试中”。
+                    connected_slot().store(false, Ordering::SeqCst);
+                    set_detail(format!("中继连接失败：{error}；{backoff} 秒后重试…"));
                 }
             }
-            if !ENABLED.load(Ordering::SeqCst) || GENERATION.load(Ordering::SeqCst) != generation {
-                break;
-            }
-            set_detail(format!("中继断开，{backoff} 秒后重试…"));
             for _ in 0..backoff {
                 if !ENABLED.load(Ordering::SeqCst)
                     || GENERATION.load(Ordering::SeqCst) != generation
