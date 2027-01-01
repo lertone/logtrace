@@ -844,6 +844,116 @@ fn claude_native_calls(
         if let Some((m, l, calls)) = map.get(path) {
             if *m == stamp && *l == len {
                 return calls
+                    .iter()
+                    .cloned()
+                    .map(|mut call| {
+                        call.project = project.to_string();
+                        call.project_id = project_id.to_string();
+                        call
+                    })
+                    .collect();
+            }
+        }
+    }
+    let mut ordered: Vec<LedgerCall> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    if let Ok(file) = std::fs::File::open(path) {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+            if !line.contains("\"usage\"") || !line.contains("\"assistant\"") {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if value.get("type").and_then(|v| v.as_str()) != Some("assistant") {
+                continue;
+            }
+            let Some(usage) = value.pointer("/message/usage") else {
+                continue;
+            };
+            let pick = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
+            let input = pick("input_tokens");
+            let output = pick("output_tokens");
+            let cache_write = pick("cache_creation_input_tokens");
+            let cache_read = pick("cache_read_input_tokens");
+            // 与现有 claude_total_tokens 口径一致：缓存命中不计入新消耗，缓存写入计入。
+            let tokens = input + output + cache_write;
+            if tokens <= 0 {
+                continue;
+            }
+            let model = value
+                .pointer("/message/model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("未记录模型")
+                .to_string();
+            let timestamp = value
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let call = LedgerCall {
+                timestamp,
+                source: "native".into(),
+                agent_id: String::new(),
+                agent: agent.to_string(),
+                project: project.to_string(),
+                project_id: project_id.to_string(),
+                model,
+                provider: agent.to_string(),
+                input,
+                output,
+                cache_read,
+                cache_write,
+                tokens,
+                observed: true,
+                estimated: false,
+                calls: 1,
+                latency_ms: 0,
+                duration_ms: 0,
+                session_id: session_id.to_string(),
+            };
+            let key = value
+                .pointer("/message/id")
+                .and_then(|v| v.as_str())
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| format!("anon-{}", ordered.len()));
+            if let Some(pos) = index.get(&key).copied() {
+                ordered[pos] = call;
+            } else {
+                index.insert(key, ordered.len());
+                ordered.push(call);
+            }
+        }
+    }
+    if let Ok(mut map) = cache.lock() {
+        map.insert(path.to_path_buf(), (stamp, len, ordered.clone()));
+    }
+    ordered
+}
+
+fn estimate_text_tokens(text: &str) -> i64 {
+    let mut cjk = 0f64;
+    let mut other = 0f64;
+    for ch in text.chars() {
+        let code = ch as u32;
+        if (0x4E00..=0x9FFF).contains(&code)
+            || (0x3000..=0x303F).contains(&code)
+            || (0xFF00..=0xFFEF).contains(&code)
+        {
+            cjk += 1.0;
+        } else if !ch.is_whitespace() {
+            other += 1.0;
+        }
+    }
+    (cjk * 0.75 + other * 0.28).ceil() as i64
+}
+
+/// 没有原生 usage 记录的 JSONL 会话：按可见正文粗估（不含上下文重发）。
+fn estimate_session_calls(session: &crate::models::AgentSession) -> Option<(i64, i64, usize)> {
+    use std::sync::{Mutex, OnceLock};
+    type Entry = (u64, u64, Option<(i64, i64, usize)>);
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();
 #[cfg(test)]
 mod tests {
     use super::*;
