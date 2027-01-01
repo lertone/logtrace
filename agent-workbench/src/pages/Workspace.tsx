@@ -9,11 +9,11 @@ import {
   FolderOpen,
   Loader2,
   LogIn,
-  MessageSquarePlus,
   PackagePlus,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  Plus,
   RefreshCw,
   Search,
   Trash2,
@@ -41,11 +41,12 @@ import {
   sessionKey,
   sessionMetaKey,
 } from "../lib/workspace-prefs";
-import { projectChatTime, readRecentChatProjects } from "../lib/recent-projects";
 import { CHAT_AGENTS, CHAT_AGENT_IDS } from "../lib/chatAgents";
 
 /** 工作台只负责 CLI 会话，检测页里的豆包、Trae 等图形 Agent 不进任务栏。 */
 const CLI_AGENTS = CHAT_AGENT_IDS;
+/** 已打开的终端标签页：刷新或重开工作台后仍保留。 */
+const WORKSPACE_TABS_KEY = "workspace-tabs.v1";
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -61,6 +62,24 @@ function writeJson(key: string, value: unknown) {
   } catch {
     // 本地偏好写不进去不影响对话。
   }
+}
+
+function readStoredTabs(): { tabs: AgentSession[]; active: string } {
+  const raw = readJson<{ tabs?: unknown; active?: unknown }>(WORKSPACE_TABS_KEY, {});
+  const tabs = Array.isArray(raw.tabs)
+    ? (raw.tabs as AgentSession[]).filter(
+        (tab) =>
+          tab &&
+          typeof tab.agentId === "string" &&
+          typeof tab.id === "string" &&
+          tab.id &&
+          !tab.id.startsWith("draft-"),
+      )
+    : [];
+  return {
+    tabs,
+    active: typeof raw.active === "string" ? raw.active : "",
+  };
 }
 
 /** CLI 自动生成的会话名是一串 ISO 时间，显示成简短的中文时间。 */
@@ -96,9 +115,15 @@ function authBadgeLabel(item: CliCatalogItem): string {
   return "状态未知";
 }
 
+function samePath(a: string, b: string) {
+  const norm = (value: string) => value.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  return Boolean(a.trim() && b.trim() && norm(a) === norm(b));
+}
+
 /**
- * 全屏 Agent 工作台：左侧列出所有 CLI 会话，右侧直接续聊。
- * 支持搜索、重命名、隐藏、新建、把上下文转交给另一个 Agent。
+ * 终端风格的 Agent 工作台：
+ * 顶部像 Windows Terminal 一样用标签页管理多个 CLI 会话，
+ * 左侧保留会话列表，右侧直接续聊；新建标签不强制绑定项目文件夹。
  */
 export function Workspace({
   open,
@@ -106,17 +131,22 @@ export function Workspace({
   notify,
   onClose,
   focusSession,
+  autoNewTab = false,
 }: {
   open: boolean;
   snapshot: Snapshot;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
   onClose: () => void;
-  /** 从全局搜索跳进来时直接打开的目标会话。 */
+  /** 从搜索或左下角列表跳进来时直接打开的目标会话。 */
   focusSession?: { id: string; agentId: string } | null;
+  /** 左下角「+ 新建对话」进入时直接弹出选择 CLI 的面板。 */
+  autoNewTab?: boolean;
 }) {
+  const stored = useMemo(() => readStoredTabs(), []);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [loading, setLoading] = useState(false);
-  const [active, setActive] = useState<AgentSession | null>(null);
+  const [tabs, setTabs] = useState<AgentSession[]>(stored.tabs);
+  const [activeKey, setActiveKey] = useState(stored.active);
   const [query, setQuery] = useState("");
   const [seen, setSeen] = useState<Record<string, string>>(() => readWorkspaceSeen());
   // 改名/删除以服务端共享元数据为准；旧本地别名与隐藏列表只做一次性兼容兜底。
@@ -130,9 +160,8 @@ export function Workspace({
   );
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
-  const [newOpen, setNewOpen] = useState(false);
-  const [newProject, setNewProject] = useState("");
-  const [newAgent, setNewAgent] = useState("claude-code");
+  /** 顶部标签栏右侧弹出的面板：新建标签（选 CLI）或已打开标签列表。 */
+  const [tabMenu, setTabMenu] = useState<"new" | "list" | null>(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalog, setCatalog] = useState<CliCatalogItem[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
@@ -140,7 +169,12 @@ export function Workspace({
   const [catalogQuery, setCatalogQuery] = useState("");
   const [installing, setInstalling] = useState<Record<string, boolean>>({});
   const [installLog, setInstallLog] = useState<Record<string, string>>({});
+  const [homeDir, setHomeDir] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activeKeyRef = useRef(activeKey);
+  activeKeyRef.current = activeKey;
 
   const refreshCatalog = useCallback(async (force = false) => {
     setCatalogLoading(true);
@@ -156,6 +190,21 @@ export function Workspace({
       setCatalogLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    api
+      .homeDir()
+      .then((dir) => setHomeDir(dir || ""))
+      .catch(() => {});
+  }, []);
+
+  // 已打开的标签页写回本地：下次打开工作台还在，像终端一样接着用。
+  useEffect(() => {
+    writeJson(WORKSPACE_TABS_KEY, {
+      tabs: tabs.filter((tab) => !tab.id.startsWith("draft-")),
+      active: activeKey,
+    });
+  }, [tabs, activeKey]);
 
   const installedCatalog = useMemo(
     () => catalog.filter((item) => item.installed),
@@ -179,6 +228,10 @@ export function Workspace({
         };
       }).sort((a, b) => Number(b.installed) - Number(a.installed)),
     [catalog],
+  );
+  const installedAgents = useMemo(
+    () => agentOptions.filter((agent) => agent.installed),
+    [agentOptions],
   );
 
   const visibleCatalog = useMemo(() => {
@@ -211,7 +264,6 @@ export function Workspace({
       setCatalog((prev) => prev.map((entry) => (entry.id === item.id ? updated : entry)));
       if (updated.installed) {
         notify("ok", `${item.name} 已安装，可以直接新建对话`);
-        setNewAgent(item.id);
       } else {
         notify("info", `${item.name} 安装完成，但还没检测到命令，可点刷新重试`);
       }
@@ -229,9 +281,8 @@ export function Workspace({
       notify("info", `${item.name} 尚未安装，请先一键安装`);
       return;
     }
-    setNewAgent(item.id);
-    setNewOpen(true);
     setCatalogOpen(false);
+    createTab(item.id, item.name);
   };
 
   /** 打开系统终端完成登录；不在应用内嵌终端，登录态交给 CLI 自己保存。 */
@@ -252,17 +303,25 @@ export function Workspace({
     notify(ok ? "ok" : "error", ok ? `已复制：${command}` : "复制失败");
   };
 
+  const reconcileTabs = useCallback((list: AgentSession[]) => {
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (tab.id.startsWith("draft-")) return tab;
+        const fresh = list.find((s) => s.id === tab.id && s.agentId === tab.agentId);
+        return fresh ? { ...tab, ...fresh } : tab;
+      }),
+    );
+  }, []);
+
   const load = useCallback(
     async (fresh = false) => {
       setLoading(true);
       try {
         const list = await api.scanSessions(fresh);
         const cli = list.filter((session) => CLI_AGENTS.has(session.agentId));
-        // 新建的草稿会话先留着，等真实会话落盘后再替换；其它会话整体以最新扫描为准。
-        setSessions((prev) => [
-          ...prev.filter((session) => session.id.startsWith("draft-")),
-          ...cli,
-        ]);
+        // 其它会话整体以最新扫描为准；草稿只存在标签页里，不混进扫描结果。
+        setSessions(cli);
+        reconcileTabs(cli);
         return cli;
       } catch (e) {
         notify("error", errText(e));
@@ -271,7 +330,7 @@ export function Workspace({
         setLoading(false);
       }
     },
-    [notify],
+    [notify, reconcileTabs],
   );
 
   /** 只有用户点「重新检测」才探测 CLI 与外部 ACP 会话；打开工作台走缓存。 */
