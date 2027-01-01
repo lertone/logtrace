@@ -833,13 +833,13 @@ export function Workspace({
     setSeen((prev) => {
       const next = { ...prev, [realKey]: real.updatedAt || "" };
       writeJson(SEEN_KEY, next);
-    }
+      return next;
+    });
   };
 
   /** 把当前会话的最后几轮整理成上下文，交给另一个 Agent 继续。 */
   const handover = async (session: AgentSession) => {
     const target = CHAT_AGENTS.find((item) => item.id !== session.agentId) ?? CHAT_AGENTS[0];
-    const project = snapshot.projects.find((item) => item.name === session.project);
     try {
       const history = session.source
         ? await api.getSessionMessages(session.agentId, session.id, session.source, 12)
@@ -850,13 +850,11 @@ export function Workspace({
         .join("\n\n");
       const text = `继续这个任务（上下文来自 ${session.agent}）：\n\n${digest}\n\n请先概括当前进度，再继续。`;
       const copied = await copyText(text);
-      setNewProject(project?.path ?? session.cwd);
-      setNewAgent(target.id);
-      setNewOpen(true);
+      createTab(target.id, target.label);
       notify(
         copied ? "info" : "error",
         copied
-          ? `已复制 ${target.label} 的交接上下文，创建后粘贴发送即可`
+          ? `已复制 ${target.label} 的交接上下文，在新标签里粘贴发送即可`
           : "已准备交接内容，但复制失败，请手动复制",
       );
     } catch (e) {
@@ -867,7 +865,7 @@ export function Workspace({
   if (!open) return null;
 
   return (
-    <div className="workspace-root" role="dialog" aria-modal="true">
+    <div className="workspace-root ws-term" role="dialog" aria-modal="true">
       <aside className={`workspace-list${railCollapsed ? " collapsed" : ""}`}>
         <header className="workspace-head">
           <strong>Agent 工作台</strong>
@@ -896,11 +894,13 @@ export function Workspace({
             >
               <PackagePlus size={14} />
             </button>
-            <button className="icon-btn" title="新建会话" onClick={() => setNewOpen(true)}>
-              <MessageSquarePlus size={14} />
-            </button>
-            <button className="icon-btn" title="关闭工作台" onClick={onClose}>
-              <X size={14} />
+            <button
+              className="icon-btn"
+              title="新建标签页 (Ctrl+T)"
+              aria-label="新建标签页"
+              onClick={() => setTabMenu("new")}
+            >
+              <Plus size={15} />
             </button>
           </div>
         </header>
@@ -958,7 +958,7 @@ export function Workspace({
 
         <div className="workspace-items">
           {list.length === 0 && hits.length === 0 ? (
-            <p className="workspace-empty">还没有会话。点右上角新建，或先在项目里跑一次 Agent。</p>
+            <p className="workspace-empty">还没有会话。点右上角 + 开一个标签页，或先在项目里跑一次 Agent。</p>
           ) : (
             grouped.map((group) => (
               <div key={group.project} className="workspace-group">
