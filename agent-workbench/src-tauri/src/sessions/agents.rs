@@ -911,6 +911,13 @@ mod copilot_state_tests {
         let _ = fs::remove_file(&path);
         assert_eq!(summary.user_count, 1);
         // input 已含缓存读写，不能再叠加 cacheRead/cacheWrite。
+        assert_eq!(summary.tokens, 175);
+        assert_eq!(summary.first_user, "修复登录页");
+        assert_eq!(summary.cwd, r"C:\Users\HP\Desktop\Log Trace");
+        assert_eq!(summary.last_at, "2027-01-01T01:00:03Z");
+    }
+}
+
 /// CodeBuddy CN stores conversation metadata (not message bodies) in a small
 /// SQLite ItemTable. WorkBuddy uses a different store (~/.workbuddy), so this
 /// keeps the two products from being merged into one list.
@@ -968,6 +975,7 @@ pub(super) fn scan_copilot(out: &mut Vec<AgentSession>) {
         if id.is_empty() || cwd.is_empty() {
             continue;
         }
+        let cwd = clean_windows_path(&cwd);
         let project = Path::new(&cwd)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

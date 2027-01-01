@@ -1,5 +1,5 @@
 use super::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::SystemTime;
 
@@ -112,11 +112,14 @@ fn tail_lines(path: &Path) -> Vec<String> {
     lines
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     pub role: String,
     pub text: String,
+    /// 原始日志里的时间戳（ISO 字符串，可能为空）；用于对话里显示时间。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub at: String,
 }
 
 /// ACP `session/load` 回放或其他来源已经拼好的消息列表：统一清洗并按轮合并。
@@ -132,6 +135,16 @@ pub(crate) fn collect_messages(items: Vec<(String, String)>, limit: usize) -> Ve
 /// 追加一条历史消息；同一轮里连续的助手片段（多步工具调用、多个 text part）
 /// 合并成一条完整回复，避免任务栏和对话里出现一排“分批回复”的气泡。
 fn push_message(out: &mut VecDeque<ChatMessage>, role: &str, text: &str, limit: usize) {
+    push_message_at(out, role, text, "", limit);
+}
+
+fn push_message_at(
+    out: &mut VecDeque<ChatMessage>,
+    role: &str,
+    text: &str,
+    at: &str,
+    limit: usize,
+) {
     let text = text.trim();
     if text.is_empty() {
         return;
@@ -152,10 +165,23 @@ fn push_message(out: &mut VecDeque<ChatMessage>, role: &str, text: &str, limit: 
     out.push_back(ChatMessage {
         role: role.to_string(),
         text: text.to_string(),
+        at: at.to_string(),
     });
     while out.len() > limit {
         out.pop_front();
     }
+}
+
+fn timestamp_text(value: &Value) -> String {
+    for key in ["timestamp", "created_at", "createdAt", "time", "updated_at"] {
+        if let Some(text) = value.get(key).and_then(|v| v.as_str()) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    String::new()
 }
 
 /// 把消息内容（字符串或内容块数组）里的正文拼出来；推理/思考块不展示。
@@ -388,6 +414,8 @@ pub fn read_messages(session: &AgentSession, limit: usize) -> Vec<ChatMessage> {
         .unwrap_or_default();
     match session.agent_id.as_str() {
         "copilot-cli" if extension == "db" => copilot_messages(source, &session.id, limit),
+        // 新版 Copilot CLI 把会话写在 ~/.copilot/session-state/<id>/events.jsonl。
+        "copilot-cli" if extension == "jsonl" => copilot_events_messages(source, limit),
         "opencode" | "zcode" if extension == "db" => {
             opencode_messages(source, &session.id, limit)
         }
@@ -661,9 +689,83 @@ fn jsonl_messages_uncached(path: &Path, limit: usize) -> Vec<ChatMessage> {
         let Some(content) = content else { continue };
         let Some(text) = text_of(content) else { continue };
         let text = clean_chat_text(&text, role);
+        let at = timestamp_text(&value);
         // 长会话只保留末尾的 limit 条；旧实现从文件开头读，打开时看到的
         // 是很久以前的对话，还会把整个文件读一遍。同一轮的助手片段合并。
-        push_message(&mut out, role, &text, limit);
+        push_message_at(&mut out, role, &text, &at, limit);
+    }
+    out.into()
+}
+
+/// 新版 GitHub Copilot CLI 的事件日志（events.jsonl）：用户正文在 user.message，
+/// 助手正文在 assistant.message（多步工具调用时可能为空），最终答复常放在
+/// task_complete 工具的 arguments.summary 里；session.task_complete 是同一份
+/// 摘要的重复记录，需要跳过避免重复。
+fn copilot_events_messages(path: &Path, limit: usize) -> Vec<ChatMessage> {
+    cached_tail_messages(path, limit, copilot_events_messages_uncached)
+}
+
+fn copilot_events_messages_uncached(path: &Path, limit: usize) -> Vec<ChatMessage> {
+    let mut out: VecDeque<ChatMessage> = VecDeque::new();
+    let mut last_task_summary = String::new();
+    for line in tail_lines(path) {
+        if !line.contains("\"user.message\"")
+            && !line.contains("\"assistant.message\"")
+            && !line.contains("\"session.task_complete\"")
+        {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let data = value.get("data").cloned().unwrap_or(Value::Null);
+        let at = timestamp_text(&value);
+        match kind {
+            "user.message" => {
+                if let Some(text) = data.get("content").and_then(|v| v.as_str()) {
+                    let cleaned = clean_chat_text(text, "user");
+                    if !cleaned.is_empty() {
+                        push_message_at(&mut out, "user", &cleaned, &at, limit);
+                        last_task_summary.clear();
+                    }
+                }
+            }
+            "assistant.message" => {
+                if let Some(text) = data.get("content").and_then(|v| v.as_str()) {
+                    let cleaned = clean_chat_text(text, "assistant");
+                    if !cleaned.is_empty() {
+                        push_message_at(&mut out, "assistant", &cleaned, &at, limit);
+                    }
+                }
+                if let Some(tools) = data.get("toolRequests").and_then(|v| v.as_array()) {
+                    for tool in tools {
+                        if tool.get("name").and_then(|v| v.as_str()) != Some("task_complete") {
+                            continue;
+                        }
+                        if let Some(summary) = tool
+                            .pointer("/arguments/summary")
+                            .and_then(|v| v.as_str())
+                        {
+                            let cleaned = clean_chat_text(summary, "assistant");
+                            if !cleaned.is_empty() {
+                                last_task_summary = cleaned.clone();
+                                push_message_at(&mut out, "assistant", &cleaned, &at, limit);
+                            }
+                        }
+                    }
+                }
+            }
+            "session.task_complete" => {
+                if let Some(summary) = data.get("summary").and_then(|v| v.as_str()) {
+                    let cleaned = clean_chat_text(summary, "assistant");
+                    if !cleaned.is_empty() && cleaned != last_task_summary {
+                        push_message_at(&mut out, "assistant", &cleaned, &at, limit);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
     out.into()
 }
