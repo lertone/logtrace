@@ -1340,7 +1340,7 @@ export function Workspace({
                   <div className="cli-modal-title">
                     <strong>发现 CLI Agent</strong>
                     <span>
-                      一键安装本机还没有的 Agent CLI；装好后就能在工作台里新建对话、续聊和同步手机端。点「重新检测」会短暂启动已安装 CLI 查询版本、登录状态与外部会话。
+                      一键安装本机还没有的 Agent CLI；装好后就能在工作台里新建标签、续聊和同步手机端。点「重新检测」会短暂启动已安装 CLI 查询版本、登录状态与外部会话。
                     </span>
                   </div>
                   <div className="cli-modal-head-actions">
@@ -1459,7 +1459,7 @@ export function Workspace({
                         ) : null}
                         {item.installed ? (
                           <button className="btn sm" onClick={() => startChatWith(item)}>
-                            <MessageSquarePlus size={12} /> 新建对话
+                            <Plus size={12} /> 新建标签
                           </button>
                         ) : null}
                         {item.installed ? (

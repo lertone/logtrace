@@ -1,21 +1,21 @@
 /* ---------- light theme ---------- */
 
 :root[data-theme="light"] {
-  --bg: #f3f5f8;
+  --bg: #f5f6f8;
   --bg-elev: #ffffff;
-  --bg-sidebar: #eceef3;
+  --bg-sidebar: #eef0f3;
   --surface: #ffffff;
-  --surface-2: #f4f5f8;
-  --surface-3: #e9ebf0;
-  --border: #dfe2e8;
-  --border-strong: #c6ccd6;
-  --text: #191c22;
-  --text-2: #4b5260;
-  --text-3: #7b8290;
-  --accent: #20242b;
-  --accent-2: #20242b;
+  --surface-2: #f3f4f6;
+  --surface-3: #e8eaee;
+  --border: #d7dbe2;
+  --border-strong: #aeb6c2;
+  --text: #0d1117;
+  --text-2: #2f3640;
+  --text-3: #5b6472;
+  --accent: #111827;
+  --accent-2: #111827;
   --accent-contrast: #ffffff;
-  --accent-soft: rgba(32, 36, 43, 0.07);
+  --accent-soft: rgba(17, 24, 39, 0.07);
   --ok: #178a4f;
   --ok-soft: rgba(23, 138, 79, 0.1);
   --warn: #a0660b;
@@ -1175,3 +1175,81 @@
 }
 
 
+
+/* ---------- 0.13.8 全局排版升级：向「工作台会话列表」看齐的清晰黑白与字重 ---------- */
+body {
+  font-weight: 500;
+  letter-spacing: -0.003em;
+}
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+.nav-label {
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-2);
+}
+.nav-item {
+  font-weight: 500;
+  color: var(--text-2);
+}
+.nav-item:hover,
+.nav-item.active {
+  color: var(--text);
+}
+.nav-item.active {
+  font-weight: 600;
+}
+.nav-sub-item {
+  font-weight: 500;
+}
+.nav-sub-item.active {
+  font-weight: 600;
+  color: var(--text);
+}
+.topbar-titles h1 {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.topbar-subtitle {
+  color: var(--text-2);
+  font-weight: 500;
+}
+.panel-title,
+.section-head h2 {
+  font-weight: 700;
+  color: var(--text);
+}
+.muted,
+.hint {
+  color: var(--text-2);
+}
+.small {
+  font-weight: 500;
+}
+.field label {
+  font-weight: 600;
+  color: var(--text-2);
+}
+.btn,
+.chip {
+  font-weight: 600;
+}
+.ws-dock-item-title {
+  font-weight: 700;
+}
+.ws-dock-item-sub {
+  color: var(--text-2);
+}
+.input,
+.textarea,
+.select {
+  font-weight: 500;
+}
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--text-3);
+}
