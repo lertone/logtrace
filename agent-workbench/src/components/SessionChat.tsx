@@ -371,6 +371,8 @@ export function SessionChat({
   notify: (kind: "ok" | "error" | "info", message: string) => void;
   /** 嵌在工作台里时不再使用抽屉遮罩，直接铺满右侧。 */
   inline?: boolean;
+  /** 终端皮肤：近黑背景、等宽字体、提示符式输入和欢迎块，用在多标签工作台里。 */
+  terminal?: boolean;
   /** 正在进行的对话（含手机端发起的），用于同步「思考中」。 */
   runs?: ChatRunView[];
   /** 对话事件版本号：变化说明另一端产生了新回复，用于兜底重读历史。 */
@@ -390,6 +392,8 @@ export function SessionChat({
   // Agent 请求的工具审批：不用窗口确认（会挡住正文），直接显示在消息流末尾。
   const [permission, setPermission] = useState<ChatPermissionRequest | null>(null);
   const [permissionBusy, setPermissionBusy] = useState("");
+  const [questionPicked, setQuestionPicked] = useState<Record<string, string[]>>({});
+  const [questionOther, setQuestionOther] = useState("");
   const [readOnly, setReadOnly] = useState(false);
   const [modelInfo, setModelInfo] = useState<SessionModelInfo | null>(null);
   const [modelOpen, setModelOpen] = useState(false);
@@ -953,6 +957,10 @@ export function SessionChat({
     }
   };
 
+  // 不再在打开会话时自动拉起 CLI 探测模型：那会在多标签工作台里同时起多个
+  // 常驻进程，豆包等 ACP CLI 每次握手要数秒，直接把界面拖到「未响应」。
+  // 模型与选项只在用户点开选择器时按需读取，平时用上次缓存的标签显示。
+
   const toggleModels = () => {
     if (!supported) return;
     const next = !modelOpen;
@@ -1346,10 +1354,37 @@ export function SessionChat({
     }
   };
 
-  const send = async () => {
-    const text = input.trim();
-    if ((!text && attachments.length === 0) || !supported || busy) return;
-    const files = attachments;
+  useEffect(() => {
+    setQuestionPicked({});
+    setQuestionOther("");
+  }, [permission?.permissionId]);
+
+  /** 回答 Claude / Codex 的结构化提问（AskUserQuestion / requestUserInput）。 */
+  const submitQuestionAnswers = async () => {
+    if (!permission?.questions?.length || permissionBusy) return;
+    const answers: Record<string, string | string[]> = {};
+    const free = questionOther.trim();
+    for (const question of permission.questions) {
+      const picked = questionPicked[question.id] ?? [];
+      if (question.multiSelect) {
+        if (picked.length > 0) answers[question.id] = picked;
+        else if (free) answers[question.id] = free;
+      } else if (picked[0]) {
+        answers[question.id] = picked[0];
+      } else if (free) {
+        answers[question.id] = free;
+      }
+    }
+    if (Object.keys(answers).length === 0 && !free) {
+      notify("info", "请选择一个选项或填写补充说明");
+      return;
+    }
+    await answerPermission(JSON.stringify({ answers, response: free }));
+  };
+
+  const sendText = async (rawText: string, files: string[], fromComposer: boolean) => {
+    const text = rawText.trim();
+    if ((!text && files.length === 0) || !supported || busy) return;
     const sendKey = sessionKeyRef.current;
     setError("");
     errorRef.current = "";
@@ -1360,9 +1395,14 @@ export function SessionChat({
     const echo = files.length
       ? `${text || "（附件）"}\n\n附件：${files.map(fileBaseName).join("、")}`
       : text;
-    setHistory((prev) => [...prev, { role: "user", text: echo }]);
-    setInput("");
-    setAttachments([]);
+    setHistory((prev) => [
+      ...prev,
+      { role: "user", text: echo, at: new Date().toISOString() },
+    ]);
+    if (fromComposer) {
+      setInput("");
+      setAttachments([]);
+    }
     awaitingRef.current = true;
     setPending(true);
     startedRef.current = Date.now();
@@ -1389,6 +1429,10 @@ export function SessionChat({
       setError(message);
       notify("error", message);
     }
+  };
+
+  const send = async () => {
+    await sendText(input, attachments, true);
   };
 
   const stop = async () => {
