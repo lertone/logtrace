@@ -1259,6 +1259,105 @@ fn codebuddy_native_calls(
     project: &str,
     project_id: &str,
 ) -> Vec<LedgerCall> {
+    type Entry = (u64, u64, Vec<LedgerCall>);
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();
+    let Some((stamp, len)) = file_stamp(path) else {
+        return Vec::new();
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some((m, l, calls)) = map.get(path) {
+            if *m == stamp && *l == len {
+                return calls
+                    .iter()
+                    .cloned()
+                    .map(|mut call| {
+                        call.agent = agent.to_string();
+                        call.project = project.to_string();
+                        call.project_id = project_id.to_string();
+                        call.session_id = session_id.to_string();
+                        call
+                    })
+                    .collect();
+            }
+        }
+    }
+    let mut ordered: Vec<LedgerCall> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    if let Ok(file) = File::open(path) {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+            if !line.contains("rawUsage") {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            let Some(provider) = value.get("providerData") else {
+                continue;
+            };
+            let Some(raw) = provider.get("rawUsage") else {
+                continue;
+            };
+            let pick = |key: &str| raw.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
+            let input = pick("prompt_tokens");
+            let output = pick("completion_tokens");
+            let cache_read = pick("prompt_cache_hit_tokens");
+            let cache_write = pick("prompt_cache_write_tokens");
+            let tokens = pick("total_tokens").max(input + output);
+            if tokens <= 0 {
+                continue;
+            }
+            let model = provider
+                .get("model")
+                .or_else(|| provider.get("requestModelName"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("未记录模型")
+                .to_string();
+            let timestamp = value
+                .get("timestamp")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(|s| s.to_string())
+                        .or_else(|| v.as_i64().map(ms_epoch_to_iso))
+                })
+                .unwrap_or_default();
+            let call = native_ledger_call(
+                timestamp,
+                "codebuddy-code",
+                agent,
+                project,
+                project_id,
+                model,
+                input,
+                output,
+                cache_read,
+                cache_write,
+                tokens,
+                session_id,
+            );
+            let key = provider
+                .get("messageId")
+                .or_else(|| provider.get("conversationRequestId"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("anon-{}", ordered.len()));
+            if let Some(pos) = index.get(&key).copied() {
+                ordered[pos] = call;
+            } else {
+                index.insert(key, ordered.len());
+                ordered.push(call);
+            }
+        }
+    }
+    if let Ok(mut map) = cache.lock() {
+        map.insert(path.to_path_buf(), (stamp, len, ordered.clone()));
+    }
+    ordered
+}
+
 fn estimate_text_tokens(text: &str) -> i64 {
     let mut cjk = 0f64;
     let mut other = 0f64;
@@ -1408,6 +1507,8 @@ pub fn ledger() -> crate::models::UsageLedger {
         .collect();
     let sessions = crate::sessions::scan_fast();
     let mut session_rows: Vec<UsageSessionRow> = Vec::new();
+    // Qwen Code 的用量记在全局 token-usage 文件里，按 sessionId 挂回会话行。
+    let mut qwen_calls = qwen_native_calls();
     for session in &sessions {
         let (project, project_id) = match project_for_path(&session.cwd, &known) {
             Some(item) => (item.name.clone(), item.id.clone()),
@@ -1442,7 +1543,9 @@ pub fn ledger() -> crate::models::UsageLedger {
                 &project_id,
             );
         } else if ext == "jsonl"
-            && (session.agent_id == "claude-code" || source.contains("\\.claude\\projects\\"))
+            && (session.agent_id == "claude-code"
+                || session.agent_id == "qoder-cli"
+                || source.contains("\\.claude\\projects\\"))
         {
             calls = claude_native_calls(
                 std::path::Path::new(&session.source),
