@@ -108,3 +108,39 @@ class BackgroundSyncService : Service() {
     }
     val pending = PendingIntent.getActivity(context, notificationId, intent, flags)
     val builder =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Notification.Builder(context, channelId)
+      } else {
+        Notification.Builder(context)
+      }
+    return builder
+      .setSmallIcon(R.drawable.ic_stat_logtrace)
+      .setContentTitle("Log Trace 后台同步中")
+      .setContentText("正在接收任务完成提醒")
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setShowWhen(false)
+      .setContentIntent(pending)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .build()
+  }
+
+  private fun reactApplicationContext(): Context = applicationContext
+
+  private fun startForegroundCompat() {
+    val notification = buildNotification()
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+      } else {
+        startForeground(notificationId, notification)
+      }
+    } catch (_: Throwable) {
+      try {
+        startForeground(notificationId, notification)
+      } catch (_: Throwable) {
+        // 某些 ROM 限制后台前台服务时忽略，不让应用崩溃。
+      }
+    }
+  }
+}
