@@ -128,46 +128,12 @@ export default function TabsLayout() {
           </Pressable>
         </View>
       ) : null}
-      <Tabs
-        screenOptions={{
-          headerShown: false,
-          tabBarActiveTintColor: palette.accent,
-          tabBarInactiveTintColor: palette.faint,
-          tabBarStyle: {
-            backgroundColor: palette.panelTint,
-            borderTopColor: palette.accentLine,
-            borderTopWidth: 1,
-            height: 62 + insets.bottom,
-            paddingTop: 5,
-            paddingBottom: insets.bottom + 3,
-            ...(hideTabBar ? { display: 'none' as const } : null),
-          },
-          tabBarLabelStyle: { fontSize: 10, fontWeight: '600' },
-          tabBarHideOnKeyboard: true,
-        }}
-      >
-        <Tabs.Screen name="index" options={{ title: '概览', tabBarIcon: icon('grid-outline') }} />
-        <Tabs.Screen name="projects" options={{ title: '项目', tabBarIcon: icon('folder-outline') }} />
-        <Tabs.Screen
-          name="chat"
-          options={{
-            title: '对话',
-            tabBarIcon: chatIcon,
-            tabBarLabel: ({ focused }) => (
-              <Text
-                style={{
-                  color: focused ? palette.accent : palette.faint,
-                  fontSize: 10,
-                  fontWeight: '700',
-                }}
-              >
-                对话
-              </Text>
-            ),
-          }}
-        />
-        <Tabs.Screen name="todos" options={{ title: '待办', tabBarIcon: icon('checkbox-outline') }} />
-        <Tabs.Screen name="me" options={{ title: '我的', tabBarIcon: icon('person-circle-outline') }} />
+      <Tabs screenOptions={screenOptions}>
+        <Tabs.Screen name="index" options={tabOptions.index} />
+        <Tabs.Screen name="projects" options={tabOptions.projects} />
+        <Tabs.Screen name="chat" options={tabOptions.chat} />
+        <Tabs.Screen name="todos" options={tabOptions.todos} />
+        <Tabs.Screen name="me" options={tabOptions.me} />
       </Tabs>
     </>
   );
@@ -240,18 +206,22 @@ const styles = StyleSheet.create({
     fontSize: 9.5,
     fontWeight: '700',
   },
-  chatCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    borderWidth: 2,
+  tabIconWrap: {
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabIconPill: {
+    width: 44,
+    height: 26,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
   chatRunDot: {
     position: 'absolute',
-    top: -1,
-    right: -1,
+    top: 1,
+    right: 4,
     width: 9,
     height: 9,
     borderRadius: 5,
