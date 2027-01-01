@@ -1064,6 +1064,116 @@ pub fn ledger() -> crate::models::UsageLedger {
             calls: 1,
             latency_ms: call.latency_ms as i64,
             duration_ms: 0,
+            session_id: String::new(),
+        });
+    }
+
+    // 2) 本地 CLI 会话日志：有 usage 记录按真实调用拆开，没有就按正文粗估或标未计量。
+    let known = crate::projects::load_projects();
+    let minutes_by_source: HashMap<String, i64> = crate::sessions::work_spans_cached()
+        .into_iter()
+        .map(|span| (normalize_path(&span.source), span.minutes))
+        .collect();
+    let sessions = crate::sessions::scan_fast();
+    let mut session_rows: Vec<UsageSessionRow> = Vec::new();
+    for session in &sessions {
+        let (project, project_id) = match project_for_path(&session.cwd, &known) {
+            Some(item) => (item.name.clone(), item.id.clone()),
+            None => {
+                let fallback = if !session.project.trim().is_empty() {
+                    session.project.clone()
+                } else if !session.cwd.trim().is_empty() {
+                    std::path::Path::new(&session.cwd)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                (fallback, String::new())
+            }
+        };
+        if project.is_empty() {
+            continue;
+        }
+        let source = session.source.to_lowercase().replace('/', "\\");
+        let ext = std::path::Path::new(&session.source)
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let mut calls: Vec<LedgerCall> = Vec::new();
+        if session.agent_id == "copilot-cli" && ext == "jsonl" {
+            calls = copilot_native_calls(
+                std::path::Path::new(&session.source),
+                &session.id,
+                &project,
+                &project_id,
+            );
+        } else if ext == "jsonl"
+            && (session.agent_id == "claude-code" || source.contains("\\.claude\\projects\\"))
+        {
+            calls = claude_native_calls(
+                std::path::Path::new(&session.source),
+                &session.id,
+                &session.agent,
+                &project,
+                &project_id,
+            );
+        }
+        if calls.is_empty() && session.tokens > 0 {
+            calls.push(LedgerCall {
+                timestamp: session.updated_at.clone(),
+                source: "native".into(),
+                agent_id: session.agent_id.clone(),
+                agent: session.agent.clone(),
+                project: project.clone(),
+                project_id: project_id.clone(),
+                model: "未记录模型".into(),
+                provider: session.agent.clone(),
+                input: 0,
+                output: 0,
+                cache_read: 0,
+                cache_write: 0,
+                tokens: session.tokens,
+                observed: true,
+                estimated: false,
+                calls: 1,
+                latency_ms: 0,
+                duration_ms: 0,
+                session_id: session.id.clone(),
+            });
+        }
+        // 没有原生 usage 的本地 JSONL 会话：按可见正文粗估；ACP/IDE 云端会话无法估算。
+        if calls.is_empty()
+            && ext == "jsonl"
+            && !crate::commands::is_acp_agent(&session.agent_id)
+            && !matches!(session.agent_id.as_str(), "trae-cn" | "trae")
+        {
+            if let Some((input, output, count)) = estimate_session_calls(session) {
+                calls.push(LedgerCall {
+                    timestamp: session.updated_at.clone(),
+                    source: "estimate".into(),
+                    agent_id: session.agent_id.clone(),
+                    agent: session.agent.clone(),
+                    project: project.clone(),
+                    project_id: project_id.clone(),
+                    model: "未记录模型".into(),
+                    provider: session.agent.clone(),
+                    input,
+                    output,
+                    cache_read: 0,
+                    cache_write: 0,
+                    tokens: input + output,
+                    observed: false,
+                    estimated: true,
+                    calls: count.max(1),
+                    latency_ms: 0,
+                    duration_ms: 0,
+                    session_id: session.id.clone(),
+                });
+            }
+        }
+        for call in &mut calls {
 #[cfg(test)]
 mod tests {
     use super::*;
