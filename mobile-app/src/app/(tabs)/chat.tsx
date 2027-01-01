@@ -1208,3 +1208,113 @@ function ChatSessionPane({
   };
 
   /** 回复桌面端转过来的工具审批 / Agent 提问。 */
+  const resolvePermission = async (optionId: string) => {
+    const current = permission;
+    if (!api || !current || permissionBusy || permissionBusyRef.current) return;
+    permissionBusyRef.current = true;
+    setPermissionBusy(optionId);
+    try {
+      await api.chatResolvePermission(current.permissionId, optionId);
+      setPermission(null);
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      permissionBusyRef.current = false;
+      setPermissionBusy('');
+    }
+  };
+
+  const submitQuestionAnswers = async () => {
+    const current = permission;
+    if (!current?.questions?.length) return;
+    const answers: Record<string, string | string[]> = {};
+    const free = questionOther.trim();
+    for (const question of current.questions) {
+      const picked = questionPicked[question.id] ?? [];
+      if (question.multiSelect) {
+        if (picked.length > 0) answers[question.id] = picked;
+        else if (free) answers[question.id] = free;
+      } else if (picked[0]) {
+        answers[question.id] = picked[0];
+      } else if (free) {
+        answers[question.id] = free;
+      }
+    }
+    if (Object.keys(answers).length === 0 && !free) {
+      show('请选择一个选项或填写补充说明', 'info');
+      return;
+    }
+    await resolvePermission(JSON.stringify({ answers, response: free }));
+  };
+
+  /// 下载 Agent 产物到手机缓存，再交给系统分享/保存。
+  const downloadFile = async (target: { name: string; path: string }) => {
+    if (!api || downloading === target.path) return;
+    setDownloading(target.path);
+    setArtifactBusy(true);
+    try {
+      const file = new File(Paths.cache, target.name || fileBaseName(target.path) || 'artifact');
+      const info = await downloadArtifactToFile(api, target.path, file, () => {});
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(file.uri, {
+          dialogTitle: `保存 ${info.name || target.name}`,
+        });
+      } else {
+        show(`已保存到 ${file.uri}`, 'ok');
+      }
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setArtifactBusy(false);
+      setDownloading('');
+    }
+  };
+
+  /** 程序滚动期间短暂忽略 onScroll 的中间位置，避免自动贴底被误判成用户上滑。 */
+  const scrollDown = (animated = true) => {
+    const token = ++scrollSuppressTokenRef.current;
+    suppressScrollRef.current = true;
+    scrollRef.current?.scrollToEnd({ animated });
+    setTimeout(
+      () => {
+        if (scrollSuppressTokenRef.current === token) suppressScrollRef.current = false;
+      },
+      animated ? 400 : 120,
+    );
+  };
+
+  /** 只有停留在底部附近时才跟随新内容；上滑阅读时不再被拽回底部。 */
+  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    // 打开长对话时的自动贴底阶段：虚拟列表分批渲染会触发多次中间滚动，
+    // 不能把中间位置误判成用户上滑，否则后面的消息就再也贴不到底部。
+    if (initialPinRef.current || suppressScrollRef.current) return;
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const bottom =
+      contentSize.height - contentOffset.y - layoutMeasurement.height < 64;
+    atBottomRef.current = bottom;
+    setShowJump((prev) => (prev === !bottom ? prev : !bottom));
+  };
+
+  const jumpToBottom = () => {
+    initialPinRef.current = false;
+    atBottomRef.current = true;
+    setShowJump(false);
+    scrollDown(true);
+  };
+
+  // 消息插入、缓存铺满或切换会话后，连续几次把列表钉在最底部；
+  // 覆盖 FlatList 分批渲染导致的 contentSize 变化，直到用户主动拖动为止。
+  useEffect(() => {
+    if (!active) return;
+    if (!(initialPinRef.current || atBottomRef.current)) return;
+    const token = ++pinTokenRef.current;
+    const jump = () => {
+      if (pinTokenRef.current !== token) return;
+      if (!(initialPinRef.current || atBottomRef.current)) return;
+      scrollDown(false);
+    };
+    jump();
+    const timers = [50, 160, 360, 760, 1400].map((ms) => setTimeout(jump, ms));
+    return () => timers.forEach((timer) => clearTimeout(timer));
+  }, [active?.id, active?.agentId, messages.length]);
+
