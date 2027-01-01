@@ -12083,3 +12083,113 @@ body.widget-body::before {
   color: var(--t-text-3);
   font-family: var(--mono);
   margin-right: 3px;
+}
+.chat-term .chat-copy {
+  opacity: 0.62;
+  color: var(--t-text-3);
+}
+.chat-term .chat-msg:hover .chat-copy,
+.chat-term .chat-copy:focus-visible {
+  opacity: 1;
+}
+.chat-term .chat-retry {
+  width: auto;
+  padding: 2px 6px;
+  gap: 3px;
+  font-size: 10px;
+  font-family: var(--mono);
+  color: var(--t-green);
+}
+.chat-term .chat-retry:hover {
+  background: var(--t-hover);
+  color: var(--t-green);
+}
+.chat-zoom-pill {
+  flex: none;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+.chat-zoom-pill:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.chat-term .chat-zoom-pill {
+  border-color: var(--t-border);
+  background: var(--t-panel-2);
+  color: var(--t-text-3);
+}
+.chat-term .chat-zoom-pill:hover {
+  color: var(--t-text);
+  border-color: var(--t-border-2);
+}
+.chat-msg-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+.chat-term .md-code {
+  background: var(--t-code-bg);
+  border-color: var(--t-border);
+  color: var(--t-text);
+}
+.chat-term .md-inline-code {
+  background: var(--t-panel-2);
+}
+.chat-term .md-quote {
+  border-left-color: var(--t-border-2);
+  color: var(--t-text-2, #a9a9a9);
+}
+.chat-term .md-table-wrap {
+  border-color: var(--t-border, #262626);
+}
+.chat-term .md-table th {
+  background: var(--t-panel-2);
+}
+.chat-term .md-hr {
+  border-top-color: var(--t-border, #262626);
+}
+.chat-term .md-path:hover {
+  background: rgba(126, 231, 135, 0.18);
+  color: var(--t-text-strong);
+}
+.chat-term .chat-artifact {
+  height: 26px;
+  background: var(--t-panel);
+  border-color: var(--t-border, #262626);
+  color: var(--t-text, #d9d9d9);
+  font-family: var(--mono);
+}
+.chat-term .chat-artifact:hover {
+  border-color: var(--t-green, #7ee787);
+  color: var(--t-text-strong);
+}
+.chat-term .chat-copy {
+  color: var(--t-text-3, #767676);
+}
+.chat-term .chat-copy:hover {
+  background: var(--t-panel-2);
+  color: var(--t-text, #d9d9d9);
+}
+.chat-term .chat-typing {
+  color: var(--t-text-2, #a9a9a9);
+}
+.chat-term .chat-typing::before {
+  background: var(--t-green, #7ee787);
+}
+.chat-term .chat-stream-status {
+  color: var(--t-text-3, #767676);
+  font-family: var(--mono);
+}
+.chat-term .chat-tools .chip {
+  background: var(--t-panel-2);
+  border-color: var(--t-border, #262626);
+  color: var(--t-text-2, #a9a9a9);
+  font-family: var(--mono);
