@@ -1428,3 +1428,113 @@ function ChatSessionPane({
         extraData={`${mode}:${busy}:${lastUserText}`}
         keyExtractor={(item, index) => `${item.role}-${index}`}
         renderItem={({ item, index }) => (
+          <ChatMessageRow
+            message={item}
+            agentId={active.agentId}
+            agent={active.agent}
+            cwd={active.cwd}
+            onCopy={copyText}
+            onArtifact={openArtifact}
+            onEdit={editMessage}
+            onRetry={retryLast}
+            canRetry={
+              index === messages.length - 1 &&
+              item.role !== 'user' &&
+              !busy &&
+              Boolean(lastUserText)
+            }
+            theme={mode}
+          />
+        )}
+        ListHeaderComponent={
+          messages.length === 0 && !streamText && !busy ? (
+            <View style={styles.termWelcome}>
+              <AgentBadge id={active.agentId} name={active.agent} size={48} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.termWelcomeTitle}>{active.agent}</Text>
+                <Text style={styles.termWelcomeSub}>
+                  {modelInfo?.current || modelLabel || 'CLI 对话'}
+                </Text>
+                <Text numberOfLines={1} style={styles.termWelcomeSub}>
+                  {active.cwd || '用户主目录'}
+                </Text>
+              </View>
+              <Text style={styles.termWelcomeHint}>
+                <Text style={{ color: TERM.green, fontWeight: '700' }}>❯ </Text>
+                输入消息开始对话，Enter 发送；可直接在下方上传文件给电脑端 Agent 读取。
+              </Text>
+            </View>
+          ) : undefined
+        }
+        ListFooterComponent={
+          <>
+            {showRemotePrompt ? (
+              <ChatMessageRow
+                message={{ role: 'user', text: remotePrompt }}
+                agentId={active.agentId}
+                agent={active.agent}
+                cwd={active.cwd}
+                onCopy={copyText}
+                onArtifact={openArtifact}
+                theme={mode}
+              />
+            ) : null}
+            {(streamText || busy) && (
+              <View style={styles.termStreaming}>
+                {tools.length > 0 ? (
+                  <Pressable
+                    onPress={() => setShowTools((value) => !value)}
+                    hitSlop={6}
+                    style={{ marginBottom: 6 }}
+                  >
+                    <Text style={{ color: TERM.green, fontSize: 10 }}>
+                      {showTools ? '收起执行过程' : `执行过程 ${tools.length} 步（点此展开）`}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {showTools && tools.length > 0 ? (
+                  <View style={styles.tools}>
+                    {tools.map((tool, index) => (
+                      <Chip key={`${tool}-${index}`} label={cleanMobileText(tool)} tone="muted" />
+                    ))}
+                  </View>
+                ) : null}
+                {streamText ? (
+                  splitToolNoise(streamText).visible ? (
+                    <MessageBody
+                      text={splitToolNoise(streamText).visible}
+                      color={TERM.text}
+                      live
+                    />
+                  ) : (
+                    <Text style={{ color: TERM.text3, fontSize: 11.5 }}>
+                      （工具执行记录已折叠，回复生成中…）
+                    </Text>
+                  )
+                ) : (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <ActivityIndicator
+                      size="small"
+                      color={TERM.green}
+                      style={{ transform: [{ scale: 0.65 }] }}
+                    />
+                    <Text style={{ color: TERM.text2, fontSize: 12.5 }}>正在思考…</Text>
+                  </View>
+                )}
+                {busy && slow ? (
+                  <Text style={{ color: TERM.text3, fontSize: 10.5, marginTop: 6, lineHeight: 16 }}>
+                    较久没有新内容。如果 Agent 要执行命令，需要到电脑端点「允许」；3 分钟不处理会自动跳过这一步。
+                  </Text>
+                ) : null}
+                {streamText ? (
+                  <View style={styles.artifacts}>
+                    {extractArtifacts(cleanMobileText(streamText), active.cwd).map((path) => (
+                      <Pressable
+                        key={path}
+                        onPress={() => openArtifact(fileBaseName(path), path)}
+                        style={[styles.artifact, { borderColor: TERM.border }]}
+                      >
+                        <Ionicons name="document-outline" size={12} color={TERM.text2} />
+                        <Text numberOfLines={1} style={{ color: TERM.text, fontSize: 10.5 }}>
+                          {fileBaseName(path)}
+                        </Text>
