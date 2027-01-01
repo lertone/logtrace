@@ -550,88 +550,9 @@ export function Usage({
           网关与本地日志是两套独立来源，若同一请求同时经过两者可能重复计入，请以来源卡片分开查看。
         </span>
       </footer>
-                    <div className="usage-card-chart">
-                      <span className="usage-chart-label">近 30 天</span>
-                      <div className="usage-mini-bars">
-                        {(usageItem?.series ?? []).slice(-30).map((point) => {
-                          const max = Math.max(
-                            1,
-                            ...(usageItem?.series ?? []).map((row) => row.tokens),
-                          );
-                          return (
-                            <span
-                              key={point.date}
-                              className={`bar${point.tokens > 0 ? "" : " zero"}`}
-                              style={{
-                                height: `${Math.max(2, Math.round((point.tokens / max) * 100))}%`,
-                              }}
-                              title={`${point.date} · ${fmtTokens(point.tokens)} tok · ${point.calls} 次调用`}
-                            />
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        <div className="section-head">
-          <h2>口径</h2>
-        </div>
-        <div className="panel">
-          <div className="panel-body usage-notes">
-            <div>
-              <strong>怎么才会有数据</strong>
-              网关 Token 需要 Agent 的 Base URL 指向本机网关；不经过网关时，会用 Agent
-              本地会话日志里的 Token 作为回退（同一项目 + Agent 只要网关有数据，就不再叠加
-              原生值，避免重复计数），并标注「原生」。平均待办周期需要至少一条回写 done 的待办；
-              未计量只统计网关请求里上游没返回 usage 的调用。
-            </div>
-            <div>
-              <strong>项目处理时间</strong>
-              优先使用本地 Agent 会话日志的「创建 → 最后写入」时长；并行会话的重叠区间会先去重，
-              读不到会话时用账本记录的相邻间隔（≤30 分钟）估算，因此会标注「账本节奏估算」。
-              它是近似活跃时长，不是待办周期，也不是项目存在时长。
-            </div>
-            <div>
-              <strong>任务成本</strong>
-              任务时长 = 待办创建 → 回写 done。如果请求经过网关且带有 todo 归属头，任务 Token
-              是实测值；否则用项目 Token ÷ 已完成待办数估算，标有「≈」的为估算值。
-            </div>
-            <div>
-              <strong>未计量调用</strong>
-              当前 {unobserved} 次。只有请求经过网关、但上游没有返回 usage 时才会计数。
-            </div>
-            <div>
-              <strong>Token</strong>
-              来自本地网关的请求级 usage，按项目归属；上游没返回 usage 的请求记为「未计量」，
-              不计入权威总量。
-            </div>
-            <div>
-              <strong>本地会话</strong>
-              读取 Claude Code、Codex、Copilot、WorkBuddy 等 Agent 本地会话日志里的 Token，
-              在网关没有同一项目 + Agent 数据时补入总量，并标为「原生」；有网关数据时以网关为准。
-            </div>
-            <div>
-              <strong>耗时</strong>
-              待办从创建到回写 done 的周期，直接从账本推导；进行中的任务不计入平均值。
-            </div>
-            <div>
-              <strong>数据位置</strong>
-              <button
-                className="chip-btn"
-                onClick={() => onOpenPath(snapshot.ledgerPath.replace(/[\\/][^\\/]+$/, ""))}
-              >
-                打开账本目录
-              </button>
-              调用明细在 llm-calls.jsonl。
-            </div>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }
+
+/** 供总览等页面复用的通知跳转辅助（保持类型导出，避免未使用告警）。 */
+export type UsageNotification = AppNotification;
