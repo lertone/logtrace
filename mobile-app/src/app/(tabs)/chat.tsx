@@ -328,3 +328,113 @@ const ChatMessageRow = memo(function ChatMessageRow({
                   <Text style={{ color: TERM.green, fontSize: 10, fontWeight: '700' }}>
                     重新编辑
                   </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+          <MessageBody text={shown} color={TERM.textBright} />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.msgRow, styles.msgRowAgent]}>
+      <AgentBadge id={agentId} name={agent} size={24} />
+      <View style={styles.assistantBody}>
+        <View style={styles.termAgentHead}>
+          <Text style={styles.termAgentName}>{agent}</Text>
+          {time ? <Text style={styles.termTime}>{time}</Text> : null}
+        </View>
+        {noise.hidden > 0 ? (
+          <Pressable onPress={() => setRaw((value) => !value)} hitSlop={6}>
+            <Text style={{ color: TERM.green, fontSize: 10.5, marginBottom: 4 }}>
+              {raw ? '收起执行过程' : `已折叠 ${noise.hidden} 行工具输出，点此展开`}
+            </Text>
+          </Pressable>
+        ) : null}
+        {shown ? (
+          <MessageBody text={shown} color={TERM.text} />
+        ) : (
+          <Text style={{ color: TERM.text3, fontSize: 11.5 }}>（工具执行记录已折叠）</Text>
+        )}
+        {artifacts.length > 0 ? (
+          <View style={styles.artifacts}>
+            {artifacts.map((path) => (
+              <Pressable
+                key={path}
+                onPress={() => onArtifact(fileBaseName(path), path)}
+                style={[styles.artifact, { borderColor: TERM.border }]}
+              >
+                <Ionicons name="document-outline" size={12} color={TERM.text2} />
+                <Text numberOfLines={1} style={{ color: TERM.text, fontSize: 10.5 }}>
+                  {fileBaseName(path)}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Pressable onPress={() => onCopy(cleanText)} hitSlop={8} style={styles.assistantCopy}>
+            <Ionicons name="copy-outline" size={12} color={TERM.text3} />
+          </Pressable>
+          {canRetry && onRetry ? (
+            <Pressable onPress={onRetry} hitSlop={6} style={styles.termRetryBtn}>
+              <Ionicons name="refresh-outline" size={11} color={TERM.green} />
+              <Text style={{ color: TERM.green, fontSize: 10, fontWeight: '700' }}>重试</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+});
+
+type ChatTab = { tabId: string; session: AgentSession };
+
+/**
+ * 单个终端会话页：保留原有的历史加载、流式轮询、模型/参数、审批、文件传输逻辑，
+ * 外观改成终端风格；由外层 ChatScreen 的横向分页容器挂载，左右滑即可切换标签。
+ */
+function ChatSessionPane({
+  session,
+  isActive,
+  onSessionReplaced,
+  refreshSessions,
+  onRemoveSelf,
+  onWaitingChange,
+  onBusyChange,
+}: {
+  session: AgentSession;
+  /** 是否是当前正在看的标签页（只有当前页注册文件面板入口）。 */
+  isActive: boolean;
+  /** 草稿拿到真实会话后回写父级标签。 */
+  onSessionReplaced: (next: AgentSession) => void;
+  /** 回复结束后重扫会话列表。 */
+  refreshSessions: (fresh?: boolean) => Promise<AgentSession[]>;
+  onRemoveSelf: () => void;
+  onWaitingChange: (waiting: boolean) => void;
+  /** 当前标签是否在回复中，用于顶部标签的运行指示动效。 */
+  onBusyChange: (busy: boolean) => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const { api, palette, snapshot, markChatRecent, mode } = useApp();
+  applyTermTheme(mode);
+  const { show } = useToast();
+  const active = session;
+  // 底部导航栏是否被双指外扩隐藏：隐藏时输入条补上系统底部安全区。
+  const [navHidden, setNavHidden] = useState(getChatNavHidden());
+  useEffect(() => subscribeChatNavHidden(setNavHidden), []);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [streamText, setStreamText] = useState('');
+  const [tools, setTools] = useState<string[]>([]);
+  const [showTools, setShowTools] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  // 长时间没有任何增量时给一句提示：多半是 Agent 在电脑端等工具授权。
+  const [slow, setSlow] = useState(false);
+  const [usage, setUsage] = useState({ input: 0, output: 0 });
+  // 会话已有的累计 token（来自桌面端扫描），加上本次打开的增量。
+  const [baseTokens, setBaseTokens] = useState(session.tokens ?? 0);
+  const [rate, setRate] = useState(0);
