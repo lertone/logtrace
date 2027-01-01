@@ -57,11 +57,8 @@ pub fn run() {
         // 也只会聚焦已有窗口，不会出现两个账本同时写盘。放在最前面，
         // 确保后续插件初始化前就完成实例检查。
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            // 组件独立模式下托盘已隐藏：再次启动时恢复主窗口与托盘。
+            show_main_window(app);
             let _ = app.emit("second-instance", (argv, cwd));
         }))
         .plugin(tauri_plugin_opener::init())
@@ -70,7 +67,7 @@ pub fn run() {
         .setup(|app| {
             ops::install_panic_hook();
             paths::ensure_dirs()?;
-            setup_tray(app)?;
+            setup_tray(app.handle())?;
             prune_old_scripts();
             // Ctrl+Alt+L releases the widget from click-through mode.
             let pin_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL);
@@ -146,6 +143,9 @@ pub fn run() {
             if let Some(widget) = app.get_webview_window("widget") {
                 commands::place_widget_top_right(&widget);
                 let _ = widget.set_always_on_top(true);
+                // 桌面组件是独立于任务栏的贴边窗口；显式再设一次，避免部分
+                // Windows 主题把它当成普通窗口出现在任务切换器里。
+                let _ = widget.set_skip_taskbar(true);
                 let _ = widget.show();
             }
             let startup_handle = app.handle().clone();
@@ -169,7 +169,9 @@ pub fn run() {
                         let _ = security::install_precommit_hook(&project);
                     }
                     if !projects::is_container_blocked(&project) {
-                        injector::refresh_existing(&project);
+                        // 启动时只更新项目契约块；全局上下文与技能由下面的
+                        // background_sync 统一刷新一次，避免逐项目重复生成。
+                        injector::refresh_existing_contracts(&project);
                     }
                 }
                 // Persona assignment only touches global surfaces and projects
@@ -348,8 +350,11 @@ pub fn run() {
             commands::show_main,
             commands::install_claude_guard,
             commands::get_commits,
+            commands::project_commit_stats,
+            commands::agent_work_spans,
             commands::open_path,
             commands::open_file,
+            commands::home_dir,
             commands::get_config,
             commands::get_guard_state,
         ])
@@ -392,7 +397,10 @@ fn prune_old_scripts() {
     }
 }
 
-fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
+fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if app.tray_by_id("logtrace-tray").is_some() {
+        return Ok(());
+    }
     let show_item = MenuItemBuilder::with_id("show", "打开工作台").build(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "退出 Log Trace").build(app)?;
     let menu = MenuBuilder::new(app).items(&[&show_item, &quit_item]).build()?;
@@ -402,7 +410,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
-            "quit" => app.exit(0),
+            "quit" => quit_from_tray(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -422,7 +430,26 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn show_main_window(app: &tauri::AppHandle) {
+/// 托盘「退出 Log Trace」：桌面组件可见时只关闭工作台与托盘，让组件继续
+/// 贴边待命（进程保留，快照/速记后端继续可用）；组件隐藏时才真正退出。
+fn quit_from_tray(app: &tauri::AppHandle) {
+    let widget_visible = app
+        .get_webview_window("widget")
+        .map(|win| win.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+    if widget_visible {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.hide();
+        }
+        let _ = app.remove_tray_by_id("logtrace-tray");
+    } else {
+        app.exit(0);
+    }
+}
+
+pub(crate) fn show_main_window(app: &tauri::AppHandle) {
+    // 之前从托盘退出后只保留了桌面组件：再次打开工作台时把托盘一起恢复。
+    let _ = setup_tray(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();

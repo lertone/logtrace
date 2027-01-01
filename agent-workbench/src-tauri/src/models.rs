@@ -196,6 +196,22 @@ pub struct AgentUsage {
     pub native_tokens: i64,
 }
 
+/// Token usage aggregated by model/provider across all recorded calls.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUsage {
+    pub model: String,
+    pub provider: String,
+    pub tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub cache_write_tokens: i64,
+    pub calls: usize,
+}
+
 /// Accumulated gateway usage for one project. Attribution is by project, so
 /// switching agents mid-project keeps adding to the same total.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
