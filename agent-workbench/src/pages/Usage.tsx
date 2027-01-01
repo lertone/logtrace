@@ -406,56 +406,86 @@ export function Usage({
                     <span className="ul-project-more">+{project.agents.length - 5}</span>
                   ) : null}
                 </span>
-                <span style={{ minWidth: 104, fontWeight: 600, fontSize: 12 }}>
-                  {call.agent || "未知 Agent"}
+                <span className="ul-muted">
+                  {project.sessions}
+                  {project.unmeteredSessions > 0 ? `（${project.unmeteredSessions} 未计量）` : ""}
                 </span>
-                <span className="mono" style={{ minWidth: 150, fontSize: 11 }} title={call.provider}>
-                  {modelLabel(call)}
-                </span>
-                <span className="muted small" style={{ flex: 1, minWidth: 130 }}>
-                  {fmtTokens(call.inputTokens)} in · {fmtTokens(call.outputTokens)} out
-                  {call.estimated ? " · 估算" : !call.observed ? " · 未计量" : ""}
-                </span>
-                <span className="chip violet">
-                  <Coins size={11} /> {fmtTokens(call.totalTokens)}
-                </span>
-                <span className={`chip ${call.status >= 400 ? "warn" : "muted"}`}>
-                  {call.status || "—"}
-                </span>
+                <span className="ul-muted">{fmtMinutes(project.minutes)}</span>
+                <span className="ul-muted">{fmtTime(project.lastAt)}</span>
               </div>
             ))}
           </div>
         )}
+      </section>
 
-        <div className="section-head">
-          <h2>按项目</h2>
-          <span className="muted small">Token 与耗时都按项目归属，换 Agent 不清零</span>
-        </div>
-
-        {agentOptions.length > 0 && (
-          <div className="usage-agent-tabs">
-            <button
-              className={agentFilter === "all" ? "active" : ""}
-              onClick={() => setAgentFilter("all")}
-            >
-              全部
-            </button>
-            {agentOptions.map((agent) => (
-              <button
-                key={agent}
-                className={agentFilter === agent ? "active" : ""}
-                onClick={() => setAgentFilter(agent)}
-              >
-                {agent}
-              </button>
+      <section className="ul-card">
+        <header className="ul-card-head">
+          <div>
+            <strong>按会话</strong>
+            <span>
+              {sourceFilter === "all" ? "全部来源" : `只看「${SOURCE_LABEL[sourceFilter] ?? sourceFilter}」`}
+              ，点上方来源卡片可筛选
+            </span>
+          </div>
+          <div className="ul-search">
+            <Search size={13} />
+            <input
+              value={sessionQuery}
+              onChange={(event) => setSessionQuery(event.target.value)}
+              placeholder="搜索会话标题 / Agent / 项目 / 模型"
+            />
+          </div>
+        </header>
+        {filteredSessions.length === 0 ? (
+          <div className="ul-empty-inline">没有匹配的会话</div>
+        ) : (
+          <div className="ul-table">
+            <div className="ul-row ul-row-session">
+              <span>会话</span>
+              <span>Agent</span>
+              <span>模型</span>
+              <span>Token</span>
+              <span>时长</span>
+              <span>更新时间</span>
+            </div>
+            {filteredSessions.map((session: UsageSessionRow) => (
+              <div className="ul-row ul-row-session" key={`${session.agentId}-${session.sessionId}`}>
+                <span className="ul-session-cell">
+                  <strong title={session.title}>{session.title || "（无标题会话）"}</strong>
+                  <em title={session.cwd}>
+                    {session.project || "未归属"} · {session.messageCount} 条消息
+                  </em>
+                </span>
+                <span className="ul-session-agent">
+                  <AgentIcon id={session.agentId} name={session.agent} size={18} />
+                  <span>{session.agent}</span>
+                </span>
+                <span className="ul-muted ul-model-text">{session.model || "—"}</span>
+                <span className="ul-num ul-session-tokens">
+                  {session.metered ? compact(session.tokens) : "未计量"}
+                  {session.metered ? (
+                    <SourceBadge id={session.source} />
+                  ) : (
+                    <SourceBadge id="unmetered" />
+                  )}
+                </span>
+                <span className="ul-muted">{fmtMinutes(session.minutes)}</span>
+                <span className="ul-muted">{fmtTime(session.updatedAt)}</span>
+              </div>
             ))}
           </div>
         )}
+      </section>
 
-        {snapshot.projects.length === 0 ? (
-          <div className="empty">
-            <h3>还没有登记项目</h3>
-            <p>登记项目并执行待办后，这里会显示每个项目的 Token 和待办周期。</p>
+      <section className="ul-card">
+        <header className="ul-card-head">
+          <div>
+            <strong>最近调用明细</strong>
+            <span>
+              {sourceFilter === "all"
+                ? `最近 ${filteredRecent.length} 条（本地日志 + 网关）`
+                : `最近 ${filteredRecent.length} 条「${SOURCE_LABEL[sourceFilter] ?? sourceFilter}」`}
+            </span>
           </div>
         ) : (
           <div className="usage-list">
