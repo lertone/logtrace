@@ -596,7 +596,7 @@ fn run_chat(
     // 原生协议的四个 CLI 握手失败时回退一次性进程；新增的 ACP CLI 没有一次性
     // 解析器，直接给出明确错误，避免误走 Codex 的启动参数。
     if is_chattable(&agent_id) {
-        if run_chat_warm(
+        match run_chat_warm(
             app.clone(),
             &run_id,
             &agent_id,
@@ -607,24 +607,33 @@ fn run_chat(
             fresh,
             remote,
         ) {
-            return;
-        }
-        if !supports_one_shot(&agent_id) {
-            end_run(&agent_id, &session_id);
-            let detail = match cli_command(&agent_id) {
-                Ok(_) => "请确认该 CLI 已完成登录，且当前版本支持 ACP 模式。".to_string(),
-                Err(error) => error,
-            };
-            emit(
-                app.as_ref(),
-                &run_id,
-                "error",
-                &format!("常驻会话启动失败：{detail}"),
-                &session_id,
-                Usage::default(),
-            );
-            emit(app.as_ref(), &run_id, "done", "", &session_id, Usage::default());
-            return;
+            Ok(()) => return,
+            Err(warm_error) => {
+                if !supports_one_shot(&agent_id) {
+                    end_run(&agent_id, &session_id);
+                    let detail = if warm_error.trim().is_empty() {
+                        match cli_command(&agent_id) {
+                            Ok(_) => "请确认该 CLI 已完成登录，且当前版本支持 ACP 模式。".to_string(),
+                            Err(error) => error,
+                        }
+                    } else if warm_error.to_lowercase().contains("auth") {
+                        // 把 CLI 自己返回的未登录原因带给用户，而不是只给一句笼统提示。
+                        format!("{warm_error}（该 CLI 尚未登录：点工作台里的「登录」完成登录后重试）")
+                    } else {
+                        warm_error
+                    };
+                    emit(
+                        app.as_ref(),
+                        &run_id,
+                        "error",
+                        &format!("常驻会话启动失败：{detail}"),
+                        &session_id,
+                        Usage::default(),
+                    );
+                    emit(app.as_ref(), &run_id, "done", "", &session_id, Usage::default());
+                    return;
+                }
+            }
         }
     }
 
@@ -851,6 +860,7 @@ fn run_chat(
         if !collected.trim().is_empty() {
             emit(app.as_ref(), &run_id, "final", collected.trim_end(), &session_out, usage);
         }
+        crate::usage::record_chat_run(&agent_id, &cwd, &session_out, &run_id, "", usage.input, usage.output);
         emit(app.as_ref(), &run_id, "done", "", &session_out, usage);
         return;
     }
@@ -893,6 +903,7 @@ fn run_chat(
             );
         }
     }
+    crate::usage::record_chat_run(&agent_id, &cwd, &session_out, &run_id, "", usage.input, usage.output);
     emit(app.as_ref(), &run_id, "done", "", &session_out, usage);
 }
 
@@ -4361,9 +4372,20 @@ fn finish_acp_prompt(warm: &WarmSession, value: &serde_json::Value) {
     warm_finish(warm, None);
 }
 
+/// 有些 CLI 的报错会把整段请求/上下文一起回显，截断后再发给界面，避免一大块红字淹没对话。
+fn truncate_error(message: &str, limit: usize) -> String {
+    let trimmed = message.trim();
+    if trimmed.chars().count() <= limit {
+        return trimmed.to_string();
+    }
+    let cut: String = trimmed.chars().take(limit).collect();
+    format!("{cut}…（错误信息过长已截断）")
+}
+
 fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
     let mut state = warm.state.lock().ok()?;
     let active = state.active.take()?;
+    let error = error.map(|message| truncate_error(&message, 600));
     let had_error = error.is_some();
     let cancelled = cancelled_runs().lock().unwrap().contains(&active.run_id);
     if cancelled {
@@ -4433,7 +4455,23 @@ fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
         &active.session_out,
         active.usage,
     );
+    let model_for_usage = state.current_model.clone();
     drop(state);
+    // 把本轮 CLI 上报的 token 记入统一用量账本（覆盖 Kimi / Qwen / 豆包 等 ACP CLI）。
+    let usage_session = if active.session_out.trim().is_empty() {
+        active.lock_session.clone()
+    } else {
+        active.session_out.clone()
+    };
+    crate::usage::record_chat_run(
+        &warm.agent_id,
+        &warm.cwd,
+        &usage_session,
+        &active.run_id,
+        &model_for_usage,
+        active.usage.input,
+        active.usage.output,
+    );
     runs().lock().unwrap().remove(&active.run_id);
     latest_text().lock().unwrap().remove(&active.run_id);
     chat_pings().lock().unwrap().remove(&active.run_id);
@@ -4632,6 +4670,27 @@ fn register_permission_full(
                 payload: payload.clone(),
             },
         );
+    }
+    // 往手机端事件流里塞一条占位事件：正在挂起的 chat/poll 长轮询会立刻返回，
+    // 同一份响应里的 permissions 就带着这条审批/提问，不用再等下一轮轮询周期。
+    let active_run = warm
+        .state
+        .lock()
+        .ok()
+        .and_then(|state| state.active.as_ref().map(|turn| turn.run_id.clone()));
+    if let Some(run_id) = active_run {
+        if let Some(buffer) = remote_buffers().lock().unwrap().get_mut(&run_id) {
+            buffer.push(SessionChatEvent {
+                run_id: run_id.clone(),
+                kind: "permission".into(),
+                text: permission_id.clone(),
+                session_id: session_id.clone(),
+                cost_usd: 0.0,
+                input_tokens: 0,
+                output_tokens: 0,
+            });
+        }
+        notify_chat_waiters();
     }
     if let Some(app) = warm.app.clone() {
         use tauri::Emitter;
@@ -5506,18 +5565,18 @@ fn run_chat_warm(
     read_only: bool,
     fresh: bool,
     remote: bool,
-) -> bool {
+) -> Result<(), String> {
     let warm = match warm_get_or_spawn(app.clone(), agent_id, session_id, cwd, read_only, fresh) {
         Ok(warm) => warm,
-        Err(_) => return false,
+        Err(error) => return Err(error),
     };
     let (tx, rx) = std::sync::mpsc::channel();
     {
         let Ok(mut state) = warm.state.lock() else {
-            return false;
+            return Err("常驻会话状态损坏，请重新打开这个会话".into());
         };
         if state.active.is_some() {
-            return false;
+            return Err("这个会话正在回复中，请稍候再试".into());
         }
         state.active = Some(WarmTurn {
             run_id: run_id.to_string(),
@@ -5731,7 +5790,7 @@ fn run_chat_warm(
         runs().lock().unwrap().remove(run_id);
         end_run(agent_id, session_id);
         warm_finish_err(&warm, run_id, &error);
-        return true;
+        return Ok(());
     }
 
     // 等这一轮结束：顺便做静默看门狗，避免模型无响应时永远挂起。
@@ -5805,7 +5864,7 @@ fn run_chat_warm(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    true
+    Ok(())
 }
 
 /// 消息没有送进常驻进程时，按一次性进程的失败格式收尾。
