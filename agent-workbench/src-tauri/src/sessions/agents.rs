@@ -2122,8 +2122,37 @@ fn parse_trae_cli_rollout(path: &Path) -> Option<AgentSession> {
         updated_at: iso_mtime(path),
         message_count: count,
         source: path.to_string_lossy().into_owned(),
-        tokens: 0,
+        tokens: trae_rollout_tokens(path),
     })
+}
+
+/// Trae CLI 的 rollout 里会写 Codex 风格的累计用量（`token_count` 的
+/// `info.total_token_usage` 或 `token_usage_record` 的 `thread_token_usage`）。
+/// 只扫文件尾部找最后一个累计总量，避免把长 rollout 全量读一遍。
+fn trae_rollout_tokens(path: &Path) -> i64 {
+    let tail = read_tail(path, 512 * 1024);
+    let mut total = 0i64;
+    for line in tail.lines() {
+        if !line.contains("token_usage") && !line.contains("token_count") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let payload = value.get("payload").unwrap_or(&value);
+        let usage = payload
+            .get("thread_token_usage")
+            .or_else(|| payload.get("turn_token_usage"))
+            .or_else(|| payload.get("usage"))
+            .or_else(|| payload.pointer("/info/total_token_usage"));
+        let Some(usage) = usage else { continue };
+        let pick = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
+        let current = pick("total_tokens").max(pick("input_tokens") + pick("output_tokens"));
+        if current > total {
+            total = current;
+        }
+    }
+    total
 }
 
 fn acp_display_name(agent_id: &str) -> &'static str {
@@ -2518,5 +2547,25 @@ mod more_cli_tests {
         assert_eq!(out[0].id, "if-1");
         assert_eq!(out[0].title, "你好");
         assert_eq!(out[0].message_count, 2);
+    }
+
+    #[test]
+    fn trae_cli_rollout_reads_cumulative_token_usage() {
+        let root = temp_dir("trae-cli-rollout");
+        let project = temp_dir("trae-cli-project");
+        let file = root.join("rollout-1.jsonl");
+        let lines = [
+            serde_json::json!({"payload":{"type":"session_meta","id":"trae-1","cwd":project.to_string_lossy()}}).to_string(),
+            serde_json::json!({"payload":{"type":"user_message","message":"修一下构建"}}).to_string(),
+            serde_json::json!({"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1200,"output_tokens":80,"total_tokens":1280}}}}).to_string(),
+            serde_json::json!({"type":"token_usage_record","payload":{"thread_token_usage":{"input_tokens":3000,"output_tokens":200,"total_tokens":3200}}}).to_string(),
+        ];
+        fs::write(&file, lines.join("\n") + "\n").unwrap();
+        let session = parse_trae_cli_rollout(&file).expect("session parsed");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&project);
+        assert_eq!(session.id, "trae-1");
+        assert_eq!(session.agent_id, "trae-cli");
+        assert_eq!(session.tokens, 3200);
     }
 }

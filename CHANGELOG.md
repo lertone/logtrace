@@ -25,7 +25,7 @@
 - **对话错误提示**：错误框限高可滚动并支持一键关闭，过长的 CLI 报错在服务端截断后再展示。
 
 ### 用量统计
-- **全部对话 CLI 纳入 Token 统计**：对话结束后把 CLI 在 ACP 响应里上报的 input / output token 写入本地账本（`source = "chat"`），覆盖 Kimi / Qwen / 豆包 / MiniMax / Qoder / CodeBuddy / Trae CLI / iFlow / Gemini / Cursor 等 ACP CLI；Claude / Codex / Copilot / OpenCode / WorkBuddy 已有本地日志解析的继续走原通道避免重复计数。
+- **全部对话 CLI 纳入 Token 统计**：新增本地日志用量解析——Qwen Code 读 `~/.qwen/usage/token-usage-*.jsonl` 的逐次调用（按 sessionId 挂回会话与项目）、Kimi Code 读会话 `wire.jsonl` 的 `usage.record`、CodeBuddy Code 读 `providerData.rawUsage`（同一 messageId 只算一次）、Qoder CLI 复用 Claude 形状的 `message.usage` 解析、Trae CLI 读 rollout 里的累计 `token_usage_record` / `token_count`；同时对话结束后把 CLI 在 ACP 响应里上报的 token 写入账本（`source = "chat"`），覆盖豆包 / MiniMax / iFlow / Gemini / Cursor 等；已有本地日志解析的 CLI 不再重复记账。
 - **整体消耗含项目与对话**：项目汇总与统一账本都把对话实测计入原生日志实测，总量同时包含项目消耗与 Agent 会话消耗；`UsageModelRow` 新增按天 `daily` 稀疏序列供折线图使用。
 
 ### 人设 / 技能与 CLI 兼容
