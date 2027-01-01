@@ -109,109 +109,13 @@ export function Usage({
   const [sessionQuery, setSessionQuery] = useState("");
   const [showCalls, setShowCalls] = useState(false);
 
-  useEffect(() => {
-    let alive = true;
-    api
-      .usageReport(rangeDays, providerFilter, modelFilter)
-      .then((next) => {
-        if (alive) setReport(next);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [rangeDays, providerFilter, modelFilter, snapshot.usage]);
-
-  const usage = report?.projects ?? snapshot.usage ?? [];
-  const gatewayCalls = snapshot.gatewayCalls ?? [];
-  const filteredCalls = gatewayCalls.filter(
-    (call) =>
-      (!providerFilter || call.provider === providerFilter) &&
-      (!modelFilter || call.model === modelFilter),
-  );
-  const latestCall = filteredCalls[0];
-  const modelLabel = (call: { model: string; provider: string }) =>
-    call.model && call.model !== "unknown" ? call.model : call.provider || "未知模型";
-  const timing = snapshot.timing ?? [];
-  const isLight = document.documentElement.dataset.theme === "light";
-  const totalTokens = usage.reduce((sum, item) => sum + item.totalTokens, 0);
-  const totalCalls = usage.reduce((sum, item) => sum + item.calls, 0);
-  const gatewayTotal = usage.reduce((sum, item) => sum + (item.gatewayTokens ?? 0), 0);
-  const nativeTotal = usage.reduce((sum, item) => sum + (item.nativeTokens ?? 0), 0);
-  const cacheRead = usage.reduce((sum, item) => sum + (item.cacheReadTokens ?? 0), 0);
-  const cacheWrite = usage.reduce((sum, item) => sum + (item.cacheWriteTokens ?? 0), 0);
-  const unobserved = usage.reduce((sum, item) => sum + item.unobservedCalls, 0);
-  const agentOptions = useMemo(() => {
-    const names = new Set<string>();
-    for (const item of usage) {
-      for (const agent of item.agents) {
-        if (agent.agent) names.add(agent.agent);
-      }
-    }
-    return [...names].sort((a, b) => a.localeCompare(b));
-  }, [usage]);
-  const providerOptions = report?.providers ?? [];
-  const modelOptions = report?.models ?? [];
-  const localTotal = snapshot.projects.reduce((sum, project) => sum + project.tokens, 0);
-  const gatewayOn = snapshot.config.gatewayEnabled;
-  const doneTodos = snapshot.todos.filter((todo) => todo.status === "done");
-  const timingWithData = timing.filter((item) => item.doneTodos > 0);
-  const overallAvg = timingWithData.length
-    ? Math.round(
-        timingWithData.reduce((sum, item) => sum + item.avgMinutes, 0) / timingWithData.length,
-      )
-    : 0;
-  const totalMinutes = timing.reduce(
-    (sum, item) => sum + (item.sessionMinutes || item.ledgerMinutes || 0),
-    0,
-  );
-  const totalSessionCount = timing.reduce((sum, item) => sum + item.sessionCount, 0);
-  const hijack = snapshot.gatewayHijack;
-
-  const ranked = useMemo(
-    () =>
-      snapshot.projects
-        .map((project) => ({
-          project,
-          ...projectTokens(project, usage, snapshot.projects),
-        }))
-        .sort((a, b) => b.tokens - a.tokens),
-    [snapshot.projects, usage],
-  );
-  const rankedMax = Math.max(1, ...ranked.map((row) => row.tokens));
-  const totalMeasured = ranked.reduce((sum, row) => sum + row.tokens, 0);
-
-  const daily = useMemo<DayRow[]>(() => {
-    const map = new Map<string, DayRow>();
-    for (const item of usage) {
-      for (const point of item.series ?? []) {
-        const row =
-          map.get(point.date) ??
-          ({
-            date: point.date,
-            label: point.date.slice(5),
-            tokens: 0,
-            calls: 0,
-            cumulative: 0,
-          } satisfies DayRow);
-        row.tokens += point.tokens;
-        row.calls += point.calls;
-        map.set(point.date, row);
-      }
-    }
-    const rows = [...map.values()].sort((a, b) => a.date.localeCompare(b.date));
-    let running = 0;
-    for (const row of rows) {
-      running += row.tokens;
-      row.cumulative = running;
-    }
-    return rows;
-  }, [usage]);
-  const heatMax = Math.max(1, ...daily.map((row) => row.tokens));
-  const hasGatewayDaily = daily.some((row) => row.tokens > 0);
-  const activeDays = daily.filter((row) => row.tokens > 0).length;
-  const peakDay = daily.reduce<DayRow | null>(
-    (best, row) => (!best || row.tokens > best.tokens ? row : best),
+  const daily = useMemo(() => {
+    const rows = ledger?.daily ?? [];
+    return rows.slice(-rangeDays);
+  }, [ledger, rangeDays]);
+  const dailyMax = useMemo(
+    () => Math.max(1, ...daily.map((row) => row.tokens)),
+    [daily],
     null,
   );
 
