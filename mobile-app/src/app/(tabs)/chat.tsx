@@ -1389,6 +1389,20 @@ function ChatSessionPane({
       setModelOpen(false);
       return;
     }
+    const prev = current;
+    const prevLabel = modelLabel;
+    const sid = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
+    const label = current.models.find((item) => item.value === value)?.label || value;
+    const seq = ++modelSeqRef.current;
+    // 先改本地界面并落盘缓存，面板立刻收起；真正同步到桌面端放到后台。
+    const optimistic: SessionModelInfo = { ...current, selected: value, current: label };
+    setModelInfo(optimistic);
+    modelInfoRef.current = optimistic;
+    setModelLabel(label);
+    modelLabelCache.set(`${active.agentId}:${sid}`, label);
+    saveModelInfoCache(active.agentId, sessionIdRef.current || active.id, optimistic);
+    setModelOpen(false);
+    show(`已切换模型：${label}`, 'ok');
     setModelSaving(value);
     try {
       const info = await api.chatSetModel({
@@ -1397,30 +1411,48 @@ function ChatSessionPane({
         cwd: active.cwd,
         model: value,
       });
-      setModelInfo(info);
-      if (info.current) {
-        const sid = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
-        modelLabelCache.set(`${active.agentId}:${sid}`, info.current);
-        setModelLabel(info.current);
+      saveModelInfoCache(active.agentId, sessionIdRef.current || active.id, info);
+      if (modelSeqRef.current === seq) {
+        setModelInfo(info);
+        if (info.current) {
+          modelLabelCache.set(`${active.agentId}:${sid}`, info.current);
+          setModelLabel(info.current);
+        }
       }
-      const label =
-        info.models.find((item) => item.value === info.selected)?.label ||
-        info.current ||
-        value;
-      show(`已切换模型：${label}`, 'ok');
-      setModelOpen(false);
     } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
+      if (modelSeqRef.current === seq) {
+        setModelInfo(prev);
+        modelInfoRef.current = prev;
+        setModelLabel(prevLabel);
+        saveModelInfoCache(active.agentId, sessionIdRef.current || active.id, prev);
+        show(e instanceof Error ? e.message : String(e), 'error');
+      }
     } finally {
-      setModelSaving('');
+      if (modelSeqRef.current === seq) setModelSaving('');
     }
   };
 
   /** 切换当前会话的思考强度 / 权限模式 / 子 Agent / ACP 原生选项。 */
   const pickOption = async (optionId: string, value: string) => {
-    if (!api || !active || !modelInfo || optionSaving) return;
-    const control = modelInfo.options?.find((item) => item.id === optionId);
-    if (control && control.selected === value) return;
+    const current = modelInfoRef.current;
+    if (!api || !active || !current) return;
+    const control = current.options?.find((item) => item.id === optionId);
+    if (!control || control.selected === value) return;
+    const prev = current;
+    const seq = ++modelSeqRef.current;
+    // 先改本地选项并落盘缓存，桌面端同步放后台；失败再回滚。
+    const optimistic: SessionModelInfo = {
+      ...current,
+      options: current.options?.map((item) =>
+        item.id === optionId ? { ...item, selected: value } : item,
+      ),
+    };
+    setModelInfo(optimistic);
+    modelInfoRef.current = optimistic;
+    saveModelInfoCache(active.agentId, sessionIdRef.current || active.id, optimistic);
+    const pickedLabel =
+      control.options.find((option) => option.value === value)?.label || value || '默认';
+    show(`已设置${control.label || '选项'}：${pickedLabel}`, 'ok');
     setOptionSaving(`${optionId}:${value}`);
     try {
       const info = await api.chatSetOption({
@@ -1430,28 +1462,44 @@ function ChatSessionPane({
         optionId,
         value,
       });
-      setModelInfo(info);
-      const updated = info.options?.find((item) => item.id === optionId);
-      const label =
-        updated?.options.find((option) => option.value === value)?.label || value || '默认';
-      show(`已设置${updated?.label || control?.label || '选项'}：${label}`, 'ok');
+      saveModelInfoCache(active.agentId, sessionIdRef.current || active.id, info);
+      if (modelSeqRef.current === seq) {
+        setModelInfo(info);
+        modelInfoRef.current = info;
+      }
     } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
+      if (modelSeqRef.current === seq) {
+        setModelInfo(prev);
+        modelInfoRef.current = prev;
+        saveModelInfoCache(active.agentId, sessionIdRef.current || active.id, prev);
+        show(e instanceof Error ? e.message : String(e), 'error');
+      }
     } finally {
-      setOptionSaving('');
+      if (modelSeqRef.current === seq) setOptionSaving('');
     }
   };
 
-  /** 回复桌面端转过来的工具审批 / Agent 提问。 */
+  /** 回复桌面端转过来的工具审批 / Agent 提问：先收起面板，后台同步，失败再放回来重试。 */
   const resolvePermission = async (optionId: string) => {
     const current = permission;
-    if (!api || !current || permissionBusy || permissionBusyRef.current) return;
+    if (!api || !current || permissionBusyRef.current) return;
     permissionBusyRef.current = true;
+    dismissedPermissionRef.current = current.permissionId;
     setPermissionBusy(optionId);
+    setPermission(null);
     try {
       await api.chatResolvePermission(current.permissionId, optionId);
-      setPermission(null);
+      // 桌面端已受理；留几秒宽限期，避免在途的旧轮询把刚点过的那条又带回来。
+      setTimeout(() => {
+        if (dismissedPermissionRef.current === current.permissionId) {
+          dismissedPermissionRef.current = '';
+        }
+      }, 4000);
     } catch (e) {
+      if (dismissedPermissionRef.current === current.permissionId) {
+        dismissedPermissionRef.current = '';
+      }
+      setPermission(current);
       show(e instanceof Error ? e.message : String(e), 'error');
     } finally {
       permissionBusyRef.current = false;
@@ -1720,10 +1768,11 @@ function ChatSessionPane({
                   <Pressable
                     onPress={() => setShowTools((value) => !value)}
                     hitSlop={6}
-                    style={{ marginBottom: 6 }}
+                    style={styles.stepsHead}
                   >
-                    <Text style={{ color: TERM.green, fontSize: 10 }}>
-                      {showTools ? '收起执行过程' : `执行过程 ${tools.length} 步（点此展开）`}
+                    <View style={styles.stepsDot} />
+                    <Text style={styles.stepsTitle}>
+                      {busy && !streamText ? '正在执行' : '执行过程'} · {tools.length} 步
                     </Text>
                   </Pressable>
                 ) : null}
