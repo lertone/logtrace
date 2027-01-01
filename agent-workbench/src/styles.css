@@ -13202,3 +13202,113 @@ details.chat-step {
 }
 
 /* 审批 / 抉择卡片跟随 Ctrl+滚轮缩放 */
+.chat-permission,
+.chat-term .chat-permission {
+  font-size: calc(12px * var(--chat-scale, 1));
+  gap: calc(8px * var(--chat-scale, 1));
+  padding: calc(10px * var(--chat-scale, 1)) calc(12px * var(--chat-scale, 1));
+}
+.chat-permission-head {
+  font-size: calc(12px * var(--chat-scale, 1));
+}
+.chat-permission-head svg {
+  width: calc(14px * var(--chat-scale, 1));
+  height: calc(14px * var(--chat-scale, 1));
+}
+.chat-permission-kind {
+  font-size: calc(10px * var(--chat-scale, 1));
+}
+.chat-permission-detail {
+  font-size: calc(11px * var(--chat-scale, 1));
+}
+.chat-permission-hint {
+  font-size: calc(10.5px * var(--chat-scale, 1));
+}
+.chat-permission .btn.sm {
+  font-size: calc(11.5px * var(--chat-scale, 1));
+  padding: calc(5px * var(--chat-scale, 1)) calc(10px * var(--chat-scale, 1));
+}
+.chat-permission .input {
+  font-size: calc(12px * var(--chat-scale, 1));
+  padding: calc(8px * var(--chat-scale, 1)) calc(10px * var(--chat-scale, 1));
+}
+.chat-permission .chat-permission-icon {
+  animation: chat-wait-pulse 1.3s ease-in-out infinite;
+}
+
+/* 左下角会话列表 / 标签栏：等待确认用琥珀色图标动效，而不是一直转圈 */
+.ws-dock-wait-icon {
+  color: var(--warn);
+  animation: chat-wait-pulse 1.2s ease-in-out infinite;
+  flex: none;
+}
+.ws-dock-item.is-waiting {
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+.ws-tab-wait {
+  width: auto;
+  height: auto;
+  background: transparent;
+  border-radius: 0;
+  color: var(--warn);
+  display: inline-flex;
+  align-items: center;
+  animation: chat-wait-pulse 1.2s ease-in-out infinite;
+}
+
+/* ---- 用量页：模型折线图与全屏统计图 ---- */
+.ul-spark-cell { display: flex; align-items: center; }
+.ul-spark { display: block; overflow: visible; }
+.ul-chart-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.ul-chart-toggle:hover,
+.ul-chart-toggle.is-on {
+  color: var(--accent);
+  border-color: var(--accent-line, var(--border-strong));
+  background: var(--surface-3);
+}
+.ul-chart-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(3px);
+}
+.ul-chart-modal {
+  width: min(1120px, 96vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+.ul-chart-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.ul-chart-head strong { display: block; font-size: 15px; font-weight: 800; color: var(--text); }
+.ul-chart-head span { display: block; margin-top: 3px; font-size: 11px; color: var(--text-3); }
+.ul-chart-actions { display: flex; align-items: center; gap: 8px; }
