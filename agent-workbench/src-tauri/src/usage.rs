@@ -734,6 +734,116 @@ fn copilot_native_calls(
     project: &str,
     project_id: &str,
 ) -> Vec<LedgerCall> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Entry = (u64, u64, Vec<LedgerCall>);
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();
+    let Some((stamp, len)) = file_stamp(path) else {
+        return Vec::new();
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some((m, l, calls)) = map.get(path) {
+            if *m == stamp && *l == len {
+                return calls
+                    .iter()
+                    .cloned()
+                    .map(|mut call| {
+                        call.project = project.to_string();
+                        call.project_id = project_id.to_string();
+                        call
+                    })
+                    .collect();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(file) = std::fs::File::open(path) {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+            if !line.contains("\"session.usage_record\"") {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            let Some(usage) = value.pointer("/data/usage") else {
+                continue;
+            };
+            let pick = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
+            let input = pick("inputTokens");
+            let output = pick("outputTokens");
+            let tokens = input + output;
+            if tokens <= 0 {
+                continue;
+            }
+            let model = usage
+                .get("model")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| usage.get("modelDisplayName").and_then(|v| v.as_str()))
+                .unwrap_or("未记录模型")
+                .to_string();
+            let provider = usage
+                .pointer("/provider/label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("GitHub Copilot")
+                .to_string();
+            let timestamp = value
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            out.push(LedgerCall {
+                timestamp,
+                source: "native".into(),
+                agent_id: "copilot-cli".into(),
+                agent: "GitHub Copilot".into(),
+                project: project.to_string(),
+                project_id: project_id.to_string(),
+                model,
+                provider,
+                input,
+                output,
+                cache_read: pick("cacheReadTokens"),
+                cache_write: pick("cacheWriteTokens"),
+                tokens,
+                observed: true,
+                estimated: false,
+                calls: 1,
+                latency_ms: 0,
+                duration_ms: pick("duration"),
+                session_id: session_id.to_string(),
+            });
+        }
+    }
+    if let Ok(mut map) = cache.lock() {
+        map.insert(path.to_path_buf(), (stamp, len, out.clone()));
+    }
+    out
+}
+
+/// Claude Code 及其同源 CLI（Cindy/豆包等写入 ~/.claude/projects 的日志）：
+/// 按 message.id 去重，每条 assistant 消息的 usage 就是一次真实调用。
+fn claude_native_calls(
+    path: &std::path::Path,
+    session_id: &str,
+    agent: &str,
+    project: &str,
+    project_id: &str,
+) -> Vec<LedgerCall> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Entry = (u64, u64, Vec<LedgerCall>);
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();
+    let Some((stamp, len)) = file_stamp(path) else {
+        return Vec::new();
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some((m, l, calls)) = map.get(path) {
+            if *m == stamp && *l == len {
+                return calls
 #[cfg(test)]
 mod tests {
     use super::*;
