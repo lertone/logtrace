@@ -1215,6 +1215,115 @@ export function Workspace({
                       </button>
                     ))}
                   </div>
+                ) : (
+                  <p className="ws-newtab-empty">还没有检测到已安装的 CLI，先去「发现 CLI」安装一个。</p>
+                )}
+                <div className="ws-newtab-foot">
+                  <span>
+                    默认在 {homeDir || "用户主目录"} 开始，无需绑定项目
+                  </span>
+                  <button
+                    type="button"
+                    className="ws-link-btn"
+                    onClick={() => {
+                      setTabMenu(null);
+                      setCatalogOpen(true);
+                    }}
+                  >
+                    发现 / 安装 CLI
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="ws-tabmenu" role="menu" aria-label="已打开的标签页">
+                {tabs.length === 0 ? (
+                  <p className="ws-newtab-empty">还没有打开的标签页。</p>
+                ) : (
+                  tabs.map((tab, index) => {
+                    const key = sessionKey(tab);
+                    const running = runningKeys.has(key);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="menuitem"
+                        className={`ws-tabmenu-item${key === activeKey ? " is-active" : ""}`}
+                        onClick={() => activateTab(tab)}
+                      >
+                        <AgentIcon id={tab.agentId} name={tab.agent} size={16} />
+                        <span className="ws-tabmenu-title">{titleOf(tab)}</span>
+                        {running ? <span className="ws-tab-run" aria-label="回复中" /> : null}
+                        {index < 9 ? <kbd>Ctrl+{index + 1}</kbd> : null}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </>
+        ) : null}
+
+        <div className="ws-stage">
+          {active ? (
+            <SessionChat
+              key={sessionKey(active)}
+              session={active}
+              displayTitle={titleOf(active)}
+              inline
+              terminal
+              onClose={() => closeTab(active)}
+              onDone={(sessionId, agentId) => void handleDone(sessionId, agentId ?? active.agentId)}
+              notify={notify}
+              runs={snapshot.chatRuns ?? []}
+              chatRevision={snapshot.chatRevision}
+            />
+          ) : (
+            <div className="ws-landing">
+              <div className="ws-landing-inner">
+                <div className="ws-landing-brand">
+                  <span className="ws-logo ws-logo-xl" aria-hidden>
+                    <i />
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <div>
+                    <strong>Agent 终端</strong>
+                    <span>
+                      {homeDir || "用户主目录"} · 多标签 CLI 对话
+                    </span>
+                  </div>
+                </div>
+                <p className="ws-landing-hint">
+                  <span className="ws-prompt-mark">❯</span> 选择一个 Agent 开新标签，或从左侧打开历史会话
+                </p>
+                {installedAgents.length > 0 ? (
+                  <div className="ws-landing-agents">
+                    {installedAgents.map((agent) => (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        className="ws-landing-agent"
+                        onClick={() => createTab(agent.id)}
+                      >
+                        <AgentIcon id={agent.id} name={agent.label} size={30} />
+                        <span>{agent.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="ws-newtab-empty">还没有检测到已安装的 CLI，点右上角「发现 CLI」安装。</p>
+                )}
+                <div className="ws-landing-keys">
+                  <span><kbd>Ctrl+T</kbd> 新建标签</span>
+                  <span><kbd>Ctrl+W</kbd> 关闭标签</span>
+                  <span><kbd>Ctrl+Tab</kbd> 切换标签</span>
+                  <span><kbd>Ctrl+K</kbd> 搜索会话</span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       </section>
 
       {catalogOpen
