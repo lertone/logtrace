@@ -2748,3 +2748,113 @@ export default function ChatScreen() {
                   >
                     <AgentBadge id={session.agentId} name={session.agent} size={28} />
                     <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text numberOfLines={1} style={styles.termListTitle}>
+                        {titleOf(session)}
+                      </Text>
+                      <Text numberOfLines={1} style={styles.termListSub}>
+                        {session.agent} · {timeAgo(session.updatedAt)}
+                        {session.messageCount ? ` · ${session.messageCount} 条` : ''}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={15} color={TERM.text3} />
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          ))}
+        </ScrollView>
+      ) : (
+        <View style={{ flex: 1 }} onLayout={(event) => setPageWidth(event.nativeEvent.layout.width)}>
+          <FlatList
+            ref={pagerRef}
+            data={tabs}
+            extraData={mode}
+            horizontal
+            pagingEnabled
+            showsHorizontalScrollIndicator={false}
+            keyExtractor={(item) => item.tabId}
+            getItemLayout={(_, index) => ({
+              length: pageWidth,
+              offset: pageWidth * index,
+              index,
+            })}
+            initialScrollIndex={Math.min(activeIndex, tabs.length - 1)}
+            onMomentumScrollEnd={onPagerEnd}
+            onScrollBeginDrag={() => Keyboard.dismiss()}
+            scrollEventThrottle={16}
+            decelerationRate="fast"
+            initialNumToRender={1}
+            maxToRenderPerBatch={2}
+            windowSize={3}
+            removeClippedSubviews={false}
+            renderItem={({ item, index }) => (
+              <View style={{ width: pageWidth, flex: 1 }}>
+                <ChatSessionPane
+                  session={item.session}
+                  isActive={index === activeIndex}
+                  onSessionReplaced={(next) => replaceSession(item.tabId, next)}
+                  refreshSessions={loadSessions}
+                  onRemoveSelf={() => closeTab(item.tabId)}
+                  onWaitingChange={(flag) =>
+                    setWaiting((prev) => {
+                      if (Boolean(prev[item.tabId]) === flag) return prev;
+                      const next = { ...prev };
+                      if (flag) next[item.tabId] = true;
+                      else delete next[item.tabId];
+                      return next;
+                    })
+                  }
+                  onBusyChange={(flag) =>
+                    setBusyTabs((prev) => {
+                      if (Boolean(prev[item.tabId]) === flag) return prev;
+                      const next = { ...prev };
+                      if (flag) next[item.tabId] = true;
+                      else delete next[item.tabId];
+                      return next;
+                    })
+                  }
+                />
+              </View>
+            )}
+          />
+        </View>
+      )}
+
+      <Sheet visible={newOpen} onClose={() => setNewOpen(false)} title="新建标签页">
+        <Text style={{ color: palette.faint, fontSize: 11, lineHeight: 16, marginBottom: 10 }}>
+          选一个 CLI 直接开始；不指定文件夹，默认在电脑主目录运行，和终端里直接敲命令一样。
+        </Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {chatAgents.map((agent) => (
+            <Pressable
+              key={agent.id}
+              onPress={() => startNew(agent)}
+              style={({ pressed }) => [
+                styles.termSheetAgent,
+                {
+                  borderColor: palette.border,
+                  backgroundColor: palette.surface2,
+                  opacity: pressed ? 0.65 : 1,
+                },
+              ]}
+            >
+              <AgentBadge id={agent.id} name={agent.label} size={22} />
+              <Text numberOfLines={1} style={{ color: palette.text, fontSize: 12, fontWeight: '600', flex: 1 }}>
+                {agent.label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </Sheet>
+
+      <Sheet visible={tabMenu} onClose={() => setTabMenu(false)} title="已打开的标签页">
+        <View style={{ gap: 6 }}>
+          {tabs.map((tab, index) => {
+            const focused = index === activeIndex;
+            const running =
+              Boolean(busyTabs[tab.tabId]) ||
+              runningKeys.has(`${tab.session.agentId}:${tab.session.id}`);
+            return (
+              <Pressable
+                key={tab.tabId}
+                onPress={() => {
