@@ -691,6 +691,116 @@ pub(super) fn scan_opencode_db(
     }
 }
 
+/// 去掉 Windows 扩展路径前缀（`\\?\C:\...`）并统一分隔符。
+fn clean_windows_path(raw: &str) -> String {
+    let mut value = raw.trim().trim_matches('"').trim_matches('\'');
+    if let Some(rest) = value.strip_prefix(r"\\?\") {
+        value = rest;
+    } else if let Some(rest) = value.strip_prefix("//?/") {
+        value = rest;
+    }
+    value.replace('/', "\\")
+}
+
+fn yaml_value(lines: &[String], key: &str) -> String {
+    let prefix = format!("{key}:");
+    for line in lines {
+        if let Some(rest) = line.strip_prefix(&prefix) {
+            return rest.trim().trim_matches('"').trim_matches('\'').to_string();
+        }
+    }
+    String::new()
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct CopilotStateSummary {
+    pub(crate) cwd: String,
+    pub(crate) user_count: usize,
+    pub(crate) tokens: i64,
+    pub(crate) first_user: String,
+    pub(crate) last_at: String,
+}
+
+/// 新版 GitHub Copilot CLI 把每个会话写在 `~/.copilot/session-state/<id>/events.jsonl`，
+/// 同目录 workspace.yaml 记录 cwd/标题/更新时间。旧版 session-store.db 里的 turns 早已
+/// 不更新，所以这里按 mtime+size 缓存解析结果，供扫描与用量统计共用。
+pub(crate) fn copilot_state_summary(path: &Path) -> CopilotStateSummary {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64, CopilotStateSummary)>>> =
+        OnceLock::new();
+    let Ok(meta) = fs::metadata(path) else {
+        return CopilotStateSummary::default();
+    };
+    let stamp = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let len = meta.len();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some((m, l, summary)) = map.get(path) {
+            if *m == stamp && *l == len {
+                return summary.clone();
+            }
+        }
+    }
+    let mut summary = CopilotStateSummary::default();
+    let Ok(file) = File::open(path) else {
+        return summary;
+    };
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        let interesting = line.contains("\"user.message\"")
+            || line.contains("\"session.usage_record\"")
+            || line.contains("\"session.start\"")
+            || line.contains("\"session.resume\"");
+        if interesting {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                let at = v
+                    .get("timestamp")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !at.is_empty() {
+                    summary.last_at = at;
+                }
+                match kind {
+                    "session.start" | "session.resume" => {
+                        if summary.cwd.is_empty() {
+                            if let Some(cwd) = v
+                                .pointer("/data/context/cwd")
+                                .and_then(|x| x.as_str())
+                            {
+                                summary.cwd = clean_windows_path(cwd);
+                            }
+                        }
+                    }
+                    "user.message" => {
+                        summary.user_count += 1;
+                        if summary.first_user.is_empty() {
+                            if let Some(text) =
+                                v.pointer("/data/content").and_then(|x| x.as_str())
+                            {
+                                let title = clean_title(text);
+                                if !title.is_empty() {
+                                    summary.first_user = title;
+                                }
+                            }
+                        }
+                    }
+                    "session.usage_record" => {
+                        if let Some(usage) = v.pointer("/data/usage") {
+                            let pick = |key: &str| {
+                                usage.get(key).and_then(|x| x.as_i64()).unwrap_or(0)
+                            };
+                            // Copilot 的 inputTokens 已包含缓存命中/写入部分，
+                            // 不能再把 cache* 加一遍，否则会翻倍。
+                            summary.tokens += pick("inputTokens") + pick("outputTokens");
+                        }
+                    }
 /// CodeBuddy CN stores conversation metadata (not message bodies) in a small
 /// SQLite ItemTable. WorkBuddy uses a different store (~/.workbuddy), so this
 /// keeps the two products from being merged into one list.
