@@ -1538,3 +1538,113 @@ function ChatSessionPane({
                         <Text numberOfLines={1} style={{ color: TERM.text, fontSize: 10.5 }}>
                           {fileBaseName(path)}
                         </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            )}
+            {error ? (
+              <Text style={{ color: TERM.red, fontSize: 12, lineHeight: 18 }}>{error}</Text>
+            ) : null}
+          </>
+        }
+        style={{ flex: 1, backgroundColor: TERM.bg }}
+        contentContainerStyle={{
+          paddingHorizontal: 12,
+          paddingTop: 10,
+          paddingBottom: 12,
+          gap: 10,
+        }}
+        onContentSizeChange={() => {
+          if (initialPinRef.current || atBottomRef.current) scrollDown(false);
+        }}
+        onLayout={() => {
+          if (initialPinRef.current || atBottomRef.current) scrollDown(false);
+        }}
+        onScrollBeginDrag={() => {
+          initialPinRef.current = false;
+        }}
+        onScroll={handleScroll}
+        scrollEventThrottle={80}
+        keyboardShouldPersistTaps="handled"
+        initialNumToRender={10}
+        maxToRenderPerBatch={8}
+        updateCellsBatchingPeriod={40}
+        windowSize={7}
+        removeClippedSubviews
+      />
+
+      {showJump ? (
+        <Pressable
+          onPress={jumpToBottom}
+          accessibilityLabel="回到底部"
+          style={[
+            styles.jumpBtn,
+            { backgroundColor: TERM.panel2, borderColor: TERM.border2 },
+          ]}
+        >
+          <Ionicons name="arrow-down" size={12} color={TERM.text} />
+          <Text style={{ color: TERM.text, fontSize: 10, fontWeight: '600' }}>
+            回到底部
+          </Text>
+        </Pressable>
+      ) : null}
+
+      <View
+        style={[
+          styles.composer,
+          {
+            borderTopColor: TERM.border,
+            backgroundColor: TERM.composer,
+            paddingBottom: navHidden ? Math.max(insets.bottom, 8) + 2 : 6,
+            // 输入法上报的高度不含底部导航栏，补上 insets.bottom 才不会压住输入条。
+            marginBottom:
+              Platform.OS === 'android' && keyboardHeight > 0
+                ? keyboardHeight + insets.bottom
+                : 0,
+          },
+        ]}
+      >
+        <View style={styles.paramRow}>
+          <Pressable
+            onPress={openModels}
+            disabled={!api || busy}
+            hitSlop={4}
+            style={[
+              styles.paramChip,
+              {
+                borderColor: TERM.border,
+                backgroundColor: TERM.panel2,
+                opacity: busy ? 0.55 : 1,
+              },
+            ]}
+          >
+            <Ionicons name="cube-outline" size={12} color={TERM.green} />
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              style={[styles.paramChipText, { color: TERM.text }]}
+            >
+              {modelInfo?.current || modelLabel || '选择模型'}
+            </Text>
+            {modelLoading ? (
+              <ActivityIndicator size="small" color={TERM.text2} />
+            ) : (
+              <Ionicons name="chevron-up" size={11} color={TERM.text3} />
+            )}
+          </Pressable>
+          {visibleOptions.map((option) => {
+            const selected =
+              option.options.find((item) => item.value === option.selected)?.label ||
+              option.selected ||
+              '默认';
+            const isEffort = option.id.includes('effort') || option.label.includes('思考');
+            const isPermission =
+              option.id.includes('permission') || option.label.includes('权限');
+            const label = isEffort ? `${option.label}：${selected}` : selected;
+            const icon = isEffort
+              ? 'bulb-outline'
+              : isPermission
+                ? 'shield-checkmark-outline'
+                : 'options-outline';
