@@ -172,6 +172,31 @@ function UsageChartModal({
                     r={2.6}
                     fill={item.color}
                   />
+                ))}
+              </Svg>
+            </View>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 8 }}>
+              {series.map((item) => (
+                <View key={`${item.model.model}-${item.model.provider}`} style={styles.chartLegendRow}>
+                  <View style={{ width: 10, height: 10, borderRadius: 3, backgroundColor: item.color }} />
+                  <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '700', flex: 1 }} numberOfLines={1}>
+                    {item.model.model}
+                  </Text>
+                  <Text style={{ color: palette.faint, fontSize: 10.5 }} numberOfLines={1}>
+                    {item.model.provider || '未知来源'}
+                  </Text>
+                  <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '800', marginLeft: 8 }}>
+                    {compact(item.model.tokens)}
+                  </Text>
+                </View>
+              ))}
+            </ScrollView>
+          </>
+        )}
+      </View>
+    </Modal>
+  );
+}
 
 function compact(n: number): string {
   if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -204,7 +229,9 @@ function sourceColor(id: string, palette: Palette): string {
 export default function UsageScreen() {
   const { snapshot, palette, syncing, refresh } = useApp();
   const ledger: UsageLedger | undefined = snapshot?.usageLedger;
-  const daily = useMemo(() => (ledger?.daily ?? []).slice(-30), [ledger]);
+  const [rangeDays, setRangeDays] = useState(30);
+  const [chartOpen, setChartOpen] = useState(false);
+  const daily = useMemo(() => (ledger?.daily ?? []).slice(-rangeDays), [ledger, rangeDays]);
   const dailyMax = useMemo(() => Math.max(1, ...daily.map((row) => row.tokens)), [daily]);
 
   if (!snapshot) return <Loading label="正在同步用量…" />;
@@ -369,7 +396,24 @@ export default function UsageScreen() {
           ))}
         </Card>
 
-        <SectionTitle title="按模型" icon="cube-outline" hint={`${ledger.models.length} 个模型`} />
+        <SectionTitle
+          title="按模型"
+          icon="cube-outline"
+          hint={`${ledger.models.length} 个模型`}
+          action={
+            ledger.models.length > 0 ? (
+              <Pressable
+                onPress={() => setChartOpen(true)}
+                hitSlop={8}
+                style={[styles.chartToggle, { borderColor: palette.accentLine, backgroundColor: palette.accentSoft }]}
+                accessibilityLabel="展开全屏折线统计图"
+              >
+                <Ionicons name="analytics-outline" size={13} color={palette.accent} />
+                <Text style={{ color: palette.accent, fontSize: 10.5, fontWeight: '700' }}>折线图</Text>
+              </Pressable>
+            ) : null
+          }
+        />
         <Card style={{ padding: 0 }}>
           {ledger.models.map((model, index) => (
             <View
@@ -390,9 +434,12 @@ export default function UsageScreen() {
                   输入 {compact(model.inputTokens)} / 输出 {compact(model.outputTokens)} · {model.calls} 次
                 </Text>
               </View>
-              <Text style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>
-                {compact(model.tokens)}
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Sparkline values={modelSeries(model, daily)} color={palette.accent} />
+                <Text style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>
+                  {compact(model.tokens)}
+                </Text>
+              </View>
             </View>
           ))}
         </Card>
@@ -518,6 +565,15 @@ export default function UsageScreen() {
           IDE / 豆包等云端会话本地拿不到正文与 token，只计入未计量会话。网关与本地日志是两套独立来源，同一请求同时经过两者时可能重复计入。
         </Text>
       </ScrollView>
+      <UsageChartModal
+        visible={chartOpen}
+        models={ledger.models}
+        days={daily}
+        rangeDays={rangeDays}
+        onRange={setRangeDays}
+        onClose={() => setChartOpen(false)}
+        palette={palette}
+      />
     </Screen>
   );
 }
@@ -585,5 +641,47 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 3,
     maxWidth: '100%',
+  },
+  chartToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  chartHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    marginBottom: 12,
+  },
+  chartClose: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chartRange: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+  },
+  chartCard: {
+    height: 260,
+    marginHorizontal: 16,
+    borderRadius: radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 6,
+  },
+  chartLegendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
   },
 });
