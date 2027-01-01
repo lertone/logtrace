@@ -416,6 +416,31 @@ fn vision_dispatch_inner(
             "未在截图中找到聊天输入框".into()
         } else {
             format!("未在截图中找到聊天输入框：{reason}")
+        };
+        if attempt == 0 {
+            // 窗口可能还在加载：重新截图再让视觉模型看一次。
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            if let Ok(out) = run_vision_script(
+                script,
+                "capture",
+                proc_name,
+                title_hint,
+                None,
+                0.0,
+                0.0,
+                shot_before,
+            ) {
+                if let Some(next) = parse_capture_size(&out) {
+                    size = Some(next);
+                }
+            }
+        }
+    }
+    if locate.is_null() {
+        return Err(if last_locate_err.is_empty() {
+            "未在截图中找到聊天输入框".into()
+        } else {
+            last_locate_err
         });
     }
     let (Some(ix), Some(iy)) = (
@@ -436,6 +461,9 @@ fn vision_dispatch_inner(
         shot_filled,
     )
     .map_err(|e| format!("点击输入框并粘贴失败（{e}）"))?;
+    log_dispatch(&format!(
+        "vision[{proc_name}] filled at ({ix:.3},{iy:.3})"
+    ));
     let verify_prompt = "这是点击聊天输入框并粘贴任务文字后的窗口截图。请判断：那段待发送的任务文字是否已经出现在聊天输入框里（不是占位提示，也不是贴到代码编辑器、搜索框或其他位置）。只返回严格 JSON：{\"filled\":true/false,\"reason\":\"简短说明\"}。";
     let filled_raw = ask_vision(verify_prompt, shot_filled)
         .map_err(|e| format!("视觉复核是否写入时调用模型失败：{e}"))?;
@@ -450,7 +478,9 @@ fn vision_dispatch_inner(
             .and_then(|v| v.get("reason"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
-            .trim();
+            .trim()
+            .to_string();
+        log_dispatch(&format!("vision[{proc_name}] verify failed: {reason}"));
         return Err(if reason.is_empty() {
             "视觉复核未确认任务文字已写入输入框".into()
         } else {
@@ -546,13 +576,23 @@ pub fn dispatch(
     }
     #[cfg(windows)]
     {
+        log_dispatch(&format!(
+            "dispatch agent={agent_id} proc={name} title_hint={title_hint} text_len={}",
+            text.chars().count()
+        ));
         let mut vision_tried = false;
         let mut vision_error: Option<String> = None;
         if vision_first(agent_id) {
             vision_tried = true;
             match vision_dispatch(name, title_hint, text, wait_windows, interval_ms) {
-                Ok(outcome) => return outcome,
-                Err(err) => vision_error = Some(err),
+                Ok(outcome) => {
+                    log_dispatch(&format!("vision outcome={outcome:?}"));
+                    return outcome;
+                }
+                Err(err) => {
+                    log_dispatch(&format!("vision failed: {err}"));
+                    vision_error = Some(err);
+                }
             }
         }
         let script = match write_script() {
@@ -633,7 +673,7 @@ pub fn dispatch(
         }
         // 视觉也失败时，把两边原因合并汇报，便于用户知道为什么没自动发出去。
         if let Some(err) = vision_error {
-            return match outcome {
+            let result = match outcome {
                 DispatchOutcome::NoEditor => DispatchOutcome::Failed(format!(
                     "未能自动定位聊天输入框：视觉定位未成功（{err}），UI Automation 也读不到可写入的输入框"
                 )),
@@ -642,7 +682,10 @@ pub fn dispatch(
                 )),
                 other => other,
             };
+            log_dispatch(&format!("dispatch final={result:?}"));
+            return result;
         }
+        log_dispatch(&format!("dispatch uia outcome={outcome:?}"));
         outcome
     }
 }
@@ -716,15 +759,12 @@ mod tests {
             "kiro",
         ] {
             assert!(process_name(id).is_some(), "{id} 缺少进程名映射");
-            assert!(
-                vision_first(id) || uia_first(id),
-                "{id} 既不走 UIA 也不走视觉"
-            );
+            assert!(vision_first(id), "{id} 应视觉优先");
         }
-        // 实测 UIA 可用的两个先走 UIA；其余 GUI Agent 全部视觉优先（不再只限 Trae/WorkBuddy）。
-        assert!(uia_first("qoder-cn") && !vision_first("qoder-cn"));
-        assert!(uia_first("codebuddy") && !vision_first("codebuddy"));
+        // 0.13.8：非 CLI 的 GUI Agent 全部视觉优先，确保输入待办走同一套视觉定位/复核。
         for id in [
+            "qoder-cn",
+            "codebuddy",
             "trae-cn",
             "trae",
             "qoder",

@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const MARKER_CURRENT: &str = "<!-- agent-ledger:contract v5 -->";
+pub const MARKER_CURRENT: &str = "<!-- agent-ledger:contract v6 -->";
 pub const MARKER_PREFIX: &str = "<!-- agent-ledger:contract";
 pub const MARKER_END: &str = "<!-- /agent-ledger:contract -->";
 const LEGACY_TAIL: &str = "没有实质性产出时不要写记录，不要编造未发生的操作。";
@@ -1120,6 +1120,19 @@ pub fn refresh_agent_contexts(agent_ids: &[String]) -> usize {
             ids.push(stem);
         }
     }
+    // 不同调用方（启动、项目刷新、后台同步、快照）传入的 Agent 列表各不相同；
+    // 统一补齐本机已安装的 Agent 与通用契约并排序，保证签名稳定、缓存真正命中，
+    // 否则每次都会重写全部上下文与原生技能。
+    for agent in detection::detect_all_cached() {
+        if agent.installed && !ids.contains(&agent.id) {
+            ids.push(agent.id);
+        }
+    }
+    if !ids.iter().any(|id| id == "__universal__") {
+        ids.push("__universal__".to_string());
+    }
+    ids.sort_by(|a, b| paths::safe_name(a).cmp(&paths::safe_name(b)));
+    ids.dedup();
     let signature = contexts_signature(&ids);
     if let Ok(guard) = cache.lock() {
         if let Some((sig, files)) = guard.as_ref() {
@@ -1245,25 +1258,23 @@ fn contract_body(project_name: &str, _agent_id: &str, agent_name: &str) -> Strin
         .unwrap_or_else(|| format!("{project_name}.todos.md"));
     format!(
         r#"{MARKER_CURRENT}
-## Agent Ledger 记账契约（自动记录 · v5）
+## Agent Ledger 记账契约（自动记录 · v6）
 
 > 本段由 Log Trace 维护，为 `{project_name}` 建立记录契约；请保留标记行。
 
 **会话开始时**
 
-- 只有任务含 `todo:<id>` 或用户明确要求接手时，才读取 `~/.agent-ledger/inbox/{brief_name}` 与 `~/.agent-ledger/inbox/{todos_name}` 各一次；普通对话不读任何文件。
+- 任务含 `todo:<id>`、用户明确要求接手，或上下文已指向某条 Log Trace 待办时，才读取 `~/.agent-ledger/inbox/{brief_name}` 与 `~/.agent-ledger/inbox/{todos_name}` 各一次；普通对话不读任何文件。
 - 人设、记忆和技能由 Log Trace 常驻写入全局指令或项目规则，拖拽分配后立即生效，与是否执行 Log Trace 任务无关；不要为找它们搜索用户目录。
 
-**完成时（只写一次）**
+**进度与完成（不是 Log Trace 派发的任务也要登记）**
 
-- 有 `todo:<id>`：只在项目根目录写 `.logtrace/todo-<id>.json`，内容 `{{"status":"done","summary":"一句话结果"}}`。Log Trace 会自动把它合并成 `todo_update`，不要重复写账本。
-- 普通任务：向 `~/.agent-ledger/ledger.jsonl` 追加一行 `{{"type":"agent_record","timestamp":"ISO8601","project":"{project_name}","agent":"{agent_name}","summary":"一句话结果"}}`。
-- 账本追加只执行一次；命令没有输出也算成功，不要重复追加，也不要用 Set-Content 覆盖。
-- 尽量把任务结果和账本记录放在相邻的两次写入里；不要做额外检查（Test-Path、列目录、读上下文）。
+- 在本项目内开始或完成实质工作（即使用户直接在终端/IDE 对话，不是 Log Trace 派发）：开始时向 `~/.agent-ledger/ledger.jsonl` 追加一行 `{{"type":"agent_record","timestamp":"ISO8601","project":"{project_name}","agent":"{agent_name}","summary":"开始：…"}}`，完成时再追加最终结果；没有实质产出不写，不要编造。
+- 有 `todo:<id>`，或你正在推进某条已登记待办：开始时在项目根目录写 `.logtrace/todo-<id>.json`，内容 `{{"status":"doing","summary":"当前步骤","agent":"{agent_name}"}}`；完成时改写为 `{{"status":"done","summary":"一句话结果"}}`（失败写 failed）。Log Trace 会自动合并进度与完成，不需要从 Log Trace 派发。
+- 普通任务完成后同样要写上面的 `agent_record`，让项目进度可见。
+- 账本与结果文件只写一次；命令没有输出也算成功，不要重复追加，也不要用 Set-Content 覆盖 `ledger.jsonl`。
 - 版本号、改动行数和文件数由 Log Trace 自动补全；不要为此执行 git 统计命令。
 - 不要自行 commit / push / release；不要写入、读取或上传任何密钥。
-
-没有实质产出时不写记录，不要编造未发生的操作。
 {MARKER_END}
 "#
     )
@@ -1499,6 +1510,21 @@ pub fn refresh_existing(project: &Project) -> usize {
     }
     agent_ids.push("__universal__".to_string());
     refresh_agent_contexts(&agent_ids);
+    refresh_existing_contracts(project)
+}
+
+/// 只重写项目里已经注入的契约块，不触碰全局 Agent 上下文/技能。
+/// 启动时每个项目调用它，避免为 10+ 个项目重复生成整套上下文。
+pub fn refresh_existing_contracts(project: &Project) -> usize {
+    let mut agent_ids = project.agents.clone();
+    let prefix = project.path.replace('/', "\\").to_lowercase();
+    for record in load_records() {
+        let file = record.file.replace('/', "\\").to_lowercase();
+        if file.starts_with(&prefix) && !agent_ids.contains(&record.agent_id) {
+            agent_ids.push(record.agent_id);
+        }
+    }
+    agent_ids.push("__universal__".to_string());
     let mut list: Vec<Target> = agent_ids.iter().flat_map(|id| targets(id)).collect();
     // A project may have injected the universal AGENTS.md without listing
     // "__universal__" in agents; if the block is ours, keep it up to date too.
@@ -1785,14 +1811,15 @@ mod tests {
     fn contract_is_short_and_does_not_force_context_reads() {
         let body = contract_body("demo", "claude-code", "Claude Code");
         assert!(!body.contains("<persona-file"));
-        assert!(body.contains("contract v5"));
+        assert!(body.contains("contract v6"));
         // A plain chat must not read INDEX/persona/inbox files.
         assert!(!body.contains("INDEX.md"));
         // The expensive git-derived fields are now filled by Log Trace.
         assert!(!body.contains("git rev-parse"));
         assert!(body.contains(".logtrace/todo-<id>.json"));
+        assert!(body.contains("不是 Log Trace 派发"));
         assert!(body.contains("拖拽分配后立即生效"));
-        assert!(body.len() < 1600, "contract v5 is too long: {}", body.len());
+        assert!(body.len() < 2400, "contract v6 is too long: {}", body.len());
     }
 
     #[test]
