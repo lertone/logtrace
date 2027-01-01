@@ -215,20 +215,21 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
   const neutral = sat < 10;
 
   if (mode === 'dark') {
-    const accent = neutral ? hsl(hue, 6, 90) : hsl(hue, Math.min(78, sat * 1.4), 64);
-    const text = hsl(hue, sat * 0.12, 93);
+    const accent = neutral ? hsl(hue, 6, 94) : hsl(hue, Math.min(78, sat * 1.4), 66);
+    // 0.13.8 明暗对比升级：纯黑底 + 更亮的正文，次要文字不再灰蒙蒙。
+    const text = hsl(hue, sat * 0.1, 96.5);
     return {
-      bg: hsl(hue, sat * 0.42, 5.4),
-      bgElev: hsl(hue, sat * 0.48, 7.6),
-      bgSidebar: hsl(hue, sat * 0.55, 8.6),
-      surface: hsl(hue, sat * 0.52, 11),
-      surface2: hsl(hue, sat * 0.58, 13.8),
-      surface3: hsl(hue, sat * 0.64, 17.4),
-      border: hsl(hue, sat * 0.7, 21.5),
-      borderStrong: hsl(hue, sat * 0.78, 30.5),
+      bg: hsl(hue, sat * 0.42, 4.2),
+      bgElev: hsl(hue, sat * 0.48, 6.8),
+      bgSidebar: hsl(hue, sat * 0.55, 7.8),
+      surface: hsl(hue, sat * 0.52, 10.4),
+      surface2: hsl(hue, sat * 0.58, 13.4),
+      surface3: hsl(hue, sat * 0.64, 17.6),
+      border: hsl(hue, sat * 0.7, 23),
+      borderStrong: hsl(hue, sat * 0.78, 34),
       text,
-      muted: hsl(hue, sat * 0.1, 70),
-      faint: hsl(hue, sat * 0.1, 48),
+      muted: hsl(hue, sat * 0.1, 78),
+      faint: hsl(hue, sat * 0.1, 58),
       accent,
       accentText: neutral ? hsl(hue, 10, 7) : hsl(hue, Math.min(60, sat), 7),
       accentSoft: rgba(accent, 0.16),
@@ -250,19 +251,19 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
     };
   }
 
-  const accent = neutral ? hsl(hue, 8, 14) : hsl(hue, sat * 0.95, 38);
+  const accent = neutral ? hsl(hue, 8, 10) : hsl(hue, sat * 0.95, 34);
   return {
-    bg: hsl(hue, sat * 0.62, 96.4),
+    bg: hsl(hue, sat * 0.55, 97.2),
     bgElev: '#ffffff',
-    bgSidebar: hsl(hue, sat * 0.6, 93.2),
+    bgSidebar: hsl(hue, sat * 0.58, 94.4),
     surface: '#ffffff',
-    surface2: hsl(hue, sat * 0.56, 96),
-    surface3: hsl(hue, sat * 0.56, 91),
-    border: hsl(hue, sat * 0.5, 85.5),
-    borderStrong: hsl(hue, sat * 0.46, 71),
-    text: hsl(hue, sat * 0.45, 9),
-    muted: hsl(hue, sat * 0.25, 32),
-    faint: hsl(hue, sat * 0.18, 50),
+    surface2: hsl(hue, sat * 0.56, 96.8),
+    surface3: hsl(hue, sat * 0.56, 91.6),
+    border: hsl(hue, sat * 0.5, 84),
+    borderStrong: hsl(hue, sat * 0.46, 68),
+    text: hsl(hue, sat * 0.4, 7),
+    muted: hsl(hue, sat * 0.25, 26),
+    faint: hsl(hue, sat * 0.18, 42),
     accent,
     accentText: '#ffffff',
     accentSoft: rgba(accent, 0.11),

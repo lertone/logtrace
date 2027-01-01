@@ -70,6 +70,7 @@ export interface TodoView {
   dispatchStage?: string;
   dispatchAgent?: string;
   dispatchAt?: string;
+  dispatchDetail?: string;
 }
 
 export interface ProposalView {

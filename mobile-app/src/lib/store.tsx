@@ -375,15 +375,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
       const primary = runs[0];
-      const latest = primary?.text?.trim().replace(/\s+/g, ' ').slice(0, 60) ?? '';
+      const agent = primary?.agentId || 'Agent';
+      const prompt = (primary?.prompt ?? '').trim().replace(/\s+/g, ' ').slice(0, 20);
+      const latest = primary?.text?.trim().replace(/\s+/g, ' ').slice(0, 48) ?? '';
       const fallback =
         runs.length > 1
           ? `${runs.length} 个会话正在回复`
-          : `${primary?.agentId || 'Agent'} 正在回复`;
+          : prompt
+            ? `${agent} · ${prompt}`
+            : `${agent} 正在回复`;
+      // 常驻胶囊不只写「回复中」：带上 Agent、会话标题（首条指令）与最新进度，便于区分。
+      const text =
+        runs.length > 1
+          ? fallback
+          : latest
+            ? `${prompt ? `${agent} · ${prompt}` : agent}：${latest}`
+            : fallback;
       // 带上会话 id，点状态栏胶囊直接进入这场对话，而不是只打开 App。
       ongoing.update(
         runs.length,
-        latest || fallback,
+        text,
         primary?.sessionId ?? '',
         primary?.agentId ?? '',
       );
@@ -897,6 +908,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       subscription.remove();
     };
   }, [api, refresh, applySnapshot, schedulePersist]);
+
+  // 原生 Agent 会话日志（Claude/Codex/Gemini 等）更新不会触发桌面端账本事件，
+  // 前台每 20 秒补拉一次快照，保证手机上的 Token 用量与原生日志统计和电脑一致。
+  useEffect(() => {
+    if (!api || !online) return;
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') void refresh(true);
+    }, 20_000);
+    return () => clearInterval(timer);
+  }, [api, online, refresh]);
 
   const pair = useCallback(async (payload: PairPayload) => {
     const primary = payload.urls[0];
