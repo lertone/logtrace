@@ -142,7 +142,7 @@ const CATALOG: &[CatalogDef] = &[
         id: "trae-cli", name: "Trae CLI", vendor: "字节跳动", region: "cn",
         description: "TRAE 命令行 Agent，支持 ACP 与 Codex 风格 rollout 会话。",
         binaries: &["traecli", "traex"], npm: None, npm_scripts: &[],
-        login_args: Some(&[]), login_hint: "按官网安装 traecli 后点「登录」打开终端完成登录，或配置 TRAECLI_PERSONAL_ACCESS_TOKEN",
+        login_args: Some(&["login"]), login_hint: "点「登录」在终端完成 TRAE 账号登录，或设置 TRAECLI_PERSONAL_ACCESS_TOKEN",
         docs: Some("https://docs.trae.cn/cli_agent-client-protocol"),
     },
     CatalogDef {
@@ -221,7 +221,14 @@ fn probe_command(target: &std::path::Path, kind: crate::commands::CliKind) -> Co
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(NO_WINDOW_FLAGS);
+        // `.cmd` 走 `cmd /C`：带 DETACHED_PROCESS 时 cmd 会把子进程输出丢掉
+        // （Trae CLI 的 `--version`、`login status` 会返回空），只加 CREATE_NO_WINDOW。
+        let flags = if kind == crate::commands::CliKind::Shell {
+            0x0800_0000
+        } else {
+            NO_WINDOW_FLAGS
+        };
+        cmd.creation_flags(flags);
     }
     cmd
 }
@@ -484,8 +491,29 @@ fn probe_auth(def: &CatalogDef, installed: bool) -> (String, String) {
             }
             log("unknown", "登录状态未知")
         }
+        "trae-cli" => {
+            if env_nonempty("TRAECLI_PERSONAL_ACCESS_TOKEN") {
+                return log("logged_in", "已配置个人访问令牌");
+            }
+            // traecli 首次启动要初始化本地状态，冷启动可能超过 3 秒，给足时间再判定。
+            if let Some((ok, text)) = run_cli_text(def, &["login", "status"], Duration::from_secs(6)) {
+                let lower = text.to_lowercase();
+                if ok && !text.trim().is_empty() {
+                    return log("logged_in", "已登录 TRAE 账号");
+                }
+                if text.contains("没有本地")
+                    || text.contains("未登录")
+                    || text.contains("没有登录")
+                    || lower.contains("not logged in")
+                {
+                    return log("logged_out", "未登录（点「登录」完成 TRAE 账号登录）");
+                }
+            }
+            log("unknown", "登录状态未知")
+        }
         "qoder-cli" => {
-            if let Some((_, text)) = run_cli_text(def, &["status", "-o", "json"], Duration::from_secs(3)) {
+            // qodercli 冷启动本身较慢，网络不好时还会更久；给 8 秒上限，避免拖慢整个重新检测。
+            if let Some((_, text)) = run_cli_text(def, &["status", "-o", "json"], Duration::from_secs(8)) {
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(text.trim()) {
                     match value.get("logged_in").and_then(|v| v.as_bool()) {
                         Some(true) => return log("logged_in", "已登录 Qoder 账号"),

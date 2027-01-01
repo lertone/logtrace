@@ -274,7 +274,57 @@ fn builtin() -> Vec<AgentProfile> {
             &[".cursor/rules"],
             &["~/.cursor/skills"],
             "mdc",
-            "项目 .mdc 规则；原生 skills 未确认",
+            "全局 AGENTS.md（cursor-agent 读取）+ 项目 .mdc 规则 + 原生 skills",
+        ),
+        profile(
+            "cline",
+            "Cline CLI",
+            &["~/.cline"],
+            &["~/.cline/AGENTS.md"],
+            &[".clinerules"],
+            &["~/.cline/skills"],
+            "md",
+            "全局 AGENTS.md + 项目 .clinerules（未安装时不创建目录）",
+        ),
+        profile(
+            "kilo-code",
+            "Kilo Code CLI",
+            &["~/.kilocode", "~/.config/kilocode"],
+            &["~/.kilocode/AGENTS.md", "~/.config/kilocode/AGENTS.md"],
+            &[".kilocode/rules"],
+            &["~/.kilocode/skills"],
+            "md",
+            "全局 AGENTS.md + 项目 .kilocode/rules（未安装时不创建目录）",
+        ),
+        profile(
+            "auggie",
+            "Augment Code (Auggie)",
+            &["~/.augment"],
+            &["~/.augment/AGENTS.md"],
+            &[".augment-guidelines"],
+            &["~/.augment/skills"],
+            "md",
+            "全局 AGENTS.md + 项目 .augment-guidelines（未安装时不创建目录）",
+        ),
+        profile(
+            "goose",
+            "Goose",
+            &["~/.config/goose"],
+            &["~/.config/goose/AGENTS.md"],
+            &[".goosehints"],
+            &["~/.config/goose/skills"],
+            "md",
+            "全局 AGENTS.md + 项目 .goosehints（未安装时不创建目录）",
+        ),
+        profile(
+            "openhands",
+            "OpenHands",
+            &["~/.openhands"],
+            &["~/.openhands/microagents/logtrace-persona.md"],
+            &[".openhands/microagents"],
+            &["~/.openhands/skills"],
+            "md",
+            "全局 microagents + 项目 .openhands/microagents（未安装时不创建目录）",
         ),
     ]
 }
@@ -433,12 +483,47 @@ mod tests {
             ("workbuddy", "SOUL.md"),
             ("qoder-cn", "rules/logtrace-persona.md"),
             ("qoder", "rules/logtrace-persona.md"),
+            ("qwen-code", "QWEN.md"),
+            ("iflow", "IFLOW.md"),
+            ("kimi-cli", "AGENTS.md"),
+            ("codebuddy-code", "CODEBUDDY.md"),
+            ("qoder-cli", "rules/logtrace-persona.md"),
+            ("trae-cli", "AGENTS.md"),
+            ("workbuddy-ai", "SOUL.md"),
         ] {
             let p = profile(id).unwrap_or_else(|| panic!("missing profile {id}"));
             assert!(
                 p.global_instructions.iter().any(|path| path.contains(needle)),
                 "{id} has no global instruction surface"
             );
+        }
+    }
+
+    /// 所有可对话的 CLI 都必须有 profile，否则人设/技能永远不会被注入到它的全局指令文件。
+    #[test]
+    fn every_chat_agent_has_a_profile() {
+        for id in [
+            "claude-code",
+            "codex",
+            "opencode",
+            "copilot-cli",
+            "gemini-cli",
+            "qwen-code",
+            "cursor",
+            "kimi-cli",
+            "iflow",
+            "doubao",
+            "minimax-code",
+            "qoder-cli",
+            "codebuddy-code",
+            "trae-cli",
+            "cline",
+            "kilo-code",
+            "auggie",
+            "goose",
+            "openhands",
+        ] {
+            assert!(profile(id).is_some(), "chat agent {id} has no agent profile");
         }
     }
 
