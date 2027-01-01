@@ -63,6 +63,7 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
                 dispatch_stage: String::new(),
                 dispatch_agent: String::new(),
                 dispatch_at: String::new(),
+                dispatch_detail: String::new(),
             });
         } else if entry.kind == "todo_update"
             && entry.trusted()
@@ -104,6 +105,7 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
                 todo.dispatch_stage = state.dispatch_stage.clone();
                 todo.dispatch_agent = state.dispatch_agent.clone();
                 todo.dispatch_at = state.dispatch_at.clone();
+                todo.dispatch_detail = state.dispatch_detail.clone();
             }
             if state_is_newer {
                 todo.updated_at = state.updated_at.clone();
@@ -180,11 +182,16 @@ pub fn set_supervised(id: &str, supervised: bool) -> Result<(), String> {
 /// 记录最近一次派单到了哪一步。派单本身不改待办状态，避免「按了回车」
 /// 就被当成 Agent 已经开始干活。
 pub fn record_dispatch(id: &str, agent: &str, stage: &str) -> Result<(), String> {
+    record_dispatch_detail(id, agent, stage, "")
+}
+
+pub fn record_dispatch_detail(id: &str, agent: &str, stage: &str, detail: &str) -> Result<(), String> {
     let mut states = load_states();
     let entry = states.entry(id.to_string()).or_default();
     entry.dispatch_stage = stage.to_string();
     entry.dispatch_agent = agent.to_string();
     entry.dispatch_at = paths::now_iso();
+    entry.dispatch_detail = detail.trim().to_string();
     save_states(&states)
 }
 

@@ -154,7 +154,76 @@ fn read_one(id: &str) -> Option<SkillView> {
     })
 }
 
+/// 技能目录签名：技能名、SKILL.md 大小/时间与一级附件列表。附件目录（如 popost
+/// 的 1400+ 个文件）的递归体积只在签名变化时才重新统计，避免每次上下文刷新都
+/// 全盘遍历技能目录。
+fn skills_signature() -> u64 {
+    use std::hash::{Hash, Hasher};
+    use std::time::UNIX_EPOCH;
+    fn mtime(path: &Path) -> u64 {
+        fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0)
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut dirs: Vec<(String, u64, u64, Vec<(String, bool, u64, u64)>)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(paths::skills_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let skill_md = path.join("SKILL.md");
+            let (len, modified) = fs::metadata(&skill_md)
+                .map(|m| (m.len(), mtime(&skill_md)))
+                .unwrap_or((0, 0));
+            let mut children = Vec::new();
+            if let Ok(items) = fs::read_dir(&path) {
+                for item in items.flatten() {
+                    let item_path = item.path();
+                    let child_name = item_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let is_dir = item_path.is_dir();
+                    let (child_len, child_mtime) = if is_dir {
+                        (0, mtime(&item_path))
+                    } else {
+                        (
+                            fs::metadata(&item_path).map(|m| m.len()).unwrap_or(0),
+                            mtime(&item_path),
+                        )
+                    };
+                    children.push((child_name, is_dir, child_len, child_mtime));
+                }
+            }
+            children.sort();
+            dirs.push((name, len, modified, children));
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    dirs.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn list() -> Vec<SkillView> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(u64, Vec<SkillView>)>>> =
+        std::sync::OnceLock::new();
+    let sig = skills_signature();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_sig, list)) = guard.as_ref() {
+            if *cached_sig == sig {
+                return list.clone();
+            }
+        }
+    }
     let mut out = Vec::new();
     if let Ok(entries) = fs::read_dir(paths::skills_dir()) {
         for entry in entries.flatten() {
@@ -171,6 +240,9 @@ pub fn list() -> Vec<SkillView> {
         }
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((sig, out.clone()));
+    }
     out
 }
 
