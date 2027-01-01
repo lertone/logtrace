@@ -373,6 +373,48 @@ pub struct UsageSessionRow {
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
     pub calls: usize,
+    pub model: String,
+    pub estimated: bool,
+    pub metered: bool,
+    pub source: String,
+    pub updated_at: String,
+    pub minutes: i64,
+    pub message_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDayRow {
+    pub date: String,
+    pub tokens: i64,
+    pub observed_tokens: i64,
+    pub estimated_tokens: i64,
+    pub calls: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCallRow {
+    pub timestamp: String,
+    pub source: String,
+    pub agent: String,
+    pub agent_id: String,
+    pub project: String,
+    pub model: String,
+    pub provider: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub tokens: i64,
+    pub observed: bool,
+    pub estimated: bool,
+    pub calls: usize,
+    pub latency_ms: i64,
+    pub duration_ms: i64,
+    pub session_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTiming {
@@ -613,6 +655,9 @@ pub struct TodoView {
     pub dispatch_agent: String,
     #[serde(default)]
     pub dispatch_at: String,
+    /// 最近一次派单失败的详细原因（视觉/UIA 返回的具体错误）。
+    #[serde(default)]
+    pub dispatch_detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -705,6 +750,8 @@ pub struct TodoState {
     pub dispatch_agent: String,
     #[serde(default)]
     pub dispatch_at: String,
+    #[serde(default)]
+    pub dispatch_detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1018,6 +1065,12 @@ pub struct Snapshot {
     /// Per-project accumulated gateway usage.
     #[serde(default)]
     pub usage: Vec<ProjectUsage>,
+    /// Token usage aggregated by model/provider across all recorded calls.
+    #[serde(default)]
+    pub model_usage: Vec<ModelUsage>,
+    /// Daily token totals (oldest first) for the usage heatmap.
+    #[serde(default)]
+    pub token_daily: Vec<UsagePoint>,
     /// Per-project todo cycle time.
     #[serde(default)]
     pub timing: Vec<ProjectTiming>,
@@ -1031,6 +1084,9 @@ pub struct Snapshot {
     /// Most recent gateway calls with agent/model attribution, newest first.
     #[serde(default)]
     pub gateway_calls: Vec<crate::usage::LlmCall>,
+    /// 统一用量账本（本地日志 + 网关 + 估算 + 未计量）。
+    #[serde(default)]
+    pub usage_ledger: UsageLedger,
     /// 正在流式回复的 Agent 会话；手机上退出对话页后靠它显示状态。
     #[serde(default)]
     pub chat_runs: Vec<ChatRunView>,
