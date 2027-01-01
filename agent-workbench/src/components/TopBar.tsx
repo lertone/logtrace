@@ -188,6 +188,98 @@ export function TopBar({
             <Sparkles size={15} />
           </button>
         ) : null}
+        <div className="topbar-more">
+          <button
+            className={`btn ghost icon topbar-bell${notifOpen ? " is-active" : ""}`}
+            onClick={toggleNotifs}
+            title="通知：对话完成、待办与提交动态，点一条直接进入对应页面"
+            aria-label="通知"
+            aria-expanded={notifOpen}
+          >
+            <Bell size={15} />
+            {unread > 0 ? <i className="topbar-bell-dot" aria-hidden /> : null}
+          </button>
+          {notifOpen ? (
+            <>
+              <div className="topbar-menu-scrim" onClick={() => setNotifOpen(false)} />
+              <div className="topbar-menu topbar-notifs" role="menu">
+                <div className="topbar-menu-label">最近通知</div>
+                {notifList.length === 0 ? (
+                  <div className="topbar-notif-empty">
+                    还没有通知。Agent 对话结束或待办完成时会出现在这里，点一条即可进入对应会话。
+                  </div>
+                ) : (
+                  notifList.slice(0, 14).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="topbar-notif-item"
+                      onClick={() => {
+                        setNotifOpen(false);
+                        onOpenNotification?.(item);
+                      }}
+                    >
+                      <span className={`topbar-notif-dot${item.kind === "chat_failed" ? " is-error" : ""}`} />
+                      <span className="topbar-notif-main">
+                        <strong>{item.title}</strong>
+                        <span>{item.body}</span>
+                      </span>
+                      <time>{notifTime(item.createdAt)}</time>
+                    </button>
+                  ))
+                )}
+              </div>
+            </>
+          ) : null}
+        </div>
+        <div className="topbar-more">
+          <button
+            className={`btn ghost icon${menuOpen ? " is-active" : ""}`}
+            onClick={() => {
+              setMenuOpen((value) => !value);
+              setNotifOpen(false);
+            }}
+            title="更多：桌面组件、数据目录、清理缓存"
+            aria-label="更多工具"
+            aria-expanded={menuOpen}
+          >
+            <Ellipsis size={16} />
+          </button>
+          {menuOpen ? (
+            <>
+              <div className="topbar-menu-scrim" onClick={() => setMenuOpen(false)} />
+              <div className="topbar-menu" role="menu">
+                <div className="topbar-menu-label">桌面组件</div>
+                <div className="topbar-menu-row">
+                  <button disabled={widgetBusy} onClick={() => void setWidgetVisible(true)}>
+                    显示
+                  </button>
+                  <button disabled={widgetBusy} onClick={() => void setWidgetVisible(false)}>
+                    隐藏
+                  </button>
+                </div>
+                <div className="topbar-menu-sep" />
+                <button
+                  className="topbar-menu-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    if (!dataDir) return;
+                    void api.openPath(dataDir).catch((e) => onNotify?.("error", errText(e)));
+                  }}
+                >
+                  <FolderOpen size={13} /> 打开数据目录
+                </button>
+                <button
+                  className="topbar-menu-item"
+                  disabled={cleaning}
+                  onClick={() => void runCleanup()}
+                >
+                  <Trash2 size={13} /> {cleaning ? "正在清理…" : "清理缓存与旧备份"}
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
         <button className="btn ghost icon" onClick={onRefresh} title="刷新快照">
           <RefreshCw size={15} className={refreshing ? "spin" : ""} />
         </button>
