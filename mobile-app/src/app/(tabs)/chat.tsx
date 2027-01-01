@@ -3518,3 +3518,58 @@ const createStyles = (TERM: TermPalette) =>
   },
   termAgentBtn: {
     flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    width: '48%',
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: TERM.border,
+    backgroundColor: TERM.panel2,
+    paddingHorizontal: 9,
+    paddingVertical: 8,
+  },
+  termAgentLabel: {
+    color: TERM.text,
+    fontSize: 12,
+    fontWeight: '500',
+    flex: 1,
+  },
+  termListCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: TERM.border,
+    backgroundColor: TERM.panel,
+    paddingHorizontal: 12,
+  },
+  termListRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 11,
+  },
+  termListTitle: {
+    color: TERM.text,
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  termListSub: {
+    color: TERM.text3,
+    fontSize: 10.5,
+    marginTop: 2,
+  },
+  termSheetAgent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    width: '48%',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 8,
+  },
+});
+
+let styles = createStyles(TERM_DARK);
+
+/** 已处理过的路由参数指纹：跨页面重挂时保留，避免重复跳回上一次打开的会话。 */
+let handledChatParams = '';
