@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import {
   ArrowLeftRight,
   ChevronDown,
+  CircleHelp,
   Copy,
   Download,
   ExternalLink,
@@ -1137,10 +1138,12 @@ export function Workspace({
                     <AgentIcon id={tab.agentId} name={tab.agent} size={15} />
                   </span>
                   <span className="ws-tab-title">{titleOf(tab)}</span>
-                  {running ? (
+                  {waiting ? (
+                    <span className="ws-tab-wait" aria-label="等你确认" title="等你确认">
+                      <CircleHelp size={14} />
+                    </span>
+                  ) : running ? (
                     <span className="ws-tab-run" aria-label="回复中" />
-                  ) : waiting ? (
-                    <span className="ws-tab-wait" aria-label="等你确认" />
                   ) : unread ? (
                     <span className="ws-tab-unread" aria-label="有新消息" />
                   ) : null}

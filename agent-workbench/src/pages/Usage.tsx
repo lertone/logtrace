@@ -18,6 +18,7 @@ import type {
   UsageSourceRow,
 } from "../lib/types";
 import { AgentIcon } from "../components/AgentIcon";
+import { Sparkline, UsageChartModal, modelSeries } from "../components/UsageChart";
 
 function compact(n: number): string {
   if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -108,6 +109,7 @@ export function Usage({
   const [sourceFilter, setSourceFilter] = useState("all");
   const [sessionQuery, setSessionQuery] = useState("");
   const [showCalls, setShowCalls] = useState(false);
+  const [chartOpen, setChartOpen] = useState(false);
 
   const daily = useMemo(() => {
     const rows = ledger?.daily ?? [];
@@ -328,6 +330,16 @@ export function Usage({
               <strong>按模型</strong>
               <span>本地日志与网关实测的模型拆分</span>
             </div>
+            {models.length > 0 ? (
+              <button
+                className={`ul-chart-toggle${chartOpen ? " is-on" : ""}`}
+                onClick={() => setChartOpen(true)}
+                title="展开全屏折线统计图"
+                aria-pressed={chartOpen}
+              >
+                <Activity size={12} /> 折线图
+              </button>
+            ) : null}
           </header>
           {models.length === 0 ? (
             <div className="ul-empty-inline">暂无模型用量</div>
@@ -335,6 +347,7 @@ export function Usage({
             <div className="ul-table">
               <div className="ul-row ul-row-model">
                 <span>模型</span>
+                <span>趋势</span>
                 <span>Token</span>
                 <span>输入 / 输出</span>
                 <span>调用</span>
@@ -346,6 +359,9 @@ export function Usage({
                     <em>
                       {model.provider || "未知来源"} · {model.agents.join("、") || "—"}
                     </em>
+                  </span>
+                  <span className="ul-spark-cell">
+                    <Sparkline values={modelSeries(model, daily)} />
                   </span>
                   <span className="ul-num">{compact(model.tokens)}</span>
                   <span className="ul-muted">
@@ -550,6 +566,15 @@ export function Usage({
           网关与本地日志是两套独立来源，若同一请求同时经过两者可能重复计入，请以来源卡片分开查看。
         </span>
       </footer>
+      {chartOpen ? (
+        <UsageChartModal
+          models={models}
+          days={daily}
+          rangeDays={rangeDays}
+          onRange={setRangeDays}
+          onClose={() => setChartOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }
