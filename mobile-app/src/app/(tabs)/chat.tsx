@@ -302,22 +302,6 @@ function cleanMobileText(text: string): string {
     .trim();
 }
 
-/** 把 CLI 回显的命令行/JSON 噪声折叠起来，默认只显示结论和真正的 AI 正文。 */
-function splitToolNoise(text: string): { visible: string; hidden: number } {
-  const cleanedInput = cleanMobileText(text);
-  if (!cleanedInput.includes('\n')) return { visible: cleanedInput, hidden: 0 };
-  const lines = cleanedInput.split('\n');
-  let hidden = 0;
-  const visible = lines.filter((line) => {
-    const noise = TOOL_NOISE_PATTERNS.some((pattern) => pattern.test(line));
-    if (noise) hidden += 1;
-    return !noise;
-  });
-  if (hidden === 0) return { visible: cleanedInput, hidden: 0 };
-  const cleaned = visible.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  return { visible: cleaned, hidden };
-}
-
 /** 把底层模型的英文报错翻译成能看懂、能处理的中文提示。 */
 function friendlyChatError(raw: string): string {
   if (/Exceeded limit on max bytes to request body|BadRequest\.TooLarge|16777216/i.test(raw)) {
@@ -329,7 +313,8 @@ function friendlyChatError(raw: string): string {
   if (/Authentication required|auth_required|not logged in|未登录|请先登录|Unauthorized|401/i.test(raw)) {
     return `这个 CLI 尚未登录或登录已过期：${raw}\n请先在电脑端终端登录后重试。`;
   }
-  return cleanMobileText(raw);
+  const cleaned = cleanMobileText(raw);
+  return cleaned.length > 420 ? `${cleaned.slice(0, 420)}…（错误信息过长已截断）` : cleaned;
 }
 
 const ChatMessageRow = memo(function ChatMessageRow({
@@ -361,12 +346,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   const isUser = message.role === 'user';
   const cleanText = useMemo(() => cleanMobileText(message.text), [message.text]);
   const artifacts = isUser ? [] : extractArtifacts(cleanText, cwd);
-  const [raw, setRaw] = useState(false);
-  const noise = useMemo(
-    () => (isUser ? { visible: cleanText, hidden: 0 } : splitToolNoise(cleanText)),
-    [isUser, cleanText],
-  );
-  const shown = raw ? cleanText : noise.visible;
+  const shown = cleanText;
   const time = fmtMsgTime(message.at);
 
   if (isUser) {
@@ -404,18 +384,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           <Text style={styles.termAgentName}>{agent}</Text>
           {time ? <Text style={styles.termTime}>{time}</Text> : null}
         </View>
-        {noise.hidden > 0 ? (
-          <Pressable onPress={() => setRaw((value) => !value)} hitSlop={6}>
-            <Text style={{ color: TERM.green, fontSize: 10.5, marginBottom: 4 }}>
-              {raw ? '收起执行过程' : `已折叠 ${noise.hidden} 行工具输出，点此展开`}
-            </Text>
-          </Pressable>
-        ) : null}
-        {shown ? (
-          <MessageBody text={shown} color={TERM.text} />
-        ) : (
-          <Text style={{ color: TERM.text3, fontSize: 11.5 }}>（工具执行记录已折叠）</Text>
-        )}
+        {shown ? <MessageBody text={shown} color={TERM.text} /> : null}
         {artifacts.length > 0 ? (
           <View style={styles.artifacts}>
             {artifacts.map((path) => (
