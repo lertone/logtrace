@@ -487,64 +487,58 @@ export function Usage({
                 : `最近 ${filteredRecent.length} 条「${SOURCE_LABEL[sourceFilter] ?? sourceFilter}」`}
             </span>
           </div>
-        ) : (
-          <div className="usage-list">
-            {snapshot.projects
-              .filter((project) => {
-                if (agentFilter === "all") return true;
-                const item = usageForProject(project, usage, snapshot.projects);
-                return !!item?.agents.some((agent) => agent.agent === agentFilter);
-              })
-              .map((project) => {
-              const usageItem = usageForProject(project, usage, snapshot.projects);
-              const timingItem = timing.find(
-                (item) => item.projectId === project.id || item.project === project.name,
-              );
-              const nativeCalls = usageItem?.nativeCalls ?? 0;
-              const gatewayCalls = Math.max(0, (usageItem?.calls ?? 0) - nativeCalls);
-              const sourceLine =
-                gatewayCalls > 0 && nativeCalls > 0
-                  ? `网关 ${gatewayCalls} 次 + 原生 ${nativeCalls} 条`
-                  : nativeCalls > 0
-                    ? `原生 ${nativeCalls} 条会话日志`
-                    : `网关 ${gatewayCalls} 次`;
-              const agentLine =
-                usageItem && usageItem.calls > 0
-                  ? `${sourceLine} · ${
-                      usageItem.agents
-                        .map((agent) => `${agent.agent} ${fmtTokens(agent.tokens)}`)
-                        .join(" / ") || "Agent 未知"
-                    }`
-                  : project.tokens > 0
-                    ? `本地会话 ${fmtTokens(project.tokens)} tok · ${project.tokenSessions} 个会话（未经网关）`
-                    : "未经过网关，暂无 Token 数据";
-              const measuredMinutes = timingItem
-                ? timingItem.sessionMinutes || timingItem.ledgerMinutes || 0
-                : 0;
-              const timingLine = timingItem
-                ? `项目处理 ${fmtDuration(measuredMinutes)}${
-                    timingItem.sessionMinutes === 0 && (timingItem.ledgerMinutes ?? 0) > 0
-                      ? "（账本节奏估算）"
-                      : `（${timingItem.sessionCount} 个会话）`
-                  } · 待办 ${timingItem.openTodos} 未开始 / ${timingItem.doingTodos} 进行中 / ${
-                    timingItem.doneTodos
-                  } 已完成 · 平均周期 ${fmtDuration(timingItem.avgMinutes)}${
-                    timingItem.lastDoneAt
-                      ? ` · 最近完成 ${timeAgo(timingItem.lastDoneAt)}（${fmtDuration(
-                          timingItem.lastMinutes,
-                        )}）`
-                      : ""
-                  }`
-                : "暂无待办数据";
-              const maxAgentTokens = Math.max(
-                1,
-                ...(usageItem?.agents.map((agent) => agent.tokens) ?? [0]),
-              );
-              const tokenDisplay =
-                usageItem && usageItem.totalTokens > 0
-                  ? fmtTokens(usageItem.totalTokens)
-                  : project.tokens > 0
-                    ? `本地 ${fmtTokens(project.tokens)}`
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => setShowCalls((value) => !value)}
+          >
+            <ChevronDown
+              size={13}
+              style={{ transform: showCalls ? "rotate(180deg)" : undefined }}
+            />
+            {showCalls ? "收起明细" : "展开明细"}
+          </button>
+        </header>
+        {showCalls ? (
+          filteredRecent.length === 0 ? (
+            <div className="ul-empty-inline">没有匹配的调用</div>
+          ) : (
+            <div className="ul-table">
+              <div className="ul-row ul-row-call">
+                <span>时间</span>
+                <span>来源</span>
+                <span>Agent</span>
+                <span>模型</span>
+                <span>项目</span>
+                <span>Token</span>
+                <span>耗时</span>
+              </div>
+              {filteredRecent.map((call, index) => (
+                <div className="ul-row ul-row-call" key={`${call.timestamp}-${index}`}>
+                  <span className="ul-muted">{fmtTime(call.timestamp)}</span>
+                  <span>
+                    <SourceBadge id={call.source} />
+                  </span>
+                  <span className="ul-session-agent">
+                    <AgentIcon id={call.agentId || call.agent} name={call.agent} size={16} />
+                    <span>{call.agent}</span>
+                  </span>
+                  <span className="ul-muted ul-model-text">{call.model}</span>
+                  <span className="ul-muted">{call.project}</span>
+                  <span className="ul-num">{compact(call.tokens)}</span>
+                  <span className="ul-muted">
+                    {call.durationMs > 0
+                      ? `${(call.durationMs / 1000).toFixed(1)}s`
+                      : call.latencyMs > 0
+                        ? `${(call.latencyMs / 1000).toFixed(1)}s`
+                        : "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )
+        ) : null}
+      </section>
                     : "—";
               const lastActivity = usageItem?.lastAt || timingItem?.lastSessionAt || "";
               const hasSeries = (usageItem?.series?.length ?? 0) > 0;
