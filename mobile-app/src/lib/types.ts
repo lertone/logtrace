@@ -312,6 +312,32 @@ export interface UsageCallRow {
   observed: boolean;
   estimated: boolean;
   calls: number;
+  latencyMs: number;
+  durationMs: number;
+  sessionId: string;
+}
+
+export interface UsageLedger {
+  generatedAt: string;
+  totalTokens: number;
+  observedTokens: number;
+  estimatedTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalCalls: number;
+  totalSessions: number;
+  unmeteredSessions: number;
+  activeMinutes: number;
+  gatewayLatencyMs: number;
+  sources: UsageSourceRow[];
+  agents: UsageAgentRow[];
+  models: UsageModelRow[];
+  projects: UsageProjectRow[];
+  sessions: UsageSessionRow[];
+  daily: UsageDayRow[];
+  recent: UsageCallRow[];
 }
 
 /** 任务结束/失败等共享通知事件。 */
@@ -417,12 +443,25 @@ export interface AgentSession {
 export interface ChatMessage {
   role: 'user' | 'assistant' | string;
   text: string;
+  /** 原始日志里的时间戳（ISO 字符串，可能为空）。 */
+  at?: string;
 }
 
 export interface ModelOption {
   value: string;
   label: string;
   description?: string;
+}
+
+export interface SessionOptionInfo {
+  id: string;
+  label: string;
+  kind: string;
+  current: string;
+  selected: string;
+  options: ModelOption[];
+  note?: string;
+  editable?: boolean;
 }
 
 export interface SessionModelInfo {
@@ -432,6 +471,26 @@ export interface SessionModelInfo {
   models: ModelOption[];
   note?: string;
   editable?: boolean;
+  options?: SessionOptionInfo[];
+}
+
+export interface ChatPermissionQuestion {
+  id: string;
+  question: string;
+  header?: string;
+  multiSelect?: boolean;
+  options?: ModelOption[];
+}
+
+export interface ChatPermissionRequest {
+  permissionId: string;
+  agentId?: string;
+  sessionId?: string;
+  title?: string;
+  kind?: string;
+  detail?: string;
+  options: { optionId: string; kind?: string; name?: string }[];
+  questions?: ChatPermissionQuestion[];
 }
 
 export interface ChatEvent {

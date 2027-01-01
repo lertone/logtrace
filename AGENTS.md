@@ -47,7 +47,9 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell am start -n com.agentledger.logtrace/.MainActivity
 ```
 
-## 3. 当前进度（截至 2026-12-25，0.13.7）
+## 3. 当前进度（截至 2027-01-01，0.13.8）
+
+- **统一用量账本与体验升级（0.13.8）**：`usage.rs` 新增 `ledger()`（本地 CLI 日志实测 + 网关实测 + 文本粗估 + 未计量会话），桌面用量页重做、手机端新增「我的 → Token 与耗时」；Copilot 新版 `~/.copilot/session-state/<id>/events.jsonl` 扫描与历史解析；ACP 历史内存+磁盘缓存与异步模型命令；桌面/手机终端皮肤支持明暗主题、Ctrl+滚轮缩放、撤回/重发/重试/重启与时间；手机端参数单行、双指外扩/内缩显隐底部导航、长按跨段选择、修复跳回上次会话；整体排版与黑白对比度升级；版本 0.13.8。
 
 已完成：
 - **P2 手机端**：扫码配对、概览、项目、待办启停、通知、速记、主屏小组件；会话扫描 +
@@ -149,9 +151,12 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
     手机只能配一个 baseURL，真正的安全来自 companion 的签名 + 加密。
 16. **本机构建桌面端必须注入公共中继配置**：`LOGTRACE_RELAY_BASE` 与 `LOGTRACE_RELAY_CA_B64`
     只在构建时注入（与 CI secrets 一致；本机 CA 可从
-    `mobile-app/android/app/src/main/res/raw/logtrace_ca.pem` 取 base64）。漏注入时
-    `DEFAULT_RELAY_BASE` 会回退到已废弃的 `workers.dev`，桌面中继连不上、二维码里的公网地址
-    也是失效地址。构建后可用 `Log Trace.exe` 里是否还含 `workers.dev` 自查。
+    `mobile-app/android/app/src/main/res/raw/logtrace_ca.pem` 取 base64）。
+    `LOGTRACE_RELAY_BASE` 必须带完整中继路径前缀（自有服务器形如 `https://<host>:8443/relay`，
+    代码会再拼 `/v1/room/<room>/<token>`）；只写主机名会请求 `/v1/room/...` 被 nginx 返回 404，
+    中继永远连不上、二维码里的公网地址也失效。漏注入时 `DEFAULT_RELAY_BASE` 会回退到已废弃的
+    `workers.dev`，还会把配置里已有的正确房间地址反向迁移回 workers.dev。
+    构建后可用 `Log Trace.exe` 是否含 `workers.dev` 以及是否含 `/relay/v1/room` 自查。
 17. **本机新版要真的装进 `%LOCALAPPDATA%\Log Trace`**：桌面与开始菜单快捷方式都指向
     `C:\Users\HP\AppData\Local\Log Trace\Log Trace.exe`；只跑 `npm run tauri build` 只会更新
     `src-tauri\target\release\Log Trace.exe` 和 `bundle\`，用户点快捷方式看到的还是旧版。
@@ -191,24 +196,22 @@ npm run apk                           # 输出 dist/LogTrace-<版本>-arm64.apk�
 2. **先验证落盘，再汇报完成**：任何写文件、复制、打包动作，必须在 `run_shell` 返回成功并验证产物真实存在（`ls` / `stat` / 校验和）之后，才可向用户汇报完成；禁止在动作未落盘时下结论或声称完成。
 3. **权限被拦截时如实提示，不要误报工具未启用**：当 `run_shell`、`write_file` 等执行权限工具被拦截时，应明确提示用户点击输入框底部切换到「执行」权限后重试，而不是声称当前对话未启用工具或无法执行。
 
-<!-- agent-ledger:contract v5 -->
-## Agent Ledger 记账契约（自动记录 · v5）
+<!-- agent-ledger:contract v6 -->
+## Agent Ledger 记账契约（自动记录 · v6）
 
 > 本段由 Log Trace 维护，为 `Log Trace` 建立记录契约；请保留标记行。
 
 **会话开始时**
 
-- 只有任务含 `todo:<id>` 或用户明确要求接手时，才读取 `~/.agent-ledger/inbox/Log_Trace.md` 与 `~/.agent-ledger/inbox/Log_Trace.todos.md` 各一次；普通对话不读任何文件。
+- 任务含 `todo:<id>`、用户明确要求接手，或上下文已指向某条 Log Trace 待办时，才读取 `~/.agent-ledger/inbox/Log_Trace.md` 与 `~/.agent-ledger/inbox/Log_Trace.todos.md` 各一次；普通对话不读任何文件。
 - 人设、记忆和技能由 Log Trace 常驻写入全局指令或项目规则，拖拽分配后立即生效，与是否执行 Log Trace 任务无关；不要为找它们搜索用户目录。
 
-**完成时（只写一次）**
+**进度与完成（不是 Log Trace 派发的任务也要登记）**
 
-- 有 `todo:<id>`：只在项目根目录写 `.logtrace/todo-<id>.json`，内容 `{"status":"done","summary":"一句话结果"}`。Log Trace 会自动把它合并成 `todo_update`，不要重复写账本。
-- 普通任务：向 `~/.agent-ledger/ledger.jsonl` 追加一行 `{"type":"agent_record","timestamp":"ISO8601","project":"Log Trace","agent":"通用契约","summary":"一句话结果"}`。
-- 账本追加只执行一次；命令没有输出也算成功，不要重复追加，也不要用 Set-Content 覆盖。
-- 尽量把任务结果和账本记录放在相邻的两次写入里；不要做额外检查（Test-Path、列目录、读上下文）。
+- 在本项目内开始或完成实质工作（即使用户直接在终端/IDE 对话，不是 Log Trace 派发）：开始时向 `~/.agent-ledger/ledger.jsonl` 追加一行 `{"type":"agent_record","timestamp":"ISO8601","project":"Log Trace","agent":"通用契约","summary":"开始：…"}`，完成时再追加最终结果；没有实质产出不写，不要编造。
+- 有 `todo:<id>`，或你正在推进某条已登记待办：开始时在项目根目录写 `.logtrace/todo-<id>.json`，内容 `{"status":"doing","summary":"当前步骤","agent":"通用契约"}`；完成时改写为 `{"status":"done","summary":"一句话结果"}`（失败写 failed）。Log Trace 会自动合并进度与完成，不需要从 Log Trace 派发。
+- 普通任务完成后同样要写上面的 `agent_record`，让项目进度可见。
+- 账本与结果文件只写一次；命令没有输出也算成功，不要重复追加，也不要用 Set-Content 覆盖 `ledger.jsonl`。
 - 版本号、改动行数和文件数由 Log Trace 自动补全；不要为此执行 git 统计命令。
 - 不要自行 commit / push / release；不要写入、读取或上传任何密钥。
-
-没有实质产出时不写记录，不要编造未发生的操作。
 <!-- /agent-ledger:contract -->
