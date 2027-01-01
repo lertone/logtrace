@@ -2979,23 +2979,11 @@ export default function ChatScreen() {
     snapshot?.chatSessionMeta?.[`${session.agentId}|${session.id}`]?.alias?.trim() ||
     prettySessionTitle(session.title);
 
-  // 双指外扩隐藏底部导航栏，双指内缩恢复，给对话让出更多纵向空间。
-  const hideNav = useCallback((hidden: boolean) => {
-    setChatNavHidden(hidden);
-  }, []);
-  const pinchGesture = useMemo(
-    () =>
-      Gesture.Pinch().onEnd((event) => {
-        'worklet';
-        if (event.scale > 1.15) runOnJS(hideNav)(true);
-        else if (event.scale < 0.87) runOnJS(hideNav)(false);
-      }),
-    [hideNav],
-  );
-
+  // 全屏开关在参数行里直接切换底部导航栏显隐，不再用双指手势抢触摸事件。
   return (
-    <GestureDetector gesture={pinchGesture}>
-    <View style={[styles.termShell, { paddingTop: insets.top, backgroundColor: TERM.bg }]}>
+    <View
+      style={[styles.termShell, { paddingTop: insets.top, backgroundColor: TERM.bg }]}
+    >
       <View style={styles.termTabBar}>
         <ScrollView
           ref={tabScrollRef}
@@ -3039,14 +3027,10 @@ export default function ChatScreen() {
                   >
                     {titleOf(tab.session)}
                   </Text>
-                  {running ? (
-                    <ActivityIndicator
-                      size="small"
-                      color={TERM.green}
-                      style={{ transform: [{ scale: 0.55 }], marginHorizontal: -5 }}
-                    />
-                  ) : isWaiting ? (
-                    <View style={styles.termTabWaitDot} />
+                  {isWaiting ? (
+                    <PulseIcon name="help-circle" size={14} color={TERM.amber} />
+                  ) : running ? (
+                    <BounceDots color={TERM.green} size={3} />
                   ) : null}
                   <Pressable
                     hitSlop={8}
@@ -3086,7 +3070,10 @@ export default function ChatScreen() {
         </View>
       </View>
 
-      {tabs.length === 0 ? (
+      {!hydrated ? (
+        // 还在读本地标签缓存：先给一块纯底色，不要先闪出落地页再跳标签。
+        <View style={{ flex: 1, backgroundColor: TERM.bg }} />
+      ) : tabs.length === 0 ? (
         <ScrollView
           style={{ flex: 1, backgroundColor: TERM.bg }}
           contentContainerStyle={{
@@ -3198,8 +3185,12 @@ export default function ChatScreen() {
               index,
             })}
             initialScrollIndex={Math.min(activeIndex, tabs.length - 1)}
+            onScroll={onPagerScroll}
             onMomentumScrollEnd={onPagerEnd}
-            onScrollBeginDrag={() => Keyboard.dismiss()}
+            onScrollBeginDrag={() => {
+              Keyboard.dismiss();
+              pagerSyncRef.current.suppressUntil = 0;
+            }}
             scrollEventThrottle={16}
             decelerationRate="fast"
             initialNumToRender={1}
@@ -3273,6 +3264,7 @@ export default function ChatScreen() {
             const running =
               Boolean(busyTabs[tab.tabId]) ||
               runningKeys.has(`${tab.session.agentId}:${tab.session.id}`);
+            const isWaiting = Boolean(waiting[tab.tabId]);
             return (
               <Pressable
                 key={tab.tabId}
@@ -3296,7 +3288,11 @@ export default function ChatScreen() {
                 >
                   {titleOf(tab.session)}
                 </Text>
-                {running ? <ActivityIndicator size="small" color={palette.accent} /> : null}
+                {isWaiting ? (
+                  <PulseIcon name="help-circle" size={15} color={TERM.amber} />
+                ) : running ? (
+                  <BounceDots color={TERM.green} size={3} />
+                ) : null}
                 <Pressable
                   hitSlop={8}
                   onPress={() => closeTab(tab.tabId)}
@@ -3310,7 +3306,6 @@ export default function ChatScreen() {
         </View>
       </Sheet>
     </View>
-    </GestureDetector>
   );
 }
 
@@ -3437,6 +3432,11 @@ const createStyles = (TERM: TermPalette) =>
     flexShrink: 0,
     paddingHorizontal: 6,
     maxWidth: 44,
+  },
+  paramChipFull: {
+    flexShrink: 0,
+    marginLeft: 'auto',
+    paddingHorizontal: 7,
   },
   paramChipText: { fontSize: 10.5, fontWeight: '600', flexShrink: 1 },
   newCard: {
