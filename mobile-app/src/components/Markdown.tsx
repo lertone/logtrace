@@ -1,4 +1,4 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Text } from './Text';
 import { useApp } from '../lib/store';
@@ -178,55 +178,23 @@ function inlineNodes(
  * 轻量 Markdown 渲染：标题、列表、引用、代码块、粗体/行内代码。
  * 连续的文字块（标题/段落/列表/引用）合并进同一个可选中的 Text 树，
  * 这样手机上长按拖选可以跨段复制，而不是只能选到单独一段。
+ * 正文与代码块全部直出，不做折叠。
  */
 export const Markdown = memo(function Markdown({
   text,
   color,
-  live = false,
-  budget = 600,
   selectable = true,
 }: {
   text: string;
   color: string;
-  /** 流式输出只看尾部最新内容。 */
+  /** 保留参数：流式输出与历史消息一样完整展示，不再只显示尾部。 */
   live?: boolean;
-  /** 未展开时最多渲染多少字符正文。 */
-  budget?: number;
   selectable?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const { palette } = useApp();
   const clean = stripAnsi(text);
   const blocks = parseBlocks(clean);
-
-  let used = 0;
-  let folded = false;
-  const visible: Block[] = [];
-  for (const block of blocks) {
-    if (
-      block.kind === 'code' ||
-      block.kind === 'heading' ||
-      block.kind === 'divider' ||
-      block.kind === 'table'
-    ) {
-      visible.push(block);
-      continue;
-    }
-    if (block.kind === 'list' || block.kind === 'quote' || block.kind === 'paragraph') {
-      if (!expanded && used >= budget) {
-        folded = true;
-        break;
-      }
-      visible.push(block);
-      used += block.text.length;
-    }
-  }
-  if (expanded && live) {
-    // 展开时流式内容仍然从尾部开始展示，避免历史太长。
-    const tail = blocks.slice(-12);
-    visible.length = 0;
-    visible.push(...tail);
-  }
+  const visible: Block[] = blocks;
 
   const groups: ReactNode[] = [];
   let run: Block[] = [];
@@ -359,15 +327,6 @@ export const Markdown = memo(function Markdown({
       return;
     }
     if (block.kind === 'code') {
-      if (!expanded) {
-        const lines = block.text ? block.text.split('\n').length : 0;
-        groups.push(
-          <Text key={`b-${index}`} style={{ color: palette.faint, fontSize: 11 }}>
-            代码块已折叠（{lines} 行）
-          </Text>,
-        );
-        return;
-      }
       groups.push(
         <Text
           key={`b-${index}`}
@@ -391,17 +350,5 @@ export const Markdown = memo(function Markdown({
   });
   flushRun();
 
-  return (
-    <View style={{ gap: 5 }}>
-      {groups}
-      {!expanded && (clean.length > budget || folded) ? (
-        <Text
-          onPress={() => setExpanded(true)}
-          style={{ color: palette.accent, fontSize: 11.5, fontWeight: '600' }}
-        >
-          展开全文（{clean.length} 字）
-        </Text>
-      ) : null}
-    </View>
-  );
+  return <View style={{ gap: 5 }}>{groups}</View>;
 });

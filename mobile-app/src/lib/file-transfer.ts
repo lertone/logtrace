@@ -72,7 +72,8 @@ export async function uploadFileFromUri(
   }
   try {
     const prep = await api.uploadPrepare(name, size ?? 0);
-    const bases = await reachableBases(api, prep.directUrls);
+    // 当前走公网中继时说明局域网直连不可达：不再花 1.4 秒逐个探测私有地址，直接回退中继通道。
+    const bases = isDirectHost(api.baseUrl) ? await reachableBases(api, prep.directUrls) : [];
     for (const base of bases) {
       try {
         const result = await file.upload(
@@ -123,7 +124,8 @@ export async function downloadArtifactToFile(
 ): Promise<{ name: string }> {
   try {
     const prep = await api.filePrepare(remotePath);
-    const bases = await reachableBases(api, prep.directUrls);
+    // 走中继时跳过局域网探测，下载不再先白等 1.4 秒超时。
+    const bases = isDirectHost(api.baseUrl) ? await reachableBases(api, prep.directUrls) : [];
     for (const base of bases) {
       try {
         if (destination.exists) {
