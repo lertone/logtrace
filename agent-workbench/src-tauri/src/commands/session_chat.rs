@@ -4479,15 +4479,15 @@ fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
         };
         if had_error || active.collected.trim().is_empty() {
             let body = if preview.is_empty() {
-                format!("{} · 会话异常结束", warm.agent_id)
+                format!("{source} · 会话异常结束，点开查看")
             } else {
-                format!("{} · {preview}", warm.agent_id)
+                format!("{source}：{preview}")
             };
             crate::notifications::push_and_notify(
                 warm.app.as_ref(),
                 None,
                 "chat_failed",
-                "Agent 对话失败",
+                &format!("对话需要处理 · {label}"),
                 &body,
                 &warm.agent_id,
                 &active.session_out,
@@ -4495,16 +4495,16 @@ fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
             );
         } else {
             let body = if preview.is_empty() {
-                format!("{} · 会话已完成", warm.agent_id)
+                format!("{source} · 已完成，点开查看")
             } else {
-                format!("{} · {preview}", warm.agent_id)
+                format!("{source}：{preview}")
             };
             let url = crate::notifications::chat_done_url(&warm.agent_id, &active.session_out);
             crate::notifications::push_and_notify(
                 warm.app.as_ref(),
                 None,
                 "chat_done",
-                "Agent 对话已结束",
+                &format!("对话已完成 · {label}"),
                 &body,
                 &warm.agent_id,
                 &active.session_out,
@@ -4563,6 +4563,19 @@ fn register_permission(
     choices: Vec<serde_json::Value>,
     respond: impl FnOnce(Option<String>) -> serde_json::Value + Send + 'static,
 ) {
+    register_permission_full(warm, title, kind, detail, choices, None, respond);
+}
+
+/// 带结构化问题的审批/提问弹窗（Claude AskUserQuestion / Codex requestUserInput）。
+fn register_permission_full(
+    warm: &Arc<WarmSession>,
+    title: String,
+    kind: String,
+    detail: String,
+    choices: Vec<serde_json::Value>,
+    questions: Option<serde_json::Value>,
+    respond: impl FnOnce(Option<String>) -> serde_json::Value + Send + 'static,
+) {
     let permission_id = next_permission_id();
     let (tx, rx) = std::sync::mpsc::channel();
     let agent_id = warm.agent_id.clone();
@@ -4574,15 +4587,42 @@ fn register_permission(
             .map(|active| active.session_out.clone())
             .unwrap_or_default()
     };
-    let payload = serde_json::json!({
+    let is_question = questions.is_some();
+    let notify_title = if is_question {
+        "Agent 在等你选择".to_string()
+    } else {
+        format!("Agent 请求确认：{}", title.chars().take(44).collect::<String>())
+    };
+    let notify_body = if detail.trim().is_empty() {
+        title.chars().take(120).collect::<String>()
+    } else {
+        detail.trim().chars().take(120).collect::<String>()
+    };
+    let mut payload = serde_json::json!({
         "permissionId": permission_id.clone(),
-        "agentId": agent_id,
-        "sessionId": session_id,
+        "agentId": agent_id.clone(),
+        "sessionId": session_id.clone(),
         "title": title,
         "kind": kind,
         "detail": detail,
         "options": choices,
     });
+    if let Some(questions) = questions {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("questions".into(), questions);
+        }
+    }
+    // 不管用户当前在电脑还是手机，都把等待确认/提问推到通知队列，避免回合默默等到超时。
+    crate::notifications::push_and_notify(
+        warm.app.as_ref(),
+        None,
+        if is_question { "chat_question" } else { "chat_permission" },
+        &notify_title,
+        &notify_body,
+        &agent_id,
+        &session_id,
+        &crate::notifications::chat_done_url(&agent_id, &session_id),
+    );
     // 先登记再通知：对话页可能刚好在这一刻重新打开，靠 list 也能拿到。
     if let Ok(mut waiters) = permission_waiters().lock() {
         waiters.insert(
