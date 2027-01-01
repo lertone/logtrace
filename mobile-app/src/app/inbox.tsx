@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import { useMemo, useState, type ComponentProps } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '../components/Text';
@@ -31,9 +32,32 @@ interface Notice {
 }
 
 export default function InboxScreen() {
+  const router = useRouter();
   const { snapshot, palette, api, syncing, refresh, patchSnapshot } = useApp();
   const { open: openDetail } = useDetail();
   const [busyId, setBusyId] = useState('');
+
+  const openUrl = (raw?: string) => {
+    const url = (raw ?? '').trim();
+    if (!url.startsWith('/')) return;
+    if (url.startsWith('/chat')) {
+      const query = url.includes('?') ? url.slice(url.indexOf('?') + 1) : '';
+      const params: Record<string, string> = {};
+      for (const part of query.split('&')) {
+        if (!part) continue;
+        const [key, value = ''] = part.split('=');
+        params[decodeURIComponent(key)] = decodeURIComponent(value);
+      }
+      params.t = String(Date.now());
+      router.push({ pathname: '/chat', params } as never);
+    } else {
+      router.push(url as never);
+    }
+  };
+  const sharedNotices = useMemo(
+    () => [...(snapshot?.notifications ?? [])].reverse().slice(0, 30),
+    [snapshot?.notifications],
+  );
 
   const proposals = useMemo(
     () =>
@@ -210,6 +234,72 @@ export default function InboxScreen() {
                       onPress={() => confirm(item.id, 'reject')}
                     />
                   </View>
+                </Card>
+              ))}
+            </View>
+          </>
+        )}
+
+        {sharedNotices.length > 0 && (
+          <>
+            <SectionTitle title="通知" icon="notifications-outline" hint="点一条直接进入对应对话或页面" />
+            <View style={{ gap: 8 }}>
+              {sharedNotices.map((item) => (
+                <Card
+                  key={item.id}
+                  style={{ padding: 12, gap: 5 }}
+                  onPress={() => {
+                    if (item.url) openUrl(item.url);
+                    else if (item.sessionId) {
+                      openUrl(
+                        `/chat?sessionId=${encodeURIComponent(item.sessionId)}${
+                          item.agentId ? `&agentId=${encodeURIComponent(item.agentId)}` : ''
+                        }`,
+                      );
+                    } else {
+                      openDetail({
+                        title: item.title,
+                        subtitle: item.createdAt ? timeAgo(item.createdAt) : '',
+                        text: item.body,
+                      });
+                    }
+                  }}
+                >
+                  <View style={styles.row}>
+                    <View
+                      style={[
+                        styles.noticeIcon,
+                        {
+                          backgroundColor: `${
+                            item.kind === 'chat_failed' ? palette.danger : palette.ok
+                          }22`,
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={item.kind === 'chat_failed' ? 'alert-circle-outline' : 'checkmark-circle-outline'}
+                        size={14}
+                        color={item.kind === 'chat_failed' ? palette.danger : palette.ok}
+                      />
+                    </View>
+                    {item.agentId ? (
+                      <AgentBadge id={item.agentId} name={item.agentId} size={16} />
+                    ) : null}
+                    <Text style={[styles.entryText, { color: palette.text, flex: 1 }]} numberOfLines={1}>
+                      {item.title}
+                    </Text>
+                    <Text style={[styles.time, { color: palette.faint }]}>
+                      {item.createdAt ? timeAgo(item.createdAt) : ''}
+                    </Text>
+                  </View>
+                  <Text style={[styles.entryMeta, { color: palette.muted }]} numberOfLines={2}>
+                    {item.body}
+                  </Text>
+                  {item.url || item.sessionId ? (
+                    <Text style={{ color: palette.accent, fontSize: 10.5, fontWeight: '600' }}>
+                      点击进入 →
+                    </Text>
+                  ) : null}
                 </Card>
               ))}
             </View>
