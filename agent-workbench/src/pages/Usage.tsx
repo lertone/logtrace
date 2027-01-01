@@ -68,55 +68,25 @@ function SourceBadge({ id }: { id: string }) {
   );
 }
 
-function heatLevel(value: number, max: number): number {
-  if (value <= 0) return 0;
-  if (max <= 0) return 1;
-  const ratio = value / max;
-  if (ratio <= 0.15) return 1;
-  if (ratio <= 0.35) return 2;
-  if (ratio <= 0.6) return 3;
-  if (ratio <= 0.85) return 4;
-  return 5;
+function AgentCell({ agent }: { agent: UsageAgentRow }) {
+  return (
+    <span className="ul-agent-cell">
+      <AgentIcon id={agent.agentId || agent.agent} name={agent.agent} size={20} />
+      <span className="ul-agent-name">{agent.agent}</span>
+    </span>
+  );
 }
 
-/**
- * Attribute a usage row to a registered project. Ids are authoritative; a
- * name match is only accepted when the name is unique, because two projects
- * can share a folder name (two "new-chat" directories) and would otherwise
- * both display the same native session total.
- */
-function usageForProject(
-  project: { id: string; name: string },
-  usage: ProjectUsage[],
-  projects: { name: string }[],
-) {
-  const byId = usage.find((row) => row.projectId && row.projectId === project.id);
-  if (byId) return byId;
-  if (projects.filter((item) => item.name === project.name).length !== 1) return undefined;
-  return usage.find((row) => !row.projectId && row.project === project.name);
-}
-
-function projectTokens(
-  project: { id: string; name: string; tokens: number },
-  usage: ProjectUsage[],
-  projects: { name: string }[],
-) {
-  const item = usageForProject(project, usage, projects);
-  if (item && item.totalTokens > 0) {
-    const gateway = item.gatewayTokens ?? item.totalTokens;
-    const native = item.nativeTokens ?? 0;
-    return {
-      tokens: item.totalTokens,
-      source: (gateway > 0 ? (native > 0 ? "混合" : "网关") : "原生") as
-        | "网关"
-        | "原生"
-        | "混合",
-    };
-  }
-  if (project.tokens > 0) {
-    return { tokens: project.tokens, source: "本地" as const };
-  }
-  return { tokens: 0, source: "—" as const };
+function EmptyLedger() {
+  return (
+    <div className="ul-empty">
+      <Database size={22} />
+      <strong>还没有可统计的用量</strong>
+      <span>
+        打开一次 Agent 对话或让请求经过本地网关后，这里会按来源汇总 token 与耗时。
+      </span>
+    </div>
+  );
 }
 
 export function Usage({
@@ -130,14 +100,13 @@ export function Usage({
   notify: (kind: "ok" | "error" | "info", message: string) => void;
   refresh: () => Promise<void>;
 }) {
-  const dialog = useDialog();
-  const [hijackBusy, setHijackBusy] = useState(false);
-  const [agentFilter, setAgentFilter] = useState("all");
+  void notify;
+  void refresh;
+  void onOpenPath;
+  const ledger: UsageLedger | undefined = snapshot.usageLedger;
   const [rangeDays, setRangeDays] = useState(30);
-  const [providerFilter, setProviderFilter] = useState("");
-  const [modelFilter, setModelFilter] = useState("");
-  const [report, setReport] = useState<UsageReport | null>(null);
-  // 调用明细可能上千条，默认折叠；否则会把「按项目」等真正要看的模块顶到很下面。
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const [sessionQuery, setSessionQuery] = useState("");
   const [showCalls, setShowCalls] = useState(false);
 
   useEffect(() => {
