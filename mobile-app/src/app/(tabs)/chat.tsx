@@ -1978,3 +1978,113 @@ function ChatSessionPane({
                         {question.question}
                       </Text>
                       <View style={{ gap: 6 }}>
+                        {(question.options ?? []).map((option) => {
+                          const active = picked.includes(option.label);
+                          return (
+                            <Pressable
+                              key={option.label}
+                              disabled={Boolean(permissionBusy)}
+                              onPress={() =>
+                                setQuestionPicked((prev) => {
+                                  const current = prev[question.id] ?? [];
+                                  if (question.multiSelect) {
+                                    return {
+                                      ...prev,
+                                      [question.id]: active
+                                        ? current.filter((value) => value !== option.label)
+                                        : [...current, option.label],
+                                    };
+                                  }
+                                  return { ...prev, [question.id]: [option.label] };
+                                })
+                              }
+                              style={[
+                                styles.questionOption,
+                                {
+                                  borderColor: active ? palette.accent : palette.border,
+                                  backgroundColor: active ? palette.accentSoft : palette.surface,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={{
+                                  color: active ? palette.accent : palette.text,
+                                  fontSize: 12,
+                                  fontWeight: active ? '700' : '600',
+                                }}
+                              >
+                                {option.label}
+                              </Text>
+                              {option.description ? (
+                                <Text
+                                  style={{
+                                    color: palette.muted,
+                                    fontSize: 10.5,
+                                    lineHeight: 15,
+                                    marginTop: 2,
+                                  }}
+                                >
+                                  {option.description}
+                                </Text>
+                              ) : null}
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  );
+                })}
+                <TextInput
+                  value={questionOther}
+                  onChangeText={setQuestionOther}
+                  placeholder="其他补充（可选）"
+                  placeholderTextColor={palette.faint}
+                  style={[
+                    styles.questionInput,
+                    {
+                      borderColor: palette.border,
+                      backgroundColor: palette.surface,
+                      color: palette.text,
+                    },
+                  ]}
+                />
+                <Btn
+                  title={permissionBusy ? '正在提交…' : '提交回答'}
+                  small
+                  disabled={Boolean(permissionBusy)}
+                  onPress={() => void submitQuestionAnswers()}
+                />
+              </>
+            ) : (
+              <>
+                <Text style={{ color: palette.muted, fontSize: 11.5, lineHeight: 17 }}>
+                  {permission.detail || 'Agent 请求执行工具或操作，请选择允许或拒绝。'}
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+                  {(permission.options ?? []).map((option) => {
+                    const reject = (option.kind || '').startsWith('reject');
+                    return (
+                      <Btn
+                        key={option.optionId}
+                        title={
+                          permissionBusy === option.optionId
+                            ? '处理中…'
+                            : option.name || option.optionId
+                        }
+                        small
+                        variant={reject ? 'ghost' : undefined}
+                        disabled={Boolean(permissionBusy)}
+                        onPress={() => void resolvePermission(option.optionId)}
+                      />
+                    );
+                  })}
+                </View>
+              </>
+            )}
+          </ScrollView>
+        ) : null}
+      </Sheet>
+
+      {filesOpen ? (
+        <View style={styles.filesWrap}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setFilesOpen(false)} />
