@@ -1762,19 +1762,49 @@ export function SessionChat({
                 </span>
               </div>
               {tools.length > 0 && (
-                <div className="chat-tools">
-                  {tools.map((tool, index) =>
-                    tool.result ? (
-                      <details className="chat-tool" key={`${tool.label}-${index}`}>
-                        <summary>{tool.label}</summary>
-                        <pre>{tool.result}</pre>
-                      </details>
-                    ) : (
-                      <span className="chip muted" key={`${tool.label}-${index}`}>
-                        {tool.label}
-                      </span>
-                    ),
-                  )}
+                <div className="chat-steps">
+                  <button
+                    type="button"
+                    className="chat-steps-head"
+                    onClick={() => setToolsOpen((value) => !value)}
+                    aria-expanded={toolsOpen}
+                  >
+                    <span className="chat-steps-dot" aria-hidden />
+                    <span className="chat-steps-title">
+                      {thinking && !streamText ? "正在执行" : "执行过程"} · {tools.length} 步
+                    </span>
+                    <span className="chat-steps-latest">
+                      {tools[tools.length - 1]?.label ?? ""}
+                    </span>
+                    <ChevronDown
+                      size={12}
+                      className={`chat-steps-caret${toolsOpen ? " is-open" : ""}`}
+                    />
+                  </button>
+                  {toolsOpen ? (
+                    <div className="chat-steps-list">
+                      {tools.map((tool, index) =>
+                        tool.result ? (
+                          <details className="chat-step" key={`${tool.label}-${index}`}>
+                            <summary>
+                              <span className="chat-step-index">
+                                {String(index + 1).padStart(2, "0")}
+                              </span>
+                              <span className="chat-step-label">{tool.label}</span>
+                            </summary>
+                            <pre>{tool.result}</pre>
+                          </details>
+                        ) : (
+                          <div className="chat-step" key={`${tool.label}-${index}`}>
+                            <span className="chat-step-index">
+                              {String(index + 1).padStart(2, "0")}
+                            </span>
+                            <span className="chat-step-label">{tool.label}</span>
+                          </div>
+                        ),
+                      )}
+                    </div>
+                  ) : null}
                 </div>
               )}
               <div className="chat-msg-text">
@@ -1795,21 +1825,22 @@ export function SessionChat({
                     <button
                       key={path}
                       className="chat-artifact"
-                      title={`双击直接打开 ${fileBaseName(path)}；单击复制路径`}
+                      title={`点击直接打开 ${fileBaseName(path)}；右键复制路径`}
                       onClick={() =>
-                        void copyText(path).then((ok) =>
-                          notify(
-                            ok ? "ok" : "error",
-                            ok ? `已复制路径：${fileBaseName(path)}` : "复制失败，请重试",
-                          ),
-                        )
-                      }
-                      onDoubleClick={() =>
                         void api
                           .openFile(path)
                           .then(() => notify("ok", `已打开 ${fileBaseName(path)}`))
                           .catch((e) => notify("error", errText(e)))
                       }
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        void copyText(path).then((ok) =>
+                          notify(
+                            ok ? "ok" : "error",
+                            ok ? `已复制路径：${fileBaseName(path)}` : "复制失败，请重试",
+                          ),
+                        );
+                      }}
                     >
                       <FolderOpen size={11} />
                       {fileBaseName(path)}
@@ -1821,9 +1852,13 @@ export function SessionChat({
           )}
 
           {permission ? (
-            <div className="chat-permission" role="alertdialog" aria-label="工具审批">
+            <div
+              className={`chat-permission${permission.questions?.length ? " is-question" : ""}`}
+              role="alertdialog"
+              aria-label="工具审批"
+            >
               <div className="chat-permission-head">
-                <ShieldAlert size={13} />
+                <ShieldAlert size={14} className="chat-permission-icon" />
                 <strong>{permission.title || "Agent 请求执行工具"}</strong>
                 {permission.kind ? (
                   <span className="chat-permission-kind">{permission.kind}</span>
@@ -1838,7 +1873,9 @@ export function SessionChat({
                         {question.header ? (
                           <span className="muted small">{question.header}</span>
                         ) : null}
-                        <strong style={{ fontSize: 12.5 }}>{question.question}</strong>
+                        <strong style={{ fontSize: "calc(12.5px * var(--chat-scale, 1))" }}>
+                          {question.question}
+                        </strong>
                         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                           {(question.options ?? []).map((option) => {
                             const active = picked.includes(option.label);
@@ -1847,7 +1884,13 @@ export function SessionChat({
                                 key={option.label}
                                 type="button"
                                 className={`btn sm${active ? "" : " ghost"}`}
-                                style={{ justifyContent: "flex-start", textAlign: "left", height: "auto", padding: "6px 10px" }}
+                                style={{
+                                  justifyContent: "flex-start",
+                                  textAlign: "left",
+                                  height: "auto",
+                                  padding:
+                                    "calc(6px * var(--chat-scale, 1)) calc(10px * var(--chat-scale, 1))",
+                                }}
                                 disabled={Boolean(permissionBusy)}
                                 onClick={() =>
                                   setQuestionPicked((prev) => {
@@ -1867,7 +1910,13 @@ export function SessionChat({
                                 <span style={{ display: "flex", flexDirection: "column", gap: 2, alignItems: "flex-start", whiteSpace: "normal" }}>
                                   <span>{option.label}{active ? " ✓" : ""}</span>
                                   {option.description ? (
-                                    <span className="muted" style={{ fontSize: 10.5, fontWeight: 400 }}>
+                                    <span
+                                      className="muted"
+                                      style={{
+                                        fontSize: "calc(10.5px * var(--chat-scale, 1))",
+                                        fontWeight: 400,
+                                      }}
+                                    >
                                       {option.description}
                                     </span>
                                   ) : null}
