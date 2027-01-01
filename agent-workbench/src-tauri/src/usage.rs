@@ -1149,6 +1149,116 @@ fn qwen_native_calls() -> HashMap<String, Vec<LedgerCall>> {
                 output,
                 pick("cachedTokens"),
                 0,
+                tokens,
+                &session_id,
+            );
+            out.entry(session_id).or_default().push(call);
+        }
+    }
+    out
+}
+
+/// Kimi Code 在 `wire.jsonl` 里以 `usage.record` 记录每次模型调用
+/// （inputOther / output / inputCacheRead / inputCacheCreation）。
+fn kimi_native_calls(
+    path: &std::path::Path,
+    session_id: &str,
+    agent: &str,
+    project: &str,
+    project_id: &str,
+) -> Vec<LedgerCall> {
+    type Entry = (u64, u64, Vec<LedgerCall>);
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();
+    let Some((stamp, len)) = file_stamp(path) else {
+        return Vec::new();
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some((m, l, calls)) = map.get(path) {
+            if *m == stamp && *l == len {
+                return calls
+                    .iter()
+                    .cloned()
+                    .map(|mut call| {
+                        call.agent = agent.to_string();
+                        call.project = project.to_string();
+                        call.project_id = project_id.to_string();
+                        call.session_id = session_id.to_string();
+                        call
+                    })
+                    .collect();
+            }
+        }
+    }
+    let mut calls: Vec<LedgerCall> = Vec::new();
+    if let Ok(file) = File::open(path) {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+            if !line.contains("usage.record") {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if value.get("type").and_then(|v| v.as_str()) != Some("usage.record") {
+                continue;
+            }
+            let Some(usage) = value.get("usage") else {
+                continue;
+            };
+            let pick = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
+            let input = pick("inputOther");
+            let output = pick("output");
+            let cache_write = pick("inputCacheCreation");
+            let cache_read = pick("inputCacheRead");
+            let tokens = input + output + cache_write;
+            if tokens <= 0 {
+                continue;
+            }
+            let model = value
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("未记录模型")
+                .to_string();
+            let timestamp = value
+                .get("time")
+                .and_then(|v| v.as_i64())
+                .map(ms_epoch_to_iso)
+                .unwrap_or_default();
+            calls.push(native_ledger_call(
+                timestamp,
+                "kimi-cli",
+                agent,
+                project,
+                project_id,
+                model,
+                input,
+                output,
+                cache_read,
+                cache_write,
+                tokens,
+                session_id,
+            ));
+        }
+    }
+    if let Ok(mut map) = cache.lock() {
+        map.insert(path.to_path_buf(), (stamp, len, calls.clone()));
+    }
+    calls
+}
+
+/// CodeBuddy Code 把每次模型请求的用量写在 `providerData.rawUsage`
+/// （prompt_tokens / completion_tokens / prompt_cache_hit_tokens），同一 messageId
+/// 的多条分片记录只算一次。
+fn codebuddy_native_calls(
+    path: &std::path::Path,
+    session_id: &str,
+    agent: &str,
+    project: &str,
+    project_id: &str,
+) -> Vec<LedgerCall> {
 fn estimate_text_tokens(text: &str) -> i64 {
     let mut cjk = 0f64;
     let mut other = 0f64;
