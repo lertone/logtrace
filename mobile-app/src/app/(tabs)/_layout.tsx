@@ -1,28 +1,57 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Tabs, useRouter } from 'expo-router';
-import { useEffect, useRef } from 'react';
+import { Tabs, usePathname, useRouter } from 'expo-router';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ComponentProps } from 'react';
 import { Text } from '../../components/Text';
 import { useApp } from '../../lib/store';
 import { useToast } from '../../components/ui';
+import {
+  getChatNavHidden,
+  setChatNavHidden,
+  subscribeChatNavHidden,
+} from '../../lib/chat-chrome';
 
 export default function TabsLayout() {
   const { palette, snapshot } = useApp();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const pathname = usePathname();
   const running = snapshot?.chatRuns ?? [];
+  // 对话页双指外扩时隐藏底部导航栏，双指内缩恢复；离开对话页自动恢复。
+  const [chatNavHidden, setChatNavHiddenState] = useState(getChatNavHidden());
+  useEffect(() => subscribeChatNavHidden(setChatNavHiddenState), []);
+  useEffect(() => {
+    if (pathname !== '/chat' && getChatNavHidden()) {
+      setChatNavHidden(false);
+    }
+  }, [pathname]);
+  const hideTabBar = chatNavHidden && pathname === '/chat';
   const icon =
     (name: ComponentProps<typeof Ionicons>['name']) =>
     ({ color, size }: { color: any; size: number }) => (
       <Ionicons name={name} color={color} size={size} />
     );
+  // 对话放在底部导航正中间：实心强调色圆底，比其他 Tab 更醒目。
+  const chatIcon = () => (
+    <View
+      style={[
+        styles.chatCircle,
+        { backgroundColor: palette.accent, borderColor: palette.panelTint },
+      ]}
+    >
+      <Ionicons name="chatbubbles" size={18} color={palette.accentText} />
+      {running.length > 0 ? (
+        <View style={[styles.chatRunDot, { backgroundColor: palette.ok, borderColor: palette.accent }]} />
+      ) : null}
+    </View>
+  );
 
   return (
     <>
       <NoticeWatcher />
-      {running.length > 0 ? (
+      {running.length > 0 && pathname !== '/chat' ? (
         <View
           pointerEvents="box-none"
           style={[styles.bannerWrap, { top: Math.max(2, insets.top - 20) }]}
@@ -45,28 +74,47 @@ export default function TabsLayout() {
           </Pressable>
         </View>
       ) : null}
-    <Tabs
-      screenOptions={{
-        headerShown: false,
-        tabBarActiveTintColor: palette.accent,
-        tabBarInactiveTintColor: palette.faint,
-        tabBarStyle: {
-          backgroundColor: palette.panelTint,
-          borderTopColor: palette.accentLine,
-          borderTopWidth: 1,
-          height: 58 + insets.bottom,
-          paddingTop: 6,
-          paddingBottom: insets.bottom + 4,
-        },
-        tabBarLabelStyle: { fontSize: 10, fontWeight: '600' },
-        tabBarHideOnKeyboard: true,
-      }}
-    >
-      <Tabs.Screen name="index" options={{ title: '概览', tabBarIcon: icon('grid-outline') }} />
-      <Tabs.Screen name="projects" options={{ title: '项目', tabBarIcon: icon('folder-outline') }} />
-      <Tabs.Screen name="todos" options={{ title: '待办', tabBarIcon: icon('checkbox-outline') }} />
-      <Tabs.Screen name="me" options={{ title: '我的', tabBarIcon: icon('person-circle-outline') }} />
-    </Tabs>
+      <Tabs
+        screenOptions={{
+          headerShown: false,
+          tabBarActiveTintColor: palette.accent,
+          tabBarInactiveTintColor: palette.faint,
+          tabBarStyle: {
+            backgroundColor: palette.panelTint,
+            borderTopColor: palette.accentLine,
+            borderTopWidth: 1,
+            height: 62 + insets.bottom,
+            paddingTop: 5,
+            paddingBottom: insets.bottom + 3,
+            ...(hideTabBar ? { display: 'none' as const } : null),
+          },
+          tabBarLabelStyle: { fontSize: 10, fontWeight: '600' },
+          tabBarHideOnKeyboard: true,
+        }}
+      >
+        <Tabs.Screen name="index" options={{ title: '概览', tabBarIcon: icon('grid-outline') }} />
+        <Tabs.Screen name="projects" options={{ title: '项目', tabBarIcon: icon('folder-outline') }} />
+        <Tabs.Screen
+          name="chat"
+          options={{
+            title: '对话',
+            tabBarIcon: chatIcon,
+            tabBarLabel: ({ focused }) => (
+              <Text
+                style={{
+                  color: focused ? palette.accent : palette.faint,
+                  fontSize: 10,
+                  fontWeight: '700',
+                }}
+              >
+                对话
+              </Text>
+            ),
+          }}
+        />
+        <Tabs.Screen name="todos" options={{ title: '待办', tabBarIcon: icon('checkbox-outline') }} />
+        <Tabs.Screen name="me" options={{ title: '我的', tabBarIcon: icon('person-circle-outline') }} />
+      </Tabs>
     </>
   );
 }
