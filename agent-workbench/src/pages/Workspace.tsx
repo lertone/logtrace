@@ -587,14 +587,50 @@ export function Workspace({
     setMeta(snapshot.chatSessionMeta ?? {});
   }, [snapshot.chatSessionMeta]);
 
+  const active = useMemo(
+    () => tabs.find((tab) => sessionKey(tab) === activeKey) ?? null,
+    [tabs, activeKey],
+  );
+
+  // 当前标签被另一端删除时，把它从标签栏移除并切到相邻标签。
+  useEffect(() => {
+    const dead = tabs.filter((tab) => {
+      if (!tab.id || tab.id.startsWith("draft-")) return false;
+      return Boolean(
+        meta[sessionMetaKey(tab)]?.hidden || legacyHidden.includes(sessionKey(tab)),
+      );
+    });
+    if (dead.length === 0) return;
+    const deadKeys = dead.map(sessionKey);
+    const list = tabsRef.current;
+    const next = list.filter((tab) => !deadKeys.includes(sessionKey(tab)));
+    setTabs(next);
+    if (deadKeys.includes(activeKeyRef.current)) {
+      const index = list.findIndex((tab) => sessionKey(tab) === activeKeyRef.current);
+      const fallback = next[Math.min(index, next.length - 1)] ?? null;
+      setActiveKey(fallback ? sessionKey(fallback) : "");
+    }
+  }, [meta, legacyHidden]);
+
+  // 标签栏永远指向一个存在的标签；全部关掉时回到欢迎页。
+  useEffect(() => {
+    if (!open) return;
+    if (activeKey && tabs.some((tab) => sessionKey(tab) === activeKey)) return;
+    setActiveKey(tabs[0] ? sessionKey(tabs[0]) : "");
+  }, [open, tabs, activeKey]);
+
+  // 开了很多标签后，切换时把当前标签滚进可视区。
+  useEffect(() => {
+    if (!open || !activeKey) return;
+    const el = document.querySelector(
+      `.ws-tab[data-tab-key="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(activeKey) : activeKey}"]`,
+    );
+    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [open, activeKey, tabs.length]);
+
   const sameSession = (a: AgentSession | null, b: AgentSession) =>
     Boolean(a && a.agentId === b.agentId && a.id === b.id);
   const metaOf = (session: AgentSession) => meta[sessionMetaKey(session)];
-  const isHidden = (session: AgentSession) =>
-    Boolean(
-      metaOf(session)?.hidden ||
-        legacyHidden.includes(sessionKey(session)),
-    );
   const titleOf = (session: AgentSession) =>
     metaOf(session)?.alias?.trim() ||
     legacyAlias[sessionKey(session)] ||
@@ -605,13 +641,26 @@ export function Workspace({
         session.updatedAt &&
         (seen[sessionKey(session)] ?? "") < session.updatedAt,
     );
+  const isHidden = (session: AgentSession) =>
+    Boolean(metaOf(session)?.hidden || legacyHidden.includes(sessionKey(session)));
+  const groupOf = (session: AgentSession) => {
+    if (homeDir && samePath(session.cwd, homeDir)) return "通用对话";
+    return session.project?.trim() || "通用对话";
+  };
 
   const list = useMemo(() => {
     const keyword = query.trim().toLowerCase();
-    return sessions
+    const drafts = tabs.filter((tab) => tab.id.startsWith("draft-"));
+    const merged = [
+      ...drafts,
+      ...sessions.filter(
+        (session) =>
+          !drafts.some((draft) => draft.id === session.id && draft.agentId === session.agentId),
+      ),
+    ];
+    return merged
       .filter((session) => CLI_AGENTS.has(session.agentId))
       .filter((session) => !isHidden(session))
-      // 没有消息的空会话不占任务栏；刚新建的草稿先显示。
       .filter(
         (session) =>
           session.id.startsWith("draft-") || session.messageCount > 0 || session.source,
@@ -619,29 +668,28 @@ export function Workspace({
       .filter(
         (session) =>
           !keyword ||
-          `${titleOf(session)} ${session.project} ${session.agent}`.toLowerCase().includes(keyword),
+          `${titleOf(session)} ${session.project} ${session.agent} ${session.cwd}`
+            .toLowerCase()
+            .includes(keyword),
       )
-      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
-  }, [sessions, meta, legacyHidden, legacyAlias, query]);
+      .sort((a, b) => {
+        if (a.id.startsWith("draft-") && !b.id.startsWith("draft-")) return -1;
+        if (!a.id.startsWith("draft-") && b.id.startsWith("draft-")) return 1;
+        return (b.updatedAt || "").localeCompare(a.updatedAt || "");
+      });
+  }, [sessions, tabs, meta, legacyHidden, legacyAlias, query, homeDir]);
 
-  // 另一端删除了当前打开的会话时，同步关闭对话页。
-  useEffect(() => {
-    if (active && !active.id.startsWith("draft-") && isHidden(active)) {
-      setActive(null);
-    }
-  }, [meta, active, legacyHidden]);
-
-  // 标准 Agent 对话页布局：会话列表按项目分组，明确每条会话属于哪个项目。
+  // 左侧会话列表按所属项目分组；主目录下的普通对话统一归到「通用对话」。
   const grouped = useMemo(() => {
     const groups = new Map<string, AgentSession[]>();
     for (const session of list) {
-      const project = session.project?.trim() || "未归类";
+      const project = groupOf(session);
       const bucket = groups.get(project);
       if (bucket) bucket.push(session);
       else groups.set(project, [session]);
     }
     return Array.from(groups.entries()).map(([project, items]) => ({ project, items }));
-  }, [list]);
+  }, [list, homeDir]);
 
   // 标题/项目搜不到时，再搜会话正文（后端本机索引，不外发）。
   const [hits, setHits] = useState<ChatSearchHit[]>([]);
@@ -679,11 +727,11 @@ export function Workspace({
       (item) => item.agentId === hit.agentId && item.id === hit.sessionId,
     );
     if (session) {
-      openSession(session);
+      openTab(session);
       return;
     }
     // 索引里有、当前列表里没有（被隐藏或超出 150 个）：补一个占位会话直接打开。
-    setActive({
+    openTab({
       id: hit.sessionId,
       agentId: hit.agentId,
       agent: hit.agent,
@@ -695,13 +743,6 @@ export function Workspace({
       source: "",
       tokens: 0,
     });
-  };
-
-  const openSession = (session: AgentSession) => {
-    setActive(session);
-    const next = { ...seen, [sessionKey(session)]: session.updatedAt || "" };
-    setSeen(next);
-    writeJson(SEEN_KEY, next);
   };
 
   const startRename = (session: AgentSession) => {
@@ -735,7 +776,7 @@ export function Workspace({
         hidden: true,
       });
       setMeta(next);
-      if (sameSession(active, session)) setActive(null);
+      closeTab(session);
       notify("ok", "已删除对话，电脑和手机会同步移除");
     } catch (e) {
       notify("error", errText(e));
