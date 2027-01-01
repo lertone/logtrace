@@ -1982,8 +1982,35 @@ export function SessionChat({
                   <LogIn size={12} /> 打开登录终端
                 </button>
               )}
+              <button
+                className="chat-error-close"
+                onClick={() => setError("")}
+                title="关闭这条错误提示"
+                aria-label="关闭错误提示"
+              >
+                ×
+              </button>
             </div>
           )}
+          {thinking ? (
+            <div className={`chat-run-status${permission ? " is-waiting" : ""}`}>
+              {permission ? (
+                <>
+                  <ShieldAlert size={15} className="chat-run-icon" />
+                  <span>等待你的确认</span>
+                </>
+              ) : (
+                <>
+                  <span>{remoteRun && !busy ? "手机端正在运行" : "正在运行"}</span>
+                  <span className="chat-bounce-dots" aria-hidden>
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                </>
+              )}
+            </div>
+          ) : null}
           </div>
         </div>
 
@@ -2286,16 +2313,23 @@ export function SessionChat({
             disabled={!supported}
             rows={2}
           />
-          {busy ? (
-            runId ? (
-              <button className="btn danger" onClick={stop} title="中断这次回复">
-                <Square size={12} /> 停止
-              </button>
-            ) : (
-              <span className="chip muted" title="正在启动 Agent 进程">
-                启动中…
-              </span>
-            )
+          {thinking ? (
+            <button
+              type="button"
+              className="btn chat-stop-btn"
+              onClick={() => void stop()}
+              disabled={!runId && !remoteRunId}
+              title={
+                remoteRun && !busy
+                  ? "暂停手机端发起的回复"
+                  : pending && !runId
+                    ? "正在启动 Agent 进程"
+                    : "暂停 / 停止本次回复"
+              }
+              aria-label="暂停回复"
+            >
+              <Square size={13} fill="currentColor" />
+            </button>
           ) : (
             <button
               className="btn primary"
