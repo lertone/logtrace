@@ -19,11 +19,8 @@ import type { AgentSession, DetectedAgent, Snapshot } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { categoryLabel, fmtDateTime, timeAgo } from "../lib/format";
 import { CHAT_AGENTS } from "../lib/chatAgents";
-import { projectChatTime, readRecentChatProjects } from "../lib/recent-projects";
 import { AgentIcon } from "../components/AgentIcon";
 import { SelectMenu } from "../components/SelectMenu";
-import { SessionChat } from "../components/SessionChat";
-import { Modal } from "../components/Modal";
 
 type Region = "all" | "cn" | "global" | "local";
 
@@ -46,10 +43,16 @@ export function Agents({
   snapshot,
   refresh,
   notify,
+  onOpenWorkspace,
 }: {
   snapshot: Snapshot;
   refresh: () => Promise<void>;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
+  /** 点击会话/新对话时直接跳到 Agent 工作台打开，不再在本页右侧嵌一块对话栏。 */
+  onOpenWorkspace?: (
+    session?: { id: string; agentId: string } | null,
+    options?: { newTab?: boolean },
+  ) => void;
 }) {
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,17 +66,6 @@ export function Agents({
   const [frozenHeight, setFrozenHeight] = useState<number | null>(null);
   const [installingHooks, setInstallingHooks] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const [chat, setChat] = useState<AgentSession | null>(null);
-  const [newChatOpen, setNewChatOpen] = useState(false);
-  const [newAgent, setNewAgent] = useState("claude-code");
-  const [newProject, setNewProject] = useState(snapshot.projects[0]?.id ?? "");
-  // 新建对话的项目选项：刚聊过的项目排最前，默认也选它。
-  const orderedProjects = useMemo(() => {
-    const chats = readRecentChatProjects();
-    return [...snapshot.projects].sort(
-      (a, b) => projectChatTime(b, chats) - projectChatTime(a, chats),
-    );
-  }, [snapshot.projects]);
   const pageRef = useRef<HTMLDivElement>(null);
   const sessionsRef = useRef<HTMLDivElement>(null);
 
@@ -365,10 +357,8 @@ export function Agents({
           </button>
           <button
             className="btn sm"
-            onClick={() => {
-              setNewProject(orderedProjects[0]?.id ?? snapshot.projects[0]?.id ?? "");
-              setNewChatOpen(true);
-            }}
+            onClick={() => onOpenWorkspace?.(null, { newTab: true })}
+            title="在 Agent 工作台新开一个对话标签"
           >
             <Plus size={12} /> 新对话
           </button>
@@ -562,8 +552,8 @@ export function Agents({
                     {CHAT_AGENTS.some((a) => a.id === s.agentId) && (
                       <button
                         className="btn ghost sm"
-                        onClick={() => setChat(s)}
-                        title="在 Log Trace 里继续这个会话"
+                        onClick={() => onOpenWorkspace?.({ id: s.id, agentId: s.agentId })}
+                        title="在 Agent 工作台打开并继续这个会话"
                       >
                         <MessageSquare size={12} /> 对话
                       </button>

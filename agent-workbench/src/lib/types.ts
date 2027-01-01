@@ -733,6 +733,8 @@ export interface UsageModelRow {
   calls: number;
   agents: string[];
   sources: string[];
+  /** 该模型按天汇总的用量（稀疏：只包含有消耗的日期），用于折线图。 */
+  daily?: UsageDayRow[];
 }
 
 export interface UsageProjectRow {

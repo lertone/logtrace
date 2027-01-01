@@ -166,34 +166,34 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
   const neutral = sat < 10;
 
   if (mode === "dark") {
-    // 0.13.8 黑白对比升级：更纯的暗底 + 更亮的正文，次要文字不再灰蒙蒙。
-    const accent = neutral ? hsl(hue, 6, 94) : hsl(hue, Math.min(78, sat * 1.4), 66);
+    // 高对比 + 高饱和：纯黑底、亮白正文与更清晰的边框，避免灰蒙蒙。
+    const accent = neutral ? hsl(hue, 6, 96) : hsl(hue, Math.min(86, sat * 1.55), 68);
     const accentStrong = neutral
-      ? hsl(hue, 5, 78)
-      : hsl(hue + 28, Math.min(78, sat * 1.35), 68);
-    const accentText = neutral ? hsl(hue, 10, 7) : hsl(hue, Math.min(60, sat), 7);
-    const text = hsl(hue, sat * 0.1, 96.5);
+      ? hsl(hue, 5, 80)
+      : hsl(hue + 28, Math.min(86, sat * 1.5), 70);
+    const accentText = neutral ? hsl(hue, 10, 6) : hsl(hue, Math.min(60, sat), 6);
+    const text = hsl(hue, sat * 0.08, 98);
     return {
-      bg: hsl(hue, sat * 0.42, 4.2),
-      "bg-elev": hsl(hue, sat * 0.48, 6.8),
-      "bg-sidebar": hsl(hue, sat * 0.55, 7.8),
-      surface: hsl(hue, sat * 0.52, 10.4),
-      "surface-2": hsl(hue, sat * 0.58, 13.4),
-      "surface-3": hsl(hue, sat * 0.64, 17.6),
-      border: hsl(hue, sat * 0.7, 23),
-      "border-strong": hsl(hue, sat * 0.78, 34),
+      bg: hsl(hue, sat * 0.42, 3.2),
+      "bg-elev": hsl(hue, sat * 0.48, 5.8),
+      "bg-sidebar": hsl(hue, sat * 0.55, 6.8),
+      surface: hsl(hue, sat * 0.52, 9.4),
+      "surface-2": hsl(hue, sat * 0.58, 12.4),
+      "surface-3": hsl(hue, sat * 0.64, 16.8),
+      border: hsl(hue, sat * 0.7, 24),
+      "border-strong": hsl(hue, sat * 0.78, 36),
       text,
-      "text-2": hsl(hue, sat * 0.1, 78),
-      "text-3": hsl(hue, sat * 0.1, 58),
+      "text-2": hsl(hue, sat * 0.08, 82),
+      "text-3": hsl(hue, sat * 0.08, 62),
       accent,
       "accent-2": accentStrong,
       "accent-contrast": accentText,
-      "accent-soft": rgba(accent, 0.11),
-      "accent-tint": rgba(accent, 0.07),
-      "accent-line": rgba(accent, 0.55),
-      "panel-tint": hsl(hue, sat * 0.6, 6),
-      "nav-active": hsl(hue, sat * 0.75, 20),
-      glow: rgba(accent, 0.2),
+      "accent-soft": rgba(accent, 0.12),
+      "accent-tint": rgba(accent, 0.08),
+      "accent-line": rgba(accent, 0.6),
+      "panel-tint": hsl(hue, sat * 0.6, 5.2),
+      "nav-active": hsl(hue, sat * 0.8, 19),
+      glow: rgba(accent, 0.24),
       ok: "#4ade80",
       "ok-soft": "rgba(74, 222, 128, 0.12)",
       warn: "#e0a33c",
@@ -210,29 +210,29 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
     };
   }
 
-  const accent = neutral ? hsl(hue, 8, 10) : hsl(hue, sat * 0.95, 34);
-  const accentStrong = neutral ? hsl(hue, 8, 20) : hsl(hue + 16, sat * 0.95, 40);
+  const accent = neutral ? hsl(hue, 8, 8) : hsl(hue, Math.min(92, sat * 1.1), 36);
+  const accentStrong = neutral ? hsl(hue, 8, 18) : hsl(hue + 16, Math.min(92, sat * 1.1), 42);
   return {
-    bg: hsl(hue, sat * 0.55, 97.2),
+    bg: hsl(hue, sat * 0.55, 95.8),
     "bg-elev": "#ffffff",
-    "bg-sidebar": hsl(hue, sat * 0.58, 94.4),
+    "bg-sidebar": hsl(hue, sat * 0.58, 93.6),
     surface: "#ffffff",
-    "surface-2": hsl(hue, sat * 0.56, 96.8),
-    "surface-3": hsl(hue, sat * 0.56, 91.6),
-    border: hsl(hue, sat * 0.5, 84),
-    "border-strong": hsl(hue, sat * 0.46, 68),
-    text: hsl(hue, sat * 0.4, 7),
-    "text-2": hsl(hue, sat * 0.25, 26),
-    "text-3": hsl(hue, sat * 0.18, 42),
+    "surface-2": hsl(hue, sat * 0.56, 96.2),
+    "surface-3": hsl(hue, sat * 0.56, 90.2),
+    border: hsl(hue, sat * 0.5, 82),
+    "border-strong": hsl(hue, sat * 0.46, 64),
+    text: hsl(hue, sat * 0.35, 5),
+    "text-2": hsl(hue, sat * 0.25, 20),
+    "text-3": hsl(hue, sat * 0.18, 36),
     accent,
     "accent-2": accentStrong,
     "accent-contrast": "#ffffff",
-    "accent-soft": rgba(accent, 0.09),
-    "accent-tint": rgba(accent, 0.06),
-    "accent-line": rgba(accent, 0.5),
-    "panel-tint": hsl(hue, sat * 0.58, 96),
-    "nav-active": hsl(hue, sat * 0.72, 90),
-    glow: rgba(accent, 0.14),
+    "accent-soft": rgba(accent, 0.10),
+    "accent-tint": rgba(accent, 0.07),
+    "accent-line": rgba(accent, 0.55),
+    "panel-tint": hsl(hue, sat * 0.58, 94.8),
+    "nav-active": hsl(hue, sat * 0.72, 88.5),
+    glow: rgba(accent, 0.16),
     ok: "#178a4f",
     "ok-soft": "rgba(23, 138, 79, 0.1)",
     warn: "#a0660b",
