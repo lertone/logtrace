@@ -1284,6 +1284,116 @@ pub fn ledger() -> crate::models::UsageLedger {
             row.cache_write_tokens += call.cache_write;
             row.calls += call.calls;
         }
+        let agent_key = if call.agent_id.is_empty() {
+            call.agent.clone()
+        } else {
+            call.agent_id.clone()
+        };
+        let agent_row = agents.entry(agent_key.clone()).or_insert_with(|| UsageAgentRow {
+            agent_id: call.agent_id.clone(),
+            agent: call.agent.clone(),
+            ..Default::default()
+        });
+        agent_row.tokens += call.tokens;
+        if call.estimated {
+            agent_row.estimated_tokens += call.tokens;
+        } else {
+            agent_row.observed_tokens += call.tokens;
+        }
+        agent_row.input_tokens += call.input;
+        agent_row.output_tokens += call.output;
+        agent_row.cache_read_tokens += call.cache_read;
+        agent_row.cache_write_tokens += call.cache_write;
+        agent_row.calls += call.calls;
+        push_source_unique(&mut agent_row.sources, &call.source);
+
+        let model_row = models
+            .entry((call.model.clone(), call.provider.clone()))
+            .or_insert_with(|| UsageModelRow {
+                model: call.model.clone(),
+                provider: call.provider.clone(),
+                ..Default::default()
+            });
+        model_row.tokens += call.tokens;
+        model_row.input_tokens += call.input;
+        model_row.output_tokens += call.output;
+        model_row.cache_read_tokens += call.cache_read;
+        model_row.cache_write_tokens += call.cache_write;
+        model_row.calls += call.calls;
+        push_source_unique(&mut model_row.agents, &call.agent);
+        push_source_unique(&mut model_row.sources, &call.source);
+
+        let project_row = projects
+            .entry(call.project.clone())
+            .or_insert_with(|| UsageProjectRow {
+                project: call.project.clone(),
+                project_id: call.project_id.clone(),
+                ..Default::default()
+            });
+        if project_row.project_id.is_empty() && !call.project_id.is_empty() {
+            project_row.project_id = call.project_id.clone();
+        }
+        project_row.tokens += call.tokens;
+        if call.estimated {
+            project_row.estimated_tokens += call.tokens;
+        } else {
+            project_row.observed_tokens += call.tokens;
+        }
+        project_row.input_tokens += call.input;
+        project_row.output_tokens += call.output;
+        project_row.cache_read_tokens += call.cache_read;
+        project_row.cache_write_tokens += call.cache_write;
+        project_row.calls += call.calls;
+        if call.timestamp > project_row.last_at {
+            project_row.last_at = call.timestamp.clone();
+        }
+        let nested = project_row
+            .agents
+            .iter_mut()
+            .find(|item| item.agent == call.agent);
+        if let Some(existing) = nested {
+            existing.tokens += call.tokens;
+            if call.estimated {
+                existing.estimated_tokens += call.tokens;
+            } else {
+                existing.observed_tokens += call.tokens;
+            }
+            existing.input_tokens += call.input;
+            existing.output_tokens += call.output;
+            existing.cache_read_tokens += call.cache_read;
+            existing.cache_write_tokens += call.cache_write;
+            existing.calls += call.calls;
+            push_source_unique(&mut existing.sources, &call.source);
+        } else {
+            let mut row = UsageAgentRow {
+                agent_id: call.agent_id.clone(),
+                agent: call.agent.clone(),
+                tokens: call.tokens,
+                input_tokens: call.input,
+                output_tokens: call.output,
+                cache_read_tokens: call.cache_read,
+                cache_write_tokens: call.cache_write,
+                calls: call.calls,
+                ..Default::default()
+            };
+            if call.estimated {
+                row.estimated_tokens = call.tokens;
+            } else {
+                row.observed_tokens = call.tokens;
+            }
+            push_source_unique(&mut row.sources, &call.source);
+            project_row.agents.push(row);
+        }
+
+        let date = ledger_date_key(&call.timestamp);
+        if !date.is_empty() {
+            let slot = daily_map.entry(date.clone()).or_insert_with(|| UsageDayRow {
+                date,
+                ..Default::default()
+            });
+            slot.tokens += call.tokens;
+            if call.estimated {
+                slot.estimated_tokens += call.tokens;
 #[cfg(test)]
 mod tests {
     use super::*;
