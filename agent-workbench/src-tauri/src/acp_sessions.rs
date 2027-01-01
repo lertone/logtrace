@@ -535,6 +535,23 @@ pub fn invalidate_history_session(session_id: &str) {
                 .cloned()
                 .collect()
         })
+        .unwrap_or_default();
+    for (agent_id, sid) in keys {
+        invalidate_history(&agent_id, &sid);
+    }
+}
+
+/// 新消息发出 / 回复结束后清掉缓存，下次打开重新向 CLI 要最新历史。
+pub fn invalidate_history(agent_id: &str, session_id: &str) {
+    if agent_id.trim().is_empty() || session_id.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut cache) = history_cache().lock() {
+        cache.remove(&(agent_id.to_string(), session_id.to_string()));
+    }
+    let _ = fs::remove_file(cache_file(agent_id, session_id));
+}
+
 /// 通过 ACP `session/load` 回放历史消息；适用于没有本地会话文件、但会回放历史的 CLI。
 pub fn load_messages(agent_id: &str, session_id: &str, cwd: &str, limit: usize) -> Vec<ChatMessage> {
     if session_id.trim().is_empty() || cwd.trim().is_empty() {
@@ -549,6 +566,38 @@ pub fn load_messages(agent_id: &str, session_id: &str, cwd: &str, limit: usize) 
     {
         return Vec::new();
     }
+    let key = (agent_id.to_string(), session_id.to_string());
+    let mut stale: Option<Vec<ChatMessage>> = None;
+    if let Ok(cache) = history_cache().lock() {
+        if let Some(entry) = cache.get(&key) {
+            if entry.at.elapsed() < ACP_HISTORY_TTL {
+                return tail_of(&entry.messages, limit);
+            }
+            stale = Some(entry.messages.clone());
+        }
+    }
+    if let Some(messages) = read_disk_cache(agent_id, session_id) {
+        write_caches(agent_id, session_id, &messages);
+        return tail_of(&messages, limit);
+    }
+    let fresh = load_messages_uncached(agent_id, session_id, cwd, limit.max(400));
+    if !fresh.is_empty() {
+        write_caches(agent_id, session_id, &fresh);
+        return tail_of(&fresh, limit);
+    }
+    // CLI 暂时超时/未响应时，有旧缓存就先展示旧内容，避免整页空白。
+    if let Some(messages) = stale {
+        return tail_of(&messages, limit);
+    }
+    Vec::new()
+}
+
+fn load_messages_uncached(
+    agent_id: &str,
+    session_id: &str,
+    cwd: &str,
+    limit: usize,
+) -> Vec<ChatMessage> {
     let Ok(mut proc) = AcpProc::start(agent_id) else {
         return Vec::new();
     };

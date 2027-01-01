@@ -378,7 +378,9 @@ pub async fn chat_with_system(
     let body = serde_json::json!({
         "model": model,
         "temperature": 0.3,
-        "max_tokens": 4096,
+        // 工具循环输出的是严格 JSON（含 thinking/actions），4096 在长步骤或
+        // 带推理内容时容易被截断导致循环中断；留足到 8192。
+        "max_tokens": 8192,
         "messages": payload_messages
     });
     let client = reqwest::Client::builder()
