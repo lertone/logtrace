@@ -2088,3 +2088,113 @@ function ChatSessionPane({
       {filesOpen ? (
         <View style={styles.filesWrap}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setFilesOpen(false)} />
+          <View
+            style={[
+              styles.filesPanel,
+              {
+                backgroundColor: TERM.panel,
+                borderColor: TERM.border,
+                paddingBottom: 14,
+              },
+            ]}
+          >
+            <View style={styles.filesHead}>
+              <Text style={[styles.rowTitle, { color: TERM.text }]}>文件附件</Text>
+              <Pressable onPress={() => setFilesOpen(false)} hitSlop={8}>
+                <Ionicons name="close" size={16} color={TERM.text3} />
+              </Pressable>
+            </View>
+            <Text style={{ color: TERM.text3, fontSize: 10.5, lineHeight: 16, marginBottom: 10 }}>
+              这段会话里 Agent 产出的文件。点「电脑」让电脑直接打开；点「下载」保存到手机。
+            </Text>
+            {artifacts.length === 0 ? (
+              <Text style={{ color: TERM.text3, fontSize: 11.5, lineHeight: 19 }}>
+                还没有产物文件。可以让 Agent 生成文件后再来看，或在对话输入框里附上本机文件。
+              </Text>
+            ) : (
+              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 8 }}>
+                {artifacts.map((item) => (
+                  <View
+                    key={item.path}
+                    style={[styles.fileRow, { borderColor: TERM.border }]}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        numberOfLines={1}
+                        style={{ color: TERM.text, fontSize: 12, fontWeight: '600' }}
+                      >
+                        {item.name}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: TERM.text3, fontSize: 9.5 }}>
+                        {item.path}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={async () => {
+                        if (!api) return;
+                        try {
+                          await api.fileOpen(item.path);
+                          show('已在电脑打开', 'ok');
+                        } catch (e) {
+                          show(e instanceof Error ? e.message : String(e), 'error');
+                        }
+                      }}
+                      style={[styles.fileBtn, { borderColor: TERM.border2 }]}
+                    >
+                      <Ionicons name="desktop-outline" size={12} color={TERM.text2} />
+                      <Text style={{ color: TERM.text2, fontSize: 10 }}>电脑</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void downloadFile(item)}
+                      disabled={downloading === item.path}
+                      style={[styles.fileBtn, { borderColor: TERM.green }]}
+                    >
+                      {downloading === item.path ? (
+                        <ActivityIndicator size="small" color={TERM.green} />
+                      ) : (
+                        <Ionicons name="download-outline" size={12} color={TERM.green} />
+                      )}
+                      <Text style={{ color: TERM.green, fontSize: 10 }}>
+                        {downloading === item.path ? '下载中…' : '下载'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      ) : null}
+
+      <Sheet visible={!!artifact} onClose={() => setArtifact(null)} title={artifact?.name ?? '产物'}>
+        <Text style={{ color: palette.faint, fontSize: 10.5, marginBottom: 10 }} numberOfLines={2}>
+          {artifact?.path}
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <Btn
+            title="在电脑打开"
+            small
+            onPress={async () => {
+              if (!api || !artifact) return;
+              try {
+                await api.fileOpen(artifact.path);
+                show('已在电脑打开', 'ok');
+              } catch (e) {
+                show(e instanceof Error ? e.message : String(e), 'error');
+              }
+            }}
+          />
+          <Btn
+            title={artifactBusy ? '下载中…' : '下载到手机'}
+            small
+            disabled={artifactBusy}
+            onPress={() => artifact && void downloadFile(artifact)}
+          />
+        </View>
+        <Text style={{ color: palette.faint, fontSize: 10.5, marginTop: 10, lineHeight: 16 }}>
+          下载后会打开系统分享，可保存到文件或相册；超过 15MB 的文件请在电脑端打开。
+        </Text>
+      </Sheet>
+    </KeyboardAvoidingView>
+  );
+}
