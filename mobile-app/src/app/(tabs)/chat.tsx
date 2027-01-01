@@ -417,6 +417,105 @@ const ChatMessageRow = memo(function ChatMessageRow({
   );
 });
 
+/** 运行中的跳动省略号：三个点依次上跳，代替一直旋转的圈。 */
+function BounceDots({ color, size = 4 }: { color: string; size?: number }) {
+  const values = useRef([
+    new Animated.Value(0),
+    new Animated.Value(0),
+    new Animated.Value(0),
+  ]).current;
+  useEffect(() => {
+    const anims = values.map((value, index) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(index * 140),
+          Animated.timing(value, {
+            toValue: 1,
+            duration: 240,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.timing(value, {
+            toValue: 0,
+            duration: 260,
+            easing: Easing.in(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.delay((2 - index) * 140),
+        ]),
+      ),
+    );
+    anims.forEach((anim) => anim.start());
+    return () => anims.forEach((anim) => anim.stop());
+  }, [values]);
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: size * 3 }}>
+      {values.map((value, index) => (
+        <Animated.View
+          key={index}
+          style={{
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            backgroundColor: color,
+            opacity: value.interpolate({ inputRange: [0, 1], outputRange: [0.35, 1] }),
+            transform: [
+              {
+                translateY: value.interpolate({ inputRange: [0, 1], outputRange: [0, -size - 1] }),
+              },
+            ],
+          }}
+        />
+      ))}
+    </View>
+  );
+}
+
+/** 等待确认时的呼吸/跳动图标：用于「抉择 / 授权执行」等需要用户处理的状态。 */
+function PulseIcon({
+  name,
+  size,
+  color,
+}: {
+  name: ComponentProps<typeof Ionicons>['name'];
+  size: number;
+  color: string;
+}) {
+  const value = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const anim = Animated.loop(
+      Animated.sequence([
+        Animated.timing(value, {
+          toValue: 1,
+          duration: 620,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(value, {
+          toValue: 0,
+          duration: 620,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    anim.start();
+    return () => anim.stop();
+  }, [value]);
+  return (
+    <Animated.View
+      style={{
+        opacity: value.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1] }),
+        transform: [
+          { scale: value.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1.16] }) },
+        ],
+      }}
+    >
+      <Ionicons name={name} size={size} color={color} />
+    </Animated.View>
+  );
+}
+
 type ChatTab = { tabId: string; session: AgentSession };
 
 /**
@@ -449,11 +548,16 @@ function ChatSessionPane({
   applyTermTheme(mode);
   const { show } = useToast();
   const active = session;
-  // 底部导航栏是否被双指外扩隐藏：隐藏时输入条补上系统底部安全区。
+  // 底部导航栏是否被参数行的「全屏」开关隐藏：隐藏时输入条补上系统底部安全区。
   const [navHidden, setNavHidden] = useState(getChatNavHidden());
   useEffect(() => subscribeChatNavHidden(setNavHidden), []);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState('');
+  const toggleFullscreen = () => setChatNavHidden(!navHidden);
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    readChatHistorySync(session.agentId, session.id),
+  );
+  const [input, setInput] = useState(
+    () => readDraft(session.agentId, session.id)?.input ?? '',
+  );
   const [streamText, setStreamText] = useState('');
   const [tools, setTools] = useState<string[]>([]);
   const [showTools, setShowTools] = useState(false);
