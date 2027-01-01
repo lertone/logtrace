@@ -539,9 +539,6 @@ export function Usage({
           )
         ) : null}
       </section>
-                    : "—";
-              const lastActivity = usageItem?.lastAt || timingItem?.lastSessionAt || "";
-              const hasSeries = (usageItem?.series?.length ?? 0) > 0;
 
               return (
                 <div
