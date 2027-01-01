@@ -108,3 +108,113 @@ export function UsageChartModal({
   const yTicks = [0, 0.25, 0.5, 0.75, 1];
   const labelEvery = Math.max(1, Math.ceil(days.length / 8));
 
+  return (
+    <div className="ul-chart-backdrop" onClick={onClose}>
+      <div
+        className="ul-chart-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="模型消耗折线统计图"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header className="ul-chart-head">
+          <div>
+            <strong>模型消耗趋势</strong>
+            <span>按天汇总的 token 消耗 · 含项目与 Agent 对话的全部实测用量</span>
+          </div>
+          <div className="ul-chart-actions">
+            <div className="ul-seg">
+              {[7, 30, 60].map((value) => (
+                <button
+                  key={value}
+                  className={rangeDays === value ? "active" : ""}
+                  onClick={() => onRange(value)}
+                >
+                  {value} 天
+                </button>
+              ))}
+            </div>
+            <button className="btn ghost sm" onClick={onClose} title="关闭">
+              <X size={14} />
+            </button>
+          </div>
+        </header>
+        {series.length === 0 ? (
+          <div className="ul-empty-inline">暂无模型用量</div>
+        ) : (
+          <>
+            <div className="ul-chart-canvas">
+              <svg viewBox={`0 0 ${W} ${H}`} width="100%" height="100%" role="img">
+                {yTicks.map((tick) => {
+                  const y = PAD.top + innerH - tick * innerH;
+                  return (
+                    <g key={tick}>
+                      <line
+                        x1={PAD.left}
+                        x2={W - PAD.right}
+                        y1={y}
+                        y2={y}
+                        stroke="var(--border)"
+                        strokeDasharray={tick === 0 ? undefined : "3 4"}
+                        strokeWidth="1"
+                      />
+                      <text
+                        x={PAD.left - 8}
+                        y={y + 4}
+                        textAnchor="end"
+                        fontSize="11"
+                        fill="var(--text-3)"
+                      >
+                        {compact(Math.round(max * tick))}
+                      </text>
+                    </g>
+                  );
+                })}
+                {days.map((day, index) =>
+                  index % labelEvery === 0 || index === days.length - 1 ? (
+                    <text
+                      key={day.date}
+                      x={xFor(index)}
+                      y={H - 10}
+                      textAnchor="middle"
+                      fontSize="11"
+                      fill="var(--text-3)"
+                    >
+                      {day.date.slice(5)}
+                    </text>
+                  ) : null,
+                )}
+                {series.map((item) => {
+                  const points = item.values
+                    .map((value, index) => `${xFor(index).toFixed(1)},${yFor(value).toFixed(1)}`)
+                    .join(" ");
+                  const lastIndex = item.values.length - 1;
+                  return (
+                    <g key={`${item.model.model}-${item.model.provider}`}>
+                      <polyline
+                        points={points}
+                        fill="none"
+                        stroke={item.color}
+                        strokeWidth="2"
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                      />
+                      {lastIndex >= 0 ? (
+                        <circle
+                          cx={xFor(lastIndex)}
+                          cy={yFor(item.values[lastIndex])}
+                          r="3"
+                          fill={item.color}
+                        />
+                      ) : null}
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+            <div className="ul-chart-legend">
+              {series.map((item) => (
+                <span key={`${item.model.model}-${item.model.provider}`} className="ul-chart-legend-item">
+                  <i style={{ background: item.color }} />
+                  <strong>{item.model.model}</strong>
+                  <em>
