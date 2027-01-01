@@ -116,47 +116,44 @@ export function Usage({
   const dailyMax = useMemo(
     () => Math.max(1, ...daily.map((row) => row.tokens)),
     [daily],
-    null,
   );
 
-  const doneRows = useMemo(() => {
-    const byTask = new Map(
-      (snapshot.taskUsage ?? []).map((item) => [item.todoId, item]),
-    );
-    return doneTodos
-      .map((todo) => {
-        const project =
-          snapshot.projects.find(
-            (item) => item.name === todo.project || item.alias === todo.project,
-          ) ?? snapshot.projects.find((item) => item.id === todo.project);
-        const timingItem = timing.find(
-          (item) =>
-            (project && (item.projectId === project.id || item.project === project.name)) ||
-            item.project === todo.project,
-        );
-        const measured = project
-          ? projectTokens(project, usage, snapshot.projects)
-          : { tokens: 0, source: "—" as const };
-        const doneCount = Math.max(0, timingItem?.doneTodos ?? 0);
-        const estTokens = doneCount > 0 ? Math.round(measured.tokens / doneCount) : 0;
-        const actual = byTask.get(todo.id);
-        const started = new Date(todo.createdAt).getTime();
-        const ended = new Date(todo.updatedAt).getTime();
-        const minutes =
-          Number.isFinite(started) && Number.isFinite(ended) && ended > started
-            ? Math.round((ended - started) / 60000)
-            : 0;
-        return {
-          todo,
-          projectLabel: project?.alias || project?.name || todo.project,
-          minutes,
-          tokens: actual?.tokens ?? estTokens,
-          measured: Boolean(actual && actual.tokens > 0),
-          source: measured.source,
-        };
+  const agents = ledger?.agents ?? [];
+  const models = ledger?.models ?? [];
+  const projects = ledger?.projects ?? [];
+  const sessions = ledger?.sessions ?? [];
+  const recent = ledger?.recent ?? [];
+  const sources = ledger?.sources ?? [];
+
+  const filteredSessions = useMemo(() => {
+    const keyword = sessionQuery.trim().toLowerCase();
+    return sessions
+      .filter((session) => {
+        if (sourceFilter === "all") return true;
+        if (sourceFilter === "unmetered") return session.source === "unmetered";
+        return session.source === sourceFilter;
       })
-      .sort((a, b) => b.todo.updatedAt.localeCompare(a.todo.updatedAt));
-  }, [doneTodos, snapshot.projects, snapshot.taskUsage, timing, usage]);
+      .filter((session) => {
+        if (!keyword) return true;
+        return `${session.title} ${session.agent} ${session.project} ${session.model} ${session.cwd}`
+          .toLowerCase()
+          .includes(keyword);
+      })
+      .slice(0, 80);
+  }, [sessions, sourceFilter, sessionQuery]);
+
+  const filteredRecent = useMemo(() => {
+    if (sourceFilter === "all") return recent;
+    return recent.filter((call) => call.source === sourceFilter);
+  }, [recent, sourceFilter]);
+
+  if (!ledger || (ledger.totalTokens === 0 && ledger.totalSessions === 0 && ledger.totalCalls === 0)) {
+    return (
+      <div className="usage-page ul-page">
+        <EmptyLedger />
+      </div>
+    );
+  }
 
   const timedRows = doneRows.filter((row) => row.minutes > 0);
   const avgTaskMinutes = timedRows.length
