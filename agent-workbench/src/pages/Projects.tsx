@@ -1000,6 +1000,13 @@ export function Projects({
                   (u) => !u.projectId && u.project === p.name,
                 )
               : undefined);
+          const ledgerUsage = (snapshot.usageLedger?.projects ?? []).find(
+            (u) => u.projectId === p.id,
+          ) ?? (sameName === 1
+            ? (snapshot.usageLedger?.projects ?? []).find(
+                (u) => !u.projectId && u.project === p.name,
+              )
+            : undefined);
           const timing = (snapshot.timing ?? []).find(
             (t) => t.projectId === p.id,
           ) ?? (sameName === 1
@@ -1166,17 +1173,37 @@ export function Projects({
                       备注：{p.note}
                     </div>
                   )}
-                  {usage && usage.calls > 0 && usage.agents.length > 0 && (
+                  {ledgerUsage &&
+                  (ledgerUsage.tokens > 0 || ledgerUsage.unmeteredSessions > 0) ? (
                     <div className="muted small" style={{ marginTop: 4, lineHeight: 1.6 }}>
-                      网关 {usage.calls} 次 ·{" "}
+                      {fmtTokens(ledgerUsage.tokens)} tok
+                      {ledgerUsage.observedTokens > 0
+                        ? ` · 实测 ${fmtTokens(ledgerUsage.observedTokens)}`
+                        : ""}
+                      {ledgerUsage.estimatedTokens > 0
+                        ? ` · 估算 ${fmtTokens(ledgerUsage.estimatedTokens)}`
+                        : ""}
+                      {ledgerUsage.agents
+                        .filter((a) => a.tokens > 0)
+                        .slice(0, 3)
+                        .map((a) => ` · ${a.agent} ${fmtTokens(a.tokens)}`)
+                        .join("")}
+                      {ledgerUsage.unmeteredSessions > 0
+                        ? ` · ${ledgerUsage.unmeteredSessions} 个未计量会话`
+                        : ""}
+                    </div>
+                  ) : usage && usage.calls > 0 && usage.agents.length > 0 ? (
+                    <div className="muted small" style={{ marginTop: 4, lineHeight: 1.6 }}>
+                      累计 {usage.calls} 次 ·{" "}
                       {usage.agents
+                        .filter((a) => a.tokens > 0)
                         .map((a) => `${a.agent} ${fmtTokens(a.tokens)}`)
                         .join(" / ")}
                       {usage.unobservedCalls > 0
                         ? ` · ${usage.unobservedCalls} 次未计量`
                         : ""}
                     </div>
-                  )}
+                  ) : null}
                   {p.remote && (
                     <div className="path-line" title={p.remote}>
                       <CloudUpload size={11} />

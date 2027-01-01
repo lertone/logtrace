@@ -799,6 +799,32 @@ export interface UsageCallRow {
   observed: boolean;
   estimated: boolean;
   calls: number;
+  latencyMs: number;
+  durationMs: number;
+  sessionId: string;
+}
+
+export interface UsageLedger {
+  generatedAt: string;
+  totalTokens: number;
+  observedTokens: number;
+  estimatedTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalCalls: number;
+  totalSessions: number;
+  unmeteredSessions: number;
+  activeMinutes: number;
+  gatewayLatencyMs: number;
+  sources: UsageSourceRow[];
+  agents: UsageAgentRow[];
+  models: UsageModelRow[];
+  projects: UsageProjectRow[];
+  sessions: UsageSessionRow[];
+  daily: UsageDayRow[];
+  recent: UsageCallRow[];
 }
 
 /** 任务结束/失败等共享通知事件；手机端按 id 去重后弹系统通知。 */

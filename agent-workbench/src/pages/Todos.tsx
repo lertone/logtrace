@@ -510,7 +510,9 @@ export function Todos({
                       }`}
                       title={`最近一次派单：${todo.dispatchStage}${
                         todo.dispatchAgent ? ` · ${todo.dispatchAgent}` : ""
-                      }${todo.dispatchAt ? ` · ${fmtDateTime(todo.dispatchAt)}` : ""}`}
+                      }${todo.dispatchDetail ? ` · ${todo.dispatchDetail}` : ""}${
+                        todo.dispatchAt ? ` · ${fmtDateTime(todo.dispatchAt)}` : ""
+                      }`}
                     >
                       派单：{todo.dispatchStage}
                     </span>
@@ -536,6 +538,18 @@ export function Todos({
                     <span>· 更新 {timeAgo(todo.updatedAt)}</span>
                   )}
                 </div>
+                {todo.dispatchDetail ? (
+                  <p
+                    style={{
+                      margin: "6px 0 0",
+                      fontSize: 11.5,
+                      color: "var(--muted)",
+                      lineHeight: 1.6,
+                    }}
+                  >
+                    派单详情：{todo.dispatchDetail}
+                  </p>
+                ) : null}
               </div>
 
               <div className="todo-actions">

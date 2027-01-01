@@ -324,7 +324,7 @@ export function SkillsLibrary({
                 <Fish size={14} />
                 <div>
                   <strong>{skill.name}</strong>
-                  <span>
+                  <span className="skill-desc">
                     {skill.agents.length} 个 Agent · {skill.description || "无描述"}
                   </span>
                   <span className="skill-usage-agents">
