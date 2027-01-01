@@ -1774,35 +1774,37 @@ function ChatSessionPane({
                     <Text style={styles.stepsTitle}>
                       {busy && !streamText ? '正在执行' : '执行过程'} · {tools.length} 步
                     </Text>
+                    {!showTools ? (
+                      <Text numberOfLines={1} style={styles.stepsLatest}>
+                        {cleanMobileText(tools[tools.length - 1] ?? '')}
+                      </Text>
+                    ) : (
+                      <Text style={styles.stepsToggle}>收起</Text>
+                    )}
                   </Pressable>
                 ) : null}
                 {showTools && tools.length > 0 ? (
-                  <View style={styles.tools}>
+                  <View style={styles.stepList}>
                     {tools.map((tool, index) => (
-                      <Chip key={`${tool}-${index}`} label={cleanMobileText(tool)} tone="muted" />
+                      <View key={`${tool}-${index}`} style={styles.stepLine}>
+                        <Text style={styles.stepIndex}>
+                          {String(index + 1).padStart(2, '0')}
+                        </Text>
+                        <Text style={styles.stepLabel}>{cleanMobileText(tool)}</Text>
+                      </View>
                     ))}
                   </View>
                 ) : null}
                 {streamText ? (
-                  splitToolNoise(streamText).visible ? (
-                    <MessageBody
-                      text={splitToolNoise(streamText).visible}
-                      color={TERM.text}
-                      live
-                    />
-                  ) : (
-                    <Text style={{ color: TERM.text3, fontSize: 11.5 }}>
-                      （工具执行记录已折叠，回复生成中…）
-                    </Text>
-                  )
+                  <MessageBody
+                    text={cleanMobileText(streamText)}
+                    color={TERM.text}
+                    live
+                  />
                 ) : (
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <ActivityIndicator
-                      size="small"
-                      color={TERM.green}
-                      style={{ transform: [{ scale: 0.65 }] }}
-                    />
-                    <Text style={{ color: TERM.text2, fontSize: 12.5 }}>正在思考…</Text>
+                    <BounceDots color={TERM.green} />
+                    <Text style={{ color: TERM.text2, fontSize: 12 }}>正在运行…</Text>
                   </View>
                 )}
                 {busy && slow ? (
@@ -1829,7 +1831,45 @@ function ChatSessionPane({
               </View>
             )}
             {error ? (
-              <Text style={{ color: TERM.red, fontSize: 12, lineHeight: 18 }}>{error}</Text>
+              error.startsWith('消息同步失败') ? (
+                <Pressable
+                  onPress={() => {
+                    setError('');
+                    const current = activeRef.current ?? session;
+                    if (current) loadRemoteHistory(current);
+                  }}
+                  style={[styles.syncNotice, { borderColor: TERM.border, backgroundColor: TERM.panel }]}
+                >
+                  <Ionicons name="cloud-offline-outline" size={13} color={TERM.amber} />
+                  <Text style={{ color: TERM.amber, fontSize: 11.5, flex: 1 }}>最新消息同步失败</Text>
+                  <Text style={{ color: TERM.green, fontSize: 11.5, fontWeight: '700' }}>重试</Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  onPress={() => setError('')}
+                  style={[styles.errorNotice, { borderColor: TERM.red, backgroundColor: TERM.panel }]}
+                  accessibilityLabel="关闭错误提示"
+                >
+                  <Text style={{ color: TERM.red, fontSize: 12, lineHeight: 18, flex: 1 }}>
+                    {error}
+                  </Text>
+                  <Ionicons name="close" size={14} color={TERM.red} />
+                </Pressable>
+              )
+            ) : null}
+            {busy && !permission ? (
+              <View style={styles.runStatus}>
+                <Text style={styles.runStatusText}>正在运行</Text>
+                <BounceDots color={TERM.green} />
+              </View>
+            ) : null}
+            {permission && isActive ? (
+              <View style={[styles.runStatus, styles.waitStatus]}>
+                <PulseIcon name="help-circle" size={15} color={TERM.amber} />
+                <Text style={{ color: TERM.amber, fontSize: 11.5, fontWeight: '700' }}>
+                  等待你的确认
+                </Text>
+              </View>
             ) : null}
           </>
         }
@@ -1978,6 +2018,33 @@ function ChatSessionPane({
               </Text>
             </Pressable>
           ) : null}
+          <Pressable
+            onPress={toggleFullscreen}
+            hitSlop={6}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: navHidden }}
+            accessibilityLabel={navHidden ? '退出全屏，恢复底部导航栏' : '全屏显示，隐藏底部导航栏'}
+            style={[
+              styles.paramChip,
+              styles.paramChipFull,
+              {
+                borderColor: navHidden ? TERM.green : TERM.border,
+                backgroundColor: navHidden ? TERM.userBg : TERM.panel2,
+              },
+            ]}
+          >
+            <Ionicons
+              name={navHidden ? 'contract-outline' : 'expand-outline'}
+              size={13}
+              color={navHidden ? TERM.green : TERM.text2}
+            />
+            <Text
+              numberOfLines={1}
+              style={[styles.paramChipText, { color: navHidden ? TERM.green : TERM.text2 }]}
+            >
+              {navHidden ? '退出' : '全屏'}
+            </Text>
+          </Pressable>
         </View>
         {attachments.length > 0 ? (
           <View style={styles.attachmentsRow}>
@@ -2107,7 +2174,7 @@ function ChatSessionPane({
                   return (
                     <Pressable
                       key={option.value}
-                      disabled={Boolean(modelSaving) || busy}
+                      disabled={busy}
                       onPress={() => void pickModel(option.value)}
                       style={[
                         styles.modelRow,
