@@ -62,6 +62,116 @@ function UsageChartModal({
   rangeDays: number;
   onRange: (days: number) => void;
   onClose: () => void;
+  palette: Palette;
+}) {
+  const top = models.slice(0, 8);
+  const series = top.map((model, index) => ({
+    model,
+    color: CHART_COLORS[index % CHART_COLORS.length],
+    values: modelSeries(model, days),
+  }));
+  const W = 320;
+  const H = 220;
+  const PAD = { left: 36, right: 10, top: 12, bottom: 24 };
+  const innerW = W - PAD.left - PAD.right;
+  const innerH = H - PAD.top - PAD.bottom;
+  const max = Math.max(1, ...series.flatMap((item) => item.values));
+  const stepX = days.length > 1 ? innerW / (days.length - 1) : 0;
+  const xFor = (index: number) => PAD.left + index * stepX;
+  const yFor = (value: number) => PAD.top + innerH - (value / max) * innerH;
+  const labelEvery = Math.max(1, Math.ceil(days.length / 5));
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose} statusBarTranslucent>
+      <View style={{ flex: 1, backgroundColor: palette.bg, paddingTop: 46 }}>
+        <View style={styles.chartHead}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: palette.text, fontSize: 17, fontWeight: '800' }}>模型消耗趋势</Text>
+            <Text style={{ color: palette.faint, fontSize: 11, marginTop: 2 }}>
+              按天汇总 · 含项目与 Agent 对话的全部实测用量
+            </Text>
+          </View>
+          <Pressable onPress={onClose} hitSlop={10} style={[styles.chartClose, { borderColor: palette.border }]}>
+            <Ionicons name="close" size={18} color={palette.text} />
+          </Pressable>
+        </View>
+        <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 16, marginBottom: 10 }}>
+          {[7, 30, 60].map((value) => (
+            <Pressable
+              key={value}
+              onPress={() => onRange(value)}
+              style={[
+                styles.chartRange,
+                {
+                  borderColor: rangeDays === value ? palette.accent : palette.border,
+                  backgroundColor: rangeDays === value ? palette.accentSoft : palette.surface2,
+                },
+              ]}
+            >
+              <Text style={{ color: rangeDays === value ? palette.accent : palette.muted, fontSize: 11, fontWeight: '700' }}>
+                {value} 天
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+        {series.length === 0 ? (
+          <EmptyState title="暂无模型用量" hint="跑一次对话后再来看折线图。" icon="analytics-outline" />
+        ) : (
+          <>
+            <View style={[styles.chartCard, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+              <Svg width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid meet">
+                {[0, 0.5, 1].map((tick) => {
+                  const y = PAD.top + innerH - tick * innerH;
+                  return (
+                    <Line key={tick} x1={PAD.left} x2={W - PAD.right} y1={y} y2={y} stroke={palette.border} strokeWidth={1} />
+                  );
+                })}
+                {[0, 0.5, 1].map((tick) => (
+                  <SvgText
+                    key={`y-${tick}`}
+                    x={PAD.left - 4}
+                    y={PAD.top + innerH - tick * innerH + 4}
+                    fontSize="8"
+                    fill={palette.faint}
+                    textAnchor="end"
+                  >
+                    {compact(Math.round(max * tick))}
+                  </SvgText>
+                ))}
+                {days.map((day, index) =>
+                  index % labelEvery === 0 || index === days.length - 1 ? (
+                    <SvgText
+                      key={day.date}
+                      x={xFor(index)}
+                      y={H - 8}
+                      fontSize="8"
+                      fill={palette.faint}
+                      textAnchor="middle"
+                    >
+                      {day.date.slice(5)}
+                    </SvgText>
+                  ) : null,
+                )}
+                {series.map((item) => (
+                  <Polyline
+                    key={`${item.model.model}-${item.model.provider}`}
+                    points={item.values
+                      .map((value, index) => `${xFor(index).toFixed(1)},${yFor(value).toFixed(1)}`)
+                      .join(' ')}
+                    fill="none"
+                    stroke={item.color}
+                    strokeWidth={2}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                ))}
+                {series.map((item) => (
+                  <Circle
+                    key={`dot-${item.model.model}-${item.model.provider}`}
+                    cx={xFor(item.values.length - 1)}
+                    cy={yFor(item.values[item.values.length - 1] ?? 0)}
+                    r={2.6}
+                    fill={item.color}
+                  />
 
 function compact(n: number): string {
   if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
