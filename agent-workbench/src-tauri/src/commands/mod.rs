@@ -1778,7 +1778,8 @@ fn run_todo_inner(
     // 派单阶段落库：界面按真实阶段显示，读不到输入框就明确写「已回退」，
     // 不会把「按了回车」当成派单成功。
     let stage = dispatched.stage();
-    let _ = todos::record_dispatch(&todo_id, &agent.name, stage);
+    let detail = dispatched.detail();
+    let _ = todos::record_dispatch_detail(&todo_id, &agent.name, stage, &detail);
     // 只有「已确认接收」才是 ide 模式；其余都要在文案里点明未确认或已回退。
     let mode = if dispatched.delivered() { "ide" } else { "gui" };
     let message = match dispatched {
@@ -1965,6 +1966,15 @@ pub async fn assistant_dispatch_todo(
     todo_id: String,
 ) -> Result<String, String> {
     require_main_window(&window)?;
+    spawn_assistant_dispatch(app, todo_id)
+}
+
+/// 手机端发起「AI 拆解并派发」：与桌面走同一套拆解简报 + 监督流程。
+pub(crate) fn assistant_dispatch_todo_remote(
+    app: tauri::AppHandle,
+    todo_id: String,
+) -> Result<String, String> {
+    crate::permissions::require(crate::permissions::Capability::Execute)?;
     spawn_assistant_dispatch(app, todo_id)
 }
 
@@ -3208,6 +3218,54 @@ fn manager_parse(text: &str) -> (String, Vec<String>, Vec<serde_json::Value>, bo
     (cleaned.to_string(), Vec::new(), Vec::new(), false)
 }
 
+/// 模型只说了「我先看看/接下来做…」却没有给出 actions：通常不是任务结束，
+/// 而是忘了按严格 JSON 输出工具调用。识别这种半途停下的计划句并让循环追问。
+fn looks_like_plan_only(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 220 {
+        return false;
+    }
+    // 已经给出完成结论时不再追问，避免把正常总结当成半途停下。
+    let finished = [
+        "已完成",
+        "已生成",
+        "已创建",
+        "已写入",
+        "已修改",
+        "已保存",
+        "已安装",
+        "已读取",
+        "结果如下",
+        "处理完成",
+    ];
+    if finished.iter().any(|needle| trimmed.contains(needle)) {
+        return false;
+    }
+    let intent = [
+        "我先",
+        "让我先",
+        "先确认",
+        "先检查",
+        "先查看",
+        "先读取",
+        "先看一下",
+        "先查",
+        "接下来",
+        "然后生成",
+        "然后再",
+        "再生成",
+        "再创建",
+        "创建一",
+        "我会先",
+        "我将",
+        "准备先",
+        "正在确认",
+        "正在读取",
+        "正在检查",
+    ];
+    intent.iter().any(|needle| trimmed.contains(needle))
+}
+
 fn manager_arg(args: &serde_json::Value, key: &str) -> Option<String> {
     args.get(key)
         .and_then(|v| v.as_str())
@@ -4105,6 +4163,7 @@ dispatch_todo / run_todo 只在执行权限可用；用户要求「拆解 / 派�
     };
     let max_parse_retries = 2u32;
     let mut parse_retries = 0u32;
+    let mut plan_retries = 0u32;
     let mut malformed_stop = false;
     let time_limit_secs: u64 = if mode == "execute" {
         1800
@@ -4176,6 +4235,23 @@ dispatch_todo / run_todo 只在执行权限可用；用户要求「拆解 / 派�
             }
             malformed_stop = true;
             break;
+        }
+        // 模型只说了一句「我先确认目录结构，再生成…」就停下（没有 actions）：
+        // 这通常是偷懒返回普通文本而不是严格 JSON。自动追问并要求立刻调用工具，
+        // 避免用户必须手动一次次发「继续」。
+        if planned.is_empty() && plan_retries < 3 && looks_like_plan_only(&next_reply) {
+            plan_retries += 1;
+            working.push(crate::models::AssistantMessage {
+                role: "assistant".into(),
+                content: text.chars().take(2000).collect(),
+                attachments: Vec::new(),
+            });
+            working.push(crate::models::AssistantMessage {
+                role: "user".into(),
+                content: "不要停在计划或「我先确认/接下来要做什么」的描述上。请立刻输出严格 JSON 并在 actions 中调用工具执行你刚才说的第一步（例如 list_projects / search_projects / search_files / read_file / run_shell / create_skill / write_file 等，按当前权限选择）；每完成一步根据工具结果继续，直到真正完成。只有任务已全部完成、或确实必须用户补充信息时，才允许 actions 为空并在 reply 中说明。".into(),
+                attachments: Vec::new(),
+            });
+            continue;
         }
         if !next_reply.trim().is_empty() {
             reply = next_reply;
@@ -5162,11 +5238,7 @@ pub fn set_widget_expanded(app: tauri::AppHandle, expanded: bool) -> Result<(), 
 
 #[tauri::command]
 pub fn show_main(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        win.set_focus().map_err(|e| e.to_string())?;
-    }
+    crate::show_main_window(&app);
     Ok(())
 }
 
@@ -5227,6 +5299,12 @@ pub fn open_file(path: String) -> Result<(), String> {
         return crate::platform::open_path(&canonical, false);
     }
     crate::platform::open_file(&canonical)
+}
+
+/// 当前用户主目录：不指定项目的通用 CLI 对话默认在这里启动，和普通终端一致。
+#[tauri::command]
+pub fn home_dir() -> String {
+    crate::paths::home().to_string_lossy().to_string()
 }
 
 #[tauri::command]
@@ -5313,6 +5391,14 @@ mod tests {
         assert_eq!(reply, "我先看一下项目。");
         assert_eq!(thinking, vec!["查项目".to_string()]);
         assert_eq!(actions.len(), 1);
+    }
+
+    #[test]
+    fn plan_only_reply_is_detected() {
+        assert!(looks_like_plan_only("我先确认素材目录结构，再生成 PDF 和技能。"));
+        assert!(looks_like_plan_only("接下来检查项目里的配置文件"));
+        assert!(!looks_like_plan_only("已完成 PDF 与技能创建。"));
+        assert!(!looks_like_plan_only(""));
     }
 
     #[test]
