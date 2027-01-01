@@ -108,3 +108,4 @@ pub async fn agent_work_spans() -> Vec<crate::sessions::AgentSpan> {
     tauri::async_runtime::spawn_blocking(crate::sessions::agent_spans)
         .await
         .unwrap_or_default()
+}

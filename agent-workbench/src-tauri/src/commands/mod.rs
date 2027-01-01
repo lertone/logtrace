@@ -31,6 +31,7 @@ use std::os::windows::process::CommandExt;
 /// High-impact commands are only callable from the main window. The desktop
 
 mod depgraph;
+mod insights;
 mod notes;
 mod process;
 mod project_contracts;
@@ -40,6 +41,7 @@ mod project_search;
 mod search;
 mod session_chat;
 pub use depgraph::*;
+pub use insights::*;
 pub use notes::*;
 pub(crate) use process::*;
 pub use project_contracts::*;
@@ -126,12 +128,20 @@ pub(crate) fn companion_snapshot() -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 pub async fn get_snapshot() -> Result<Snapshot, String> {
+    // 主窗口、桌面组件、手机端可能同时请求快照；单飞锁保证同一时刻只构建一份，
+    // 后续请求等前一份构建完直接命中缓存，不再并发跑多次全量扫描。
+    static SNAPSHOT_BUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // Snapshot building touches git, sessions and every project. Running it on
     // the blocking pool keeps the WebView responsive while the user creates or
     // deletes todos.
-    tauri::async_runtime::spawn_blocking(cached_snapshot)
-        .await
-        .map_err(|e| format!("读取快照失败：{e}"))?
+    tauri::async_runtime::spawn_blocking(|| {
+        let _guard = SNAPSHOT_BUILD_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cached_snapshot()
+    })
+    .await
+    .map_err(|e| format!("读取快照失败：{e}"))?
 }
 
 pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
@@ -198,9 +208,12 @@ pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
         config,
         ledger_path: paths::ledger_file().to_string_lossy().into_owned(),
         usage,
+        model_usage: crate::usage::model_summaries(),
+        token_daily: crate::usage::token_daily(120),
         timing,
         task_usage: crate::usage::task_summaries(),
         gateway_calls: crate::usage::recent_calls(30),
+        usage_ledger: crate::usage::ledger(),
         gateway_hijack: crate::gateway_hijack::status(),
         chat_runs: crate::commands::running_chats(),
         chat_revision: crate::commands::chat_revision(),
@@ -226,6 +239,12 @@ pub fn background_sync() {
     let projects_list = projects::load_projects();
     let view = todos::build(&ledger::load_entries());
     todos::sync_all(&projects_list, &view);
+    // 外部 Agent 按契约写进项目的 todo-<id>.json（doing/done/failed）在这里合并。
+    for project in &projects_list {
+        if !projects::is_container_blocked(project) {
+            consume_external_todo_results(project);
+        }
+    }
     // 桌面重启、手机提前退出或 watcher 被杀时，完成文件可能没人消费。
     // 慢速 tick 兜底扫一次，避免待办永远停在 doing。
     for todo in view
