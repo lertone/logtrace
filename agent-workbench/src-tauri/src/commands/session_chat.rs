@@ -4831,12 +4831,25 @@ fn ask_claude_question(
                         "updatedInput": serde_json::Value::Object(map)
                     }
                 }
+            })
+        },
+    );
+}
+
 /// Claude Code 的 can_use_tool 审批：回复 control_response，允许时原样放行工具输入。
 fn ask_claude_permission(warm: &Arc<WarmSession>, request_id: String, request: &serde_json::Value) {
     let tool_name = request
         .get("tool_name")
         .and_then(|v| v.as_str())
         .unwrap_or("工具");
+    if let Some(questions) = request
+        .pointer("/input/questions")
+        .and_then(|v| v.as_array())
+        .filter(|list| !list.is_empty())
+    {
+        ask_claude_question(warm, request_id, request, questions);
+        return;
+    }
     let display = request
         .get("display_name")
         .and_then(|v| v.as_str())
@@ -5113,6 +5126,99 @@ fn handle_codex_approval_request(
                             "permissions": if allowed { grant } else { serde_json::json!({}) },
                             "scope": "turn",
                         },
+                    })
+                },
+            );
+            true
+        }
+        "item/tool/requestUserInput" => {
+            let raw_questions = params
+                .get("questions")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if raw_questions.is_empty() {
+                let _ = warm_write(
+                    warm,
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "answers": {} },
+                    }),
+                );
+                return true;
+            }
+            let normalized: Vec<serde_json::Value> = raw_questions
+                .iter()
+                .enumerate()
+                .map(|(index, q)| {
+                    let question = q.get("question").and_then(|v| v.as_str()).unwrap_or("");
+                    let header = q.get("header").and_then(|v| v.as_str()).unwrap_or("");
+                    let question_id = q
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("q{index}"));
+                    serde_json::json!({
+                        "id": question_id,
+                        "question": question,
+                        "header": header,
+                        "multiSelect": q.get("multiSelect").and_then(|v| v.as_bool()).unwrap_or(false),
+                        "options": q.get("options").cloned().unwrap_or_else(|| serde_json::json!([])),
+                    })
+                })
+                .collect();
+            let title = normalized
+                .first()
+                .and_then(|q| q.get("question"))
+                .and_then(|v| v.as_str())
+                .map(|text| format!("Codex 提问：{}", text.chars().take(60).collect::<String>()))
+                .unwrap_or_else(|| "Codex 需要你的选择".into());
+            register_permission_full(
+                warm,
+                title,
+                "question".into(),
+                String::new(),
+                Vec::new(),
+                Some(serde_json::Value::Array(normalized)),
+                move |picked| {
+                    let parsed = picked
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+                    let answers_raw = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("answers"))
+                        .and_then(|v| v.as_object())
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut answers = serde_json::Map::new();
+                    for (key, value) in answers_raw {
+                        let list: Vec<serde_json::Value> = match value {
+                            serde_json::Value::String(text) => text
+                                .split('\n')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| serde_json::Value::String(s.to_string()))
+                                .collect(),
+                            serde_json::Value::Array(items) => items
+                                .into_iter()
+                                .filter_map(|item| match item {
+                                    serde_json::Value::String(s) if !s.trim().is_empty() => {
+                                        Some(serde_json::Value::String(s))
+                                    }
+                                    _ => None,
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        if !list.is_empty() {
+                            answers.insert(key, serde_json::json!({ "answers": list }));
+                        }
+                    }
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "answers": answers },
                     })
                 },
             );
@@ -6366,7 +6472,8 @@ fn spawn_cli(
                 cmd.arg("--model").arg(model);
             }
             if !read_only {
-                cmd.arg("--allow-all-tools");
+                // 非交互 -p 模式无法弹确认；--allow-all 同时允许工具、项目目录写入与 URL。
+                cmd.arg("--allow-all");
             }
             if let Some(path) = usage_file {
                 cmd.arg("--usage-output-file").arg(path);
