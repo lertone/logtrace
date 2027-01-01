@@ -1174,6 +1174,116 @@ pub fn ledger() -> crate::models::UsageLedger {
             }
         }
         for call in &mut calls {
+            if call.agent_id.is_empty() {
+                call.agent_id = session.agent_id.clone();
+            }
+            if call.agent.trim().is_empty() || call.agent == "未标注 Agent" {
+                call.agent = session.agent.clone();
+            }
+        }
+        let tokens: i64 = calls.iter().map(|c| c.tokens).sum();
+        let input: i64 = calls.iter().map(|c| c.input).sum();
+        let output: i64 = calls.iter().map(|c| c.output).sum();
+        let cache_read: i64 = calls.iter().map(|c| c.cache_read).sum();
+        let cache_write: i64 = calls.iter().map(|c| c.cache_write).sum();
+        let call_count: usize = calls.iter().map(|c| c.calls).sum();
+        let estimated = !calls.is_empty() && calls.iter().all(|c| c.estimated);
+        let metered = tokens > 0;
+        let mut models: Vec<String> = Vec::new();
+        for call in &calls {
+            if call.model != "未记录模型" {
+                push_source_unique(&mut models, &call.model);
+            }
+        }
+        let model = if models.is_empty() {
+            if metered {
+                "未记录模型".to_string()
+            } else {
+                String::new()
+            }
+        } else if models.len() > 2 {
+            format!("{} 等 {} 个", models[0], models.len())
+        } else {
+            models.join(" / ")
+        };
+        session_rows.push(UsageSessionRow {
+            session_id: session.id.clone(),
+            agent_id: session.agent_id.clone(),
+            agent: session.agent.clone(),
+            project: project.clone(),
+            cwd: session.cwd.clone(),
+            title: session.title.clone(),
+            tokens,
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: cache_write,
+            calls: call_count,
+            model,
+            estimated,
+            metered,
+            source: if !metered {
+                "unmetered".into()
+            } else if estimated {
+                "estimate".into()
+            } else {
+                "native".into()
+            },
+            updated_at: session.updated_at.clone(),
+            minutes: minutes_by_source
+                .get(&normalize_path(&session.source))
+                .copied()
+                .unwrap_or(0),
+            message_count: session.message_count,
+        });
+        all_calls.extend(calls);
+    }
+
+    // 3) 聚合：来源 / Agent / 模型 / 项目 / 日期 / 最近调用。
+    let mut sources: Vec<UsageSourceRow> = vec![
+        UsageSourceRow {
+            id: "native".into(),
+            label: "本地 CLI 日志".into(),
+            note: "Agent 自己记录的 usage（Copilot / Claude 等），逐次调用实测".into(),
+            ..Default::default()
+        },
+        UsageSourceRow {
+            id: "gateway".into(),
+            label: "本地网关".into(),
+            note: "经 Log Trace 网关转发的请求，由上游返回的 usage 实测".into(),
+            ..Default::default()
+        },
+        UsageSourceRow {
+            id: "estimate".into(),
+            label: "文本粗估".into(),
+            note: "日志没有 usage 记录时按可见正文字数估算，不含上下文重发，仅供参考".into(),
+            ..Default::default()
+        },
+        UsageSourceRow {
+            id: "unmetered".into(),
+            label: "未计量会话".into(),
+            note: "Trae IDE / 豆包等云端会话本地拿不到正文或 token，只统计会话数与时长".into(),
+            ..Default::default()
+        },
+    ];
+    fn source_pos(sources: &[UsageSourceRow], id: &str) -> Option<usize> {
+        sources.iter().position(|s| s.id == id)
+    }
+    let mut agents: HashMap<String, UsageAgentRow> = HashMap::new();
+    let mut models: HashMap<(String, String), UsageModelRow> = HashMap::new();
+    let mut projects: HashMap<String, UsageProjectRow> = HashMap::new();
+    let mut daily_map: BTreeMap<String, UsageDayRow> = BTreeMap::new();
+
+    for call in &all_calls {
+        if let Some(pos) = source_pos(&sources, &call.source) {
+            let row = &mut sources[pos];
+            row.tokens += call.tokens;
+            row.input_tokens += call.input;
+            row.output_tokens += call.output;
+            row.cache_read_tokens += call.cache_read;
+            row.cache_write_tokens += call.cache_write;
+            row.calls += call.calls;
+        }
 #[cfg(test)]
 mod tests {
     use super::*;
