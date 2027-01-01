@@ -158,46 +158,74 @@ export function Usage({
   const sourceNote = (row: UsageSourceRow) => row.note;
 
   return (
-    <div className="usage-page">
-      <div className="stat-strip usage-stats">
-        <div className="stat-seg">
-          <span
-            className="stat-label"
-            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}
+    <div className="usage-page ul-page">
+      <section className="ul-hero">
+        <div className="ul-hero-main">
+          <span className="ul-eyebrow">TOKEN 总量（实测 + 估算）</span>
+          <strong className="ul-total">{compact(ledger.totalTokens)}</strong>
+          <div className="ul-hero-split">
+            <span>
+              <i className="ul-dot is-native" /> 实测 {compact(ledger.observedTokens)}
+            </span>
+            <span>
+              <i className="ul-dot is-estimate" /> 估算 {compact(ledger.estimatedTokens)}
+            </span>
+            <span>
+              <i className="ul-dot is-unmetered" /> 未计量会话 {ledger.unmeteredSessions}
+            </span>
+          </div>
+          <p className="ul-hero-hint">
+            输入 {compact(ledger.inputTokens)} · 输出 {compact(ledger.outputTokens)} · 缓存读{" "}
+            {compact(ledger.cacheReadTokens)} · 缓存写 {compact(ledger.cacheWriteTokens)}
+          </p>
+        </div>
+        <div className="ul-stat-grid">
+          <div className="ul-stat">
+            <span className="ul-stat-icon">
+              <Activity size={15} />
+            </span>
+            <strong>{fmtMinutes(ledger.activeMinutes)}</strong>
+            <span>本地会话活跃时长</span>
+          </div>
+          <div className="ul-stat">
+            <span className="ul-stat-icon">
+              <Gauge size={15} />
+            </span>
+            <strong>{fmtMinutes(Math.round(ledger.gatewayLatencyMs / 60000))}</strong>
+            <span>网关请求累计耗时</span>
+          </div>
+          <div className="ul-stat">
+            <span className="ul-stat-icon">
+              <Coins size={15} />
+            </span>
+            <strong>{ledger.totalCalls}</strong>
+            <span>模型调用次数</span>
+          </div>
+          <div className="ul-stat">
+            <span className="ul-stat-icon">
+              <Clock3 size={15} />
+            </span>
+            <strong>{ledger.totalSessions}</strong>
+            <span>本地会话数</span>
+          </div>
+        </div>
+      </section>
+
+      <section className="ul-sources">
+        {sources.map((source) => (
+          <button
+            key={source.id}
+            type="button"
+            className={`ul-source-card${sourceFilter === source.id ? " is-active" : ""}${
+              sourceFilter === "all" ? "" : sourceFilter === source.id ? "" : " is-dim"
+            }`}
+            onClick={() => setSourceFilter((current) => (current === source.id ? "all" : source.id))}
+            title={sourceNote(source)}
           >
-            网关 Token
-            <button
-              className="chip-btn"
-              onClick={toggleHijack}
-              disabled={hijackBusy}
-              title={
-                hijack.enabled
-                  ? "恢复 Claude Code / OpenCode / Codex 的原始 Base URL"
-                  : "自动把 Agent 的 Base URL 指向本机网关"
-              }
-            >
-              {hijackBusy ? "处理中…" : hijack.enabled ? "关闭接管" : "开启接管"}
-            </button>
-          </span>
-          <span className="stat-num">{fmtTokens(gatewayTotal)}</span>
-          <span className="stat-seg-foot">
-            {nativeTotal > 0
-              ? `网关 ${fmtTokens(gatewayTotal)} + 原生日志 ${fmtTokens(nativeTotal)}`
-              : hijack.enabled
-                ? `已接管 ${hijack.entries} 处 Agent 配置`
-                : totalCalls > 0
-                  ? `${totalCalls} 次调用`
-                  : gatewayOn
-                    ? "还没有请求经过本地网关"
-                    : "网关已关闭，不产生数据"}
-          </span>
-          {latestCall ? (
-            <span
-              className="stat-seg-foot"
-              title={`${latestCall.provider} · ${latestCall.timestamp}`}
-            >
-              最近：{latestCall.agent || "未知 Agent"} · {modelLabel(latestCall)} ·{" "}
-              {fmtTokens(latestCall.totalTokens)} tok
+            <span className="ul-source-head">
+              <i className={`ul-dot ${SOURCE_CLASS[source.id] ?? ""}`} />
+              <strong>{source.label}</strong>
+              {sourceFilter === source.id ? <em>筛选中</em> : null}
             </span>
           ) : null}
         </div>
