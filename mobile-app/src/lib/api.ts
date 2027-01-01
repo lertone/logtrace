@@ -4,6 +4,7 @@ import type {
   Attachment,
   ChatEvent,
   ChatMessage,
+  ChatPermissionRequest,
   ChatSessionMeta,
   PersonaPoolView,
   SearchHit,
@@ -383,16 +384,50 @@ export class CompanionApi {
   }
 
   chatPoll(runId: string, since: number, waitMs = 0) {
-    return this.request<{ events: ChatEvent[]; done: boolean }>(
-      '/companion/v1/chat/poll',
-      { method: 'POST', body: JSON.stringify({ runId, since, waitMs }) },
-    );
+    return this.request<{
+      events: ChatEvent[];
+      done: boolean;
+      permissions?: ChatPermissionRequest[];
+    }>('/companion/v1/chat/poll', {
+      method: 'POST',
+      body: JSON.stringify({ runId, since, waitMs }),
+    });
+  }
+
+  /** 回复待审批 / Agent 提问（optionId 也承载 AskUserQuestion 的 JSON 回答）。 */
+  chatResolvePermission(permissionId: string, optionId: string) {
+    return this.request<{ ok?: boolean }>('/companion/v1/chat/permission', {
+      method: 'POST',
+      body: JSON.stringify({ permissionId, optionId }),
+    });
+  }
+
+  /** 切换当前会话的思考强度 / 权限模式 / 子 Agent / ACP 选项。 */
+  chatSetOption(params: {
+    agentId: string;
+    sessionId: string;
+    cwd: string;
+    optionId: string;
+    value: string;
+  }) {
+    return this.request<SessionModelInfo>('/companion/v1/chat/option', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
   }
 
   chatStop(runId: string) {
     return this.request<{ ok?: boolean }>('/companion/v1/chat/stop', {
       method: 'POST',
       body: JSON.stringify({ runId }),
+    });
+  }
+
+  /** 让电脑端 AI 拆解待办并派发执行（与桌面「AI 拆解并派发」同一条链路）。 */
+  dispatchTodo(todoId: string) {
+    return this.request<{ ok?: boolean; message?: string }>('/companion/v1/todo/dispatch', {
+      method: 'POST',
+      body: JSON.stringify({ todoId }),
     });
   }
 
