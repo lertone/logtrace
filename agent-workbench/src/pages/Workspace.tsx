@@ -967,23 +967,91 @@ export function Workspace({
                   <i>{group.items.length}</i>
                 </div>
                 {group.items.map((session) => (
-              <div
-                key={sessionKey(session)}
-                className={`workspace-item${sameSession(active, session) ? " active" : ""}`}
-                onClick={() => openSession(session)}
-              >
-                <AgentIcon id={session.agentId} name={session.agent} size={26} />
-                <div className="workspace-item-main">
-                  <span className="workspace-item-title">
-                    {isUnread(session) ? <i className="workspace-dot" /> : null}
-                    {titleOf(session)}
-                  </span>
-                  <span className="workspace-item-sub">
-                    {session.agent}
-                    {waitingKeys[`${session.agentId}:${session.id}`] ? (
-                      <span className="workspace-waiting"> · 等你确认</span>
-                    ) : runningKeys.has(`${session.agentId}:${session.id}`) ? (
-                      <span className="workspace-running"> · 回复中</span>
+                  <div
+                    key={sessionKey(session)}
+                    className={`workspace-item${sameSession(active, session) ? " active" : ""}`}
+                    onClick={() => openTab(session)}
+                  >
+                    <AgentIcon id={session.agentId} name={session.agent} size={26} />
+                    <div className="workspace-item-main">
+                      <span className="workspace-item-title">
+                        {isUnread(session) ? <i className="workspace-dot" /> : null}
+                        {titleOf(session)}
+                      </span>
+                      <span className="workspace-item-sub">
+                        {session.agent}
+                        {waitingKeys[`${session.agentId}:${session.id}`] ? (
+                          <span className="workspace-waiting"> · 等你确认</span>
+                        ) : runningKeys.has(`${session.agentId}:${session.id}`) ? (
+                          <span className="workspace-running"> · 回复中</span>
+                        ) : null}
+                        {session.messageCount > 0 ? ` · ${session.messageCount} 条消息` : ""} ·{" "}
+                        {ago(session.updatedAt)}
+                      </span>
+                    </div>
+                    <div className="workspace-item-actions">
+                      <button
+                        className="icon-btn"
+                        title="重命名"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          startRename(session);
+                        }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      <button
+                        className="icon-btn"
+                        title="打开该会话的工作目录"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (!session.cwd) {
+                            notify("error", "这个会话没有记录工作目录");
+                            return;
+                          }
+                          void api
+                            .openPath(session.cwd)
+                            .catch((e) => notify("error", errText(e)));
+                        }}
+                      >
+                        <FolderOpen size={12} />
+                      </button>
+                      <button
+                        className="icon-btn"
+                        title="转交给另一个 Agent"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void handover(session);
+                        }}
+                      >
+                        <ArrowLeftRight size={12} />
+                      </button>
+                      {!session.id.startsWith("draft-") ? (
+                        <button
+                          className="icon-btn"
+                          title="删除对话（电脑和手机列表同步移除，不删 CLI 原始会话）"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void hideSession(session);
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      ) : null}
+                    </div>
+                    {renaming === sessionKey(session) ? (
+                      <div className="workspace-rename" onClick={(event) => event.stopPropagation()}>
+                        <input
+                          autoFocus
+                          value={renameValue}
+                          onChange={(event) => setRenameValue(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") commitRename();
+                            if (event.key === "Escape") setRenaming(null);
+                          }}
+                          onBlur={commitRename}
+                        />
+                      </div>
                     ) : null}
                     {session.messageCount > 0 ? ` · ${session.messageCount} 条消息` : ""} ·{" "}
                     {ago(session.updatedAt)}
