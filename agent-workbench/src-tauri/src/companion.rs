@@ -1653,11 +1653,13 @@ fn dispatch(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
             let (events, done) = commands::poll_remote_chat(run_id, since, 200, wait_ms);
+            // 手机端也拿到桌面端同样的待审批/提问请求，避免工具调用只能在电脑上点确认。
+            let permissions = commands::list_chat_permissions();
             respond_json(
                 request,
                 200,
                 Some(auth),
-                json!({ "events": events, "done": done }),
+                json!({ "events": events, "done": done, "permissions": permissions }),
             );
         }
         ("POST", "/companion/v1/chat/stop") => {
@@ -1750,6 +1752,85 @@ fn dispatch(
                     Some(auth),
                     serde_json::to_value(info).unwrap_or_else(|_| json!({})),
                 ),
+                Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/chat/option") => {
+            if !auth.allows("run") {
+                respond_json(
+                    request,
+                    403,
+                    Some(auth),
+                    json!({ "error": "device cannot change session options" }),
+                );
+                return;
+            }
+            let agent_id = value
+                .get("agentId")
+                .or_else(|| value.get("agent_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let session_id = value
+                .get("sessionId")
+                .or_else(|| value.get("session_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let cwd = value.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            let option_id = value
+                .get("optionId")
+                .or_else(|| value.get("option_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let option_value = value.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            match commands::switch_session_option(
+                app_slot().get().cloned(),
+                agent_id,
+                session_id,
+                cwd,
+                option_id,
+                option_value,
+            ) {
+                Ok(info) => respond_json(
+                    request,
+                    200,
+                    Some(auth),
+                    serde_json::to_value(info).unwrap_or_else(|_| json!({})),
+                ),
+                Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/chat/permission") => {
+            if !auth.allows("run") {
+                respond_json(
+                    request,
+                    403,
+                    Some(auth),
+                    json!({ "error": "device cannot resolve approvals" }),
+                );
+                return;
+            }
+            let permission_id = value
+                .get("permissionId")
+                .or_else(|| value.get("permission_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let option_id = value
+                .get("optionId")
+                .or_else(|| value.get("option_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if permission_id.is_empty() || option_id.is_empty() {
+                respond_json(
+                    request,
+                    400,
+                    Some(auth),
+                    json!({ "error": "permissionId and optionId are required" }),
+                );
+                return;
+            }
+            match commands::resolve_chat_permission(permission_id.to_string(), option_id.to_string())
+            {
+                Ok(()) => respond_json(request, 200, Some(auth), json!({ "ok": true })),
                 Err(e) => respond_json(request, 400, Some(auth), json!({ "error": e })),
             }
         }
@@ -2259,6 +2340,31 @@ fn dispatch(
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             match commands::run_todo_remote_agent(app, todo_id.to_string(), agent_id) {
+                Ok(message) => {
+                    respond_json(request, 200, Some(auth), json!({ "ok": true, "message": message }))
+                }
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("POST", "/companion/v1/todo/dispatch") => {
+            if !auth.allows("run") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device cannot run todos" }));
+                return;
+            }
+            let todo_id = value
+                .get("todo_id")
+                .or_else(|| value.get("todoId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if todo_id.trim().is_empty() {
+                respond_json(request, 400, Some(auth), json!({ "error": "todo_id is required" }));
+                return;
+            }
+            let Some(app) = app_slot().get().cloned() else {
+                respond_json(request, 503, Some(auth), json!({ "error": "desktop is not ready" }));
+                return;
+            };
+            match commands::assistant_dispatch_todo_remote(app, todo_id.to_string()) {
                 Ok(message) => {
                     respond_json(request, 200, Some(auth), json!({ "ok": true, "message": message }))
                 }
