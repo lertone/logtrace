@@ -1648,3 +1648,113 @@ function ChatSessionPane({
               : isPermission
                 ? 'shield-checkmark-outline'
                 : 'options-outline';
+            return (
+              <Pressable
+                key={option.id}
+                onPress={openModels}
+                disabled={!api || busy}
+                hitSlop={4}
+                style={[
+                  styles.paramChip,
+                  {
+                    borderColor: TERM.border,
+                    backgroundColor: TERM.panel2,
+                    opacity: busy ? 0.55 : 1,
+                  },
+                ]}
+              >
+                <Ionicons name={icon as never} size={12} color={TERM.text2} />
+                <Text
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                  style={[styles.paramChipText, { color: TERM.text2 }]}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+          {extraOptions > 0 ? (
+            <Pressable
+              onPress={openModels}
+              disabled={!api || busy}
+              hitSlop={4}
+              style={[
+                styles.paramChip,
+                styles.paramChipMore,
+                {
+                  borderColor: TERM.border,
+                  backgroundColor: TERM.panel2,
+                  opacity: busy ? 0.55 : 1,
+                },
+              ]}
+            >
+              <Text numberOfLines={1} style={[styles.paramChipText, { color: TERM.text2 }]}>
+                +{extraOptions}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+        {attachments.length > 0 ? (
+          <View style={styles.attachmentsRow}>
+            {attachments.map((item) => (
+              <View
+                key={item.path}
+                style={[styles.attachmentChip, { borderColor: TERM.border }]}
+              >
+                <Text numberOfLines={1} style={{ color: TERM.text, fontSize: 10.5, maxWidth: 150 }}>
+                  {item.name}
+                </Text>
+                <Pressable
+                  hitSlop={6}
+                  onPress={() =>
+                    setAttachments((prev) => prev.filter((entry) => entry.path !== item.path))
+                  }
+                >
+                  <Ionicons name="close" size={11} color={TERM.text3} />
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        <View style={styles.termComposerRow}>
+          <Text style={styles.termPrompt} aria-hidden>
+            ❯
+          </Text>
+          <Pressable
+            onPress={() => void pickFiles()}
+            disabled={uploading}
+            hitSlop={6}
+            style={styles.termAttachBtn}
+          >
+            {uploading ? (
+              <ActivityIndicator size="small" color={TERM.text2} />
+            ) : (
+              <Ionicons name="attach" size={19} color={TERM.text3} />
+            )}
+          </Pressable>
+          <TextInput
+            value={input}
+            onChangeText={setInput}
+            placeholder="输入消息，Enter 发送…"
+            placeholderTextColor={TERM.placeholder}
+            multiline
+            scrollEnabled={inputHeight >= 120}
+            onContentSizeChange={(event) => {
+              const next = Math.ceil(event.nativeEvent.contentSize.height);
+              setInputHeight(Math.min(120, Math.max(36, next)));
+            }}
+            style={[styles.termInput, { height: inputHeight }]}
+          />
+          {busy ? (
+            <Pressable
+              onPress={() => void stopChat()}
+              style={[styles.termSendBtn, { backgroundColor: TERM.red }]}
+              accessibilityLabel="中断回复"
+            >
+              <Ionicons name="stop" size={15} color={TERM.onGreen} />
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() => void send()}
+              disabled={!input.trim() && attachments.length === 0}
