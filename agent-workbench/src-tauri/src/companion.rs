@@ -278,11 +278,92 @@ fn allowed_local_path(raw: &str) -> bool {
             return true;
         }
     }
-    crate::projects::load_projects().iter().any(|project| {
+    if crate::projects::load_projects().iter().any(|project| {
         fs::canonicalize(&project.path)
             .map(|root| path.starts_with(root))
             .unwrap_or(false)
-    })
+    }) {
+        return true;
+    }
+    // Agent 会话自己的工作目录也是合法产物来源：很多 CLI（Kimi/Claude 等）
+    // 直接在用户主目录或临时目录里产出文件，这些目录往往没登记成项目。
+    session_cwd_allows(&path)
+}
+
+/// 会话工作目录里仍然要挡住的敏感路径：隐藏目录、系统目录与凭据文件。
+fn session_relative_blocked(path: &std::path::Path, root: &std::path::Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return true;
+    };
+    let Some(first) = rel.components().next() else {
+        return true;
+    };
+    let first = first.as_os_str().to_string_lossy().to_lowercase();
+    if first.starts_with('.') {
+        return true;
+    }
+    if matches!(
+        first.as_str(),
+        "appdata"
+            | "application data"
+            | "node_modules"
+            | "windows"
+            | "program files"
+            | "program files (x86)"
+            | "$recycle.bin"
+            | "system volume information"
+    ) {
+        return true;
+    }
+    let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    if [
+        "\\.ssh\\",
+        "\\.aws\\",
+        "\\.gnupg\\",
+        "\\.agent-ledger\\",
+        "\\.git\\",
+        "\\node_modules\\",
+        "\\appdata\\local\\microsoft\\",
+        "\\appdata\\local\\google\\",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+    {
+        return true;
+    }
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    matches!(
+        name.as_str(),
+        "companion.json"
+            | "gateway.token"
+            | "ntuser.dat"
+            | "ntuser.ini"
+            | ".env"
+            | "id_rsa"
+            | "id_ed25519"
+            | "credentials.json"
+    )
+}
+
+/// 只用扫描缓存里的会话工作目录判断，避免在请求线程里触发整盘重扫。
+fn session_cwd_allows(path: &std::path::Path) -> bool {
+    for session in crate::sessions::scan_fast() {
+        let cwd = session.cwd.trim();
+        if cwd.is_empty() {
+            continue;
+        }
+        let Ok(root) = fs::canonicalize(cwd) else {
+            continue;
+        };
+        if path.starts_with(&root) && !session_relative_blocked(path, &root) {
+            return true;
+        }
+    }
+    false
 }
 
 fn bump_revision() {
@@ -2823,6 +2904,28 @@ mod tests {
         let _ = fs::remove_file(&persona);
         let _ = fs::remove_file(&allowed);
         let _ = fs::remove_file(&blocked);
+    }
+
+    /// 会话工作目录（例如主目录里的 Kimi/Claude 会话）里的普通产物允许下载，
+    /// 隐藏目录、系统目录与凭据文件继续拒绝。
+    #[test]
+    fn session_cwd_allows_artifacts_but_blocks_sensitive_paths() {
+        let root = std::path::Path::new(r"C:\Users\HP");
+        let artifact = std::path::Path::new(r"C:\Users\HP\artgen\prompts\01.txt");
+        assert!(!session_relative_blocked(artifact, root));
+        let top_level = std::path::Path::new(r"C:\Users\HP\画风对照.html");
+        assert!(!session_relative_blocked(top_level, root));
+
+        let ledger = std::path::Path::new(r"C:\Users\HP\.agent-ledger\companion.json");
+        assert!(session_relative_blocked(ledger, root));
+        let ssh = std::path::Path::new(r"C:\Users\HP\.ssh\id_rsa");
+        assert!(session_relative_blocked(ssh, root));
+        let appdata = std::path::Path::new(r"C:\Users\HP\AppData\Local\Temp\a.txt");
+        assert!(session_relative_blocked(appdata, root));
+        let nested_git = std::path::Path::new(r"C:\Users\HP\artgen\.git\config");
+        assert!(session_relative_blocked(nested_git, root));
+        let env = std::path::Path::new(r"C:\Users\HP\artgen\.env");
+        assert!(session_relative_blocked(env, root));
     }
 
     /// Vectors generated with the exact @noble/ciphers + @noble/hashes code
