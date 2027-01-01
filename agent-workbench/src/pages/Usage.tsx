@@ -1,47 +1,70 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
-  Bar,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import { Clock3, Coins, FolderOpen } from "lucide-react";
-import type { ProjectUsage, Snapshot, UsageReport } from "../lib/types";
-import { api, errText } from "../lib/api";
-import { useDialog } from "../components/Dialog";
-import { fmtDuration, fmtTokens, timeAgo } from "../lib/format";
-
-type DayRow = {
-  date: string;
-  label: string;
-  tokens: number;
-  calls: number;
-  cumulative: number;
-};
+  Activity,
+  ChevronDown,
+  Clock3,
+  Coins,
+  Database,
+  FolderOpen,
+  Gauge,
+  Search,
+} from "lucide-react";
+import type {
+  AppNotification,
+  Snapshot,
+  UsageAgentRow,
+  UsageLedger,
+  UsageSessionRow,
+  UsageSourceRow,
+} from "../lib/types";
+import { AgentIcon } from "../components/AgentIcon";
 
 function compact(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`;
+  if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (Math.abs(n) >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`;
   return String(n);
 }
 
-function DailyTip({ active, payload }: any) {
-  if (!active || !payload?.length) return null;
-  const row = payload[0].payload as DayRow;
+function fmtMinutes(minutes: number): string {
+  if (!minutes || minutes <= 0) return "—";
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest > 0 ? `${hours} 小时 ${rest} 分` : `${hours} 小时`;
+}
+
+function fmtTime(iso: string): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 16).replace("T", " ");
+  const now = new Date();
+  const sameYear = date.getFullYear() === now.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mi = String(date.getMinutes()).padStart(2, "0");
+  return sameYear ? `${mm}-${dd} ${hh}:${mi}` : `${date.getFullYear()}-${mm}-${dd} ${hh}:${mi}`;
+}
+
+const SOURCE_LABEL: Record<string, string> = {
+  native: "本地日志实测",
+  gateway: "网关实测",
+  estimate: "文本粗估",
+  unmetered: "未计量",
+};
+
+const SOURCE_CLASS: Record<string, string> = {
+  native: "is-native",
+  gateway: "is-gateway",
+  estimate: "is-estimate",
+  unmetered: "is-unmetered",
+};
+
+function SourceBadge({ id }: { id: string }) {
   return (
-    <div className="tooltip-card">
-      <strong>{row.date}</strong>
-      <span>
-        {fmtTokens(row.tokens)} tok · {row.calls} 次调用
-      </span>
-      <div className="tooltip-cum">
-        <span>累计 {fmtTokens(row.cumulative)}</span>
-      </div>
-    </div>
+    <span className={`ul-badge ${SOURCE_CLASS[id] ?? ""}`}>
+      {SOURCE_LABEL[id] ?? id}
+    </span>
   );
 }
 
