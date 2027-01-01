@@ -1504,6 +1504,55 @@ pub fn ledger() -> crate::models::UsageLedger {
             tokens: call.tokens,
             observed: call.observed,
             estimated: call.estimated,
+            calls: call.calls,
+            latency_ms: call.latency_ms,
+            duration_ms: call.duration_ms,
+            session_id: call.session_id.clone(),
+        })
+        .collect();
+
+    let observed_tokens: i64 = all_calls
+        .iter()
+        .filter(|c| !c.estimated)
+        .map(|c| c.tokens)
+        .sum();
+    let estimated_tokens: i64 = all_calls
+        .iter()
+        .filter(|c| c.estimated)
+        .map(|c| c.tokens)
+        .sum();
+    let value = UsageLedger {
+        generated_at: paths::now_iso(),
+        total_tokens: observed_tokens + estimated_tokens,
+        observed_tokens,
+        estimated_tokens,
+        input_tokens: all_calls.iter().map(|c| c.input).sum(),
+        output_tokens: all_calls.iter().map(|c| c.output).sum(),
+        cache_read_tokens: all_calls.iter().map(|c| c.cache_read).sum(),
+        cache_write_tokens: all_calls.iter().map(|c| c.cache_write).sum(),
+        total_calls: all_calls.iter().map(|c| c.calls).sum(),
+        total_sessions,
+        unmetered_sessions,
+        active_minutes: session_rows.iter().map(|s| s.minutes).sum(),
+        gateway_latency_ms: all_calls
+            .iter()
+            .filter(|c| c.source == "gateway")
+            .map(|c| c.latency_ms)
+            .sum(),
+        sources,
+        agents: agent_list,
+        models: model_list,
+        projects: project_list,
+        sessions: session_rows,
+        daily,
+        recent,
+    };
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((std::time::Instant::now(), value.clone()));
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
