@@ -1318,3 +1318,113 @@ function ChatSessionPane({
     return () => timers.forEach((timer) => clearTimeout(timer));
   }, [active?.id, active?.agentId, messages.length]);
 
+  // 消息变化时写本机缓存，另一台设备发来的回复回读后也能离线查看。
+  useEffect(() => {
+    if (!active || !active.id || active.id.startsWith('draft-')) return;
+    if (messages.length === 0) return;
+    void writeChatHistory(active.agentId, active.id, messages);
+  }, [messages, active?.agentId, active?.id]);
+
+  /// 「中断」要把桌面端的 CLI 也停掉，而不只是停止本地轮询。
+  const stopChat = async () => {
+    const state = runRef.current;
+    stopPolling();
+    setBusy(false);
+    if (state && api) {
+      try {
+        await api.chatStop(state.runId);
+      } catch {
+        // 已结束的 run 会被桌面拒绝，忽略即可。
+      }
+    }
+  };
+
+  const modelSearch = modelQuery.trim().toLowerCase();
+  const filteredModels = (modelInfo?.models ?? []).filter((option) => {
+    if (!modelSearch) return true;
+    return `${option.label} ${option.value} ${option.description ?? ''}`
+      .toLowerCase()
+      .includes(modelSearch);
+  });
+
+// 电脑端发起的回复：历史里还没有这条用户消息时，先用 prompt 对齐显示用户气泡。
+  const activeRun = running.get(`${active.agentId}:${active.id}`);
+  const desktopRun = activeRun && !activeRun.remote ? activeRun : null;
+  const remotePrompt = desktopRun?.prompt?.trim() ?? '';
+  const lastMessage = messages[messages.length - 1];
+  const showRemotePrompt =
+    Boolean(remotePrompt) &&
+    !(lastMessage && lastMessage.role === 'user' && lastMessage.text.trim() === remotePrompt);
+
+  // 参数胶囊一行排下：模型 + 最多两个最常用的选项（思考强度 / 权限优先），其余收进 +N。
+  const optionList = useMemo(() => {
+    const list = [...(modelInfo?.options ?? [])];
+    const score = (option: { id: string; label: string }) =>
+      option.id.includes('effort') || option.label.includes('思考')
+        ? 0
+        : option.id.includes('permission') || option.label.includes('权限')
+          ? 1
+          : 2;
+    return list.sort((a, b) => score(a) - score(b));
+  }, [modelInfo?.options]);
+  const visibleOptions = optionList.slice(0, 2);
+  const extraOptions = Math.max(0, optionList.length - visibleOptions.length);
+
+  return (
+    <KeyboardAvoidingView
+      style={[styles.flex, { backgroundColor: TERM.bg }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <View style={styles.termStatus}>
+        <View style={styles.termStatusMain}>
+          <Text numberOfLines={1} style={styles.termStatusTitle}>
+            {active.agent}
+            {active.project ? ` · ${active.project}` : ''}
+            {baseTokens + usage.input + usage.output > 0
+              ? ` · ${formatTokens(baseTokens + usage.input + usage.output)} tok`
+              : ''}
+            {rate > 0 ? ` · ${rate} tok/s` : ''}
+          </Text>
+          <Text numberOfLines={1} style={styles.termStatusSub}>
+            {active.cwd || activeTitle}
+          </Text>
+        </View>
+        {busy ? (
+          <View style={styles.termBusy}>
+            <ActivityIndicator
+              size="small"
+              color={TERM.green}
+              style={{ transform: [{ scale: 0.55 }], marginRight: -4 }}
+            />
+            <Text style={{ color: TERM.green, fontSize: 10, fontWeight: '700' }}>回复中</Text>
+          </View>
+        ) : null}
+        <Pressable
+          onPress={() => void restartSession()}
+          hitSlop={8}
+          accessibilityLabel="重启会话"
+          style={styles.termFileBtn}
+        >
+          <Ionicons name="refresh-outline" size={15} color={TERM.text2} />
+        </Pressable>
+        <Pressable
+          onPress={() => setFilesOpen(true)}
+          hitSlop={8}
+          accessibilityLabel="打开文件附件面板"
+          style={styles.termFileBtn}
+        >
+          <Ionicons name="folder-open-outline" size={16} color={TERM.text2} />
+          {artifacts.length > 0 ? (
+            <Text style={{ color: TERM.green, fontSize: 9.5, fontWeight: '700' }}>
+              {artifacts.length}
+            </Text>
+          ) : null}
+        </Pressable>
+      </View>
+
+      <FlatList
+        ref={scrollRef}
+        data={messages}
+        extraData={`${mode}:${busy}:${lastUserText}`}
+        keyExtractor={(item, index) => `${item.role}-${index}`}
+        renderItem={({ item, index }) => (
