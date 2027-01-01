@@ -1039,6 +1039,116 @@ fn claude_native_calls(
     ordered
 }
 
+fn ms_epoch_to_iso(ms: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn native_ledger_call(
+    timestamp: String,
+    agent_id: &str,
+    agent: &str,
+    project: &str,
+    project_id: &str,
+    model: String,
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+    tokens: i64,
+    session_id: &str,
+) -> LedgerCall {
+    LedgerCall {
+        timestamp,
+        source: "native".into(),
+        agent_id: agent_id.to_string(),
+        agent: agent.to_string(),
+        project: project.to_string(),
+        project_id: project_id.to_string(),
+        model,
+        provider: agent.to_string(),
+        input,
+        output,
+        cache_read,
+        cache_write,
+        tokens,
+        observed: true,
+        estimated: false,
+        calls: 1,
+        latency_ms: 0,
+        duration_ms: 0,
+        session_id: session_id.to_string(),
+    }
+}
+
+/// Qwen Code 把每次模型调用写到 `~/.qwen/usage/token-usage-YYYY-MM.jsonl`：
+/// 每条记录带 sessionId / model / inputTokens / outputTokens / timestamp，
+/// 这里按会话归组，交给账本挂到对应会话与项目上。
+fn qwen_native_calls() -> HashMap<String, Vec<LedgerCall>> {
+    let mut out: HashMap<String, Vec<LedgerCall>> = HashMap::new();
+    let dir = paths::home().join(".qwen").join("usage");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return out;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("jsonl"))
+                .unwrap_or(false)
+        })
+        .collect();
+    files.sort();
+    for file in files {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        for line in text.lines() {
+            if !line.contains("inputTokens") {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let pick = |key: &str| value.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
+            let input = pick("inputTokens");
+            let output = pick("outputTokens");
+            let tokens = pick("totalTokens").max(input + output);
+            if tokens <= 0 {
+                continue;
+            }
+            let session_id = value
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let timestamp = value
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let model = value
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("未记录模型")
+                .to_string();
+            let call = native_ledger_call(
+                timestamp,
+                "qwen-code",
+                "Qwen Code",
+                "",
+                "",
+                model,
+                input,
+                output,
+                pick("cachedTokens"),
+                0,
 fn estimate_text_tokens(text: &str) -> i64 {
     let mut cjk = 0f64;
     let mut other = 0f64;
