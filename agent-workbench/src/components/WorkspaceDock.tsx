@@ -108,3 +108,113 @@ export function WorkspaceDock({
   }, [open, load]);
 
   // 任一端开始/结束回复、或会话版本变化时，列表里的排序和运行状态跟着更新。
+  const runKey = (snapshot.chatRuns ?? []).map((run) => run.runId).join(",");
+  useEffect(() => {
+    if (open) void load();
+  }, [open, runKey, snapshot.chatRevision, load]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPanel(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, setPanel]);
+
+  const runningKeys = useMemo(
+    () => new Set((snapshot.chatRuns ?? []).map((run) => `${run.agentId}:${run.sessionId}`)),
+    [snapshot.chatRuns],
+  );
+
+  const items = useMemo(() => {
+    const meta = snapshot.chatSessionMeta ?? {};
+    return sessions
+      .filter((session) => session.id && (session.messageCount > 0 || session.source))
+      .filter((session) => !meta[`${session.agentId}|${session.id}`]?.hidden)
+      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))
+      .slice(0, 16);
+  }, [sessions, snapshot.chatSessionMeta]);
+
+  const titleOf = (session: AgentSession) =>
+    snapshot.chatSessionMeta?.[`${session.agentId}|${session.id}`]?.alias?.trim() ||
+    prettyTitle(session.title);
+
+  return (
+    <div className="ws-dock">
+      {open ? (
+        <section className="ws-dock-panel" aria-label="Agent 对话列表" ref={panelRef}>
+          <header className="ws-dock-head">
+            <strong>Agent 对话</strong>
+            <div className="ws-dock-head-actions">
+              <button
+                type="button"
+                className="ws-dock-icon"
+                title="新建对话标签"
+                aria-label="新建对话标签"
+                onClick={() => onOpenWorkspace(null, { newTab: true })}
+              >
+                <Plus size={14} />
+              </button>
+              <button
+                type="button"
+                className="ws-dock-icon"
+                title="打开完整工作台"
+                aria-label="打开完整工作台"
+                onClick={() => onOpenWorkspace(null)}
+              >
+                <Maximize2 size={12} />
+              </button>
+            </div>
+          </header>
+          <div className="ws-dock-list">
+            {loading && items.length === 0 ? (
+              <div className="ws-dock-empty">
+                <Loader2 size={13} className="spin" /> 正在读取对话…
+              </div>
+            ) : items.length === 0 ? (
+              <div className="ws-dock-empty">还没有对话，点右上角 + 开始。</div>
+            ) : (
+              items.map((session) => {
+                const key = `${session.agentId}:${session.id}`;
+                const running = runningKeys.has(key);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`ws-dock-item${running ? " is-running" : ""}`}
+                    title={`${titleOf(session)} · ${session.agent}`}
+                    onClick={() => onOpenWorkspace({ id: session.id, agentId: session.agentId })}
+                  >
+                    <AgentIcon id={session.agentId} name={session.agent} size={20} />
+                    <span className="ws-dock-item-main">
+                      <span className="ws-dock-item-title">{titleOf(session)}</span>
+                      <span className="ws-dock-item-sub">
+                        {session.agent} · {ago(session.updatedAt)}
+                      </span>
+                    </span>
+                    {running ? <i className="ws-dock-run" aria-label="回复中" /> : null}
+                  </button>
+                );
+              })
+            )}
+          </div>
+          <button
+            type="button"
+            className="ws-dock-all"
+            onClick={() => onOpenWorkspace(null)}
+          >
+            打开工作台查看全部 <ChevronDown size={12} style={{ transform: "rotate(180deg)" }} />
+          </button>
+        </section>
+      ) : null}
+
+      <div className="ws-dock-bar">
+        <button
+          type="button"
+          className={`ws-dock-btn${open ? " is-open" : ""}`}
+          onClick={() => setPanel(!open)}
+          aria-expanded={open}
+          title="Agent 工作台：展开或收起最近对话"
+        >
+          <span className="ws-logo" aria-hidden>
