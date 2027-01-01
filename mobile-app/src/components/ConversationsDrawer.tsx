@@ -293,43 +293,50 @@ export function ConversationsDrawer() {
         sessionId: target.id,
         alias: value,
       });
-      const key = metaKey(manage);
-      applyMetaResult(
-        result.items ?? {
-          ...sharedMeta,
-          [key]: result.meta,
-        },
-      );
-      setManage(null);
-      show(value ? '名称已保存，电脑端同步更新' : '已恢复默认名称', 'ok');
+      if (result.items) {
+        patchSnapshot((current) => ({ ...current, chatSessionMeta: result.items }));
+      } else if (result.meta) {
+        patchMeta(key, result.meta);
+      }
     } catch (e) {
-      show(e instanceof Error ? e.message : '保存失败，请稍后重试', 'error');
+      applyAlias(prevAlias);
+      patchMeta(key, prevMeta ?? null);
+      show(e instanceof Error ? e.message : '同步到电脑失败，已恢复原名', 'error');
     }
   };
 
+  /** 删除：先本地隐藏并关闭面板，再后台同步到电脑端，失败回滚。 */
   const hideManaged = async () => {
     if (!manage) return;
-    if (!api) {
-      show('还没有连接电脑，暂时无法同步删除', 'error');
-      return;
-    }
+    const target = manage.session;
+    const key = metaKey(target);
+    const prevMeta = sharedMeta[key];
+    const prevHidden = hidden;
+    const nextMeta: ChatSessionMeta = {
+      alias: prevMeta?.alias ?? alias[key] ?? '',
+      hidden: true,
+      updatedAt: new Date().toISOString(),
+    };
+    applyHidden([...new Set([...hidden, key])]);
+    patchMeta(key, nextMeta);
+    setManage(null);
+    show('已删除', 'ok');
+    if (!api) return;
     try {
       const result = await api.chatSetSessionMeta({
-        agentId: manage.agentId,
-        sessionId: manage.id,
+        agentId: target.agentId,
+        sessionId: target.id,
         hidden: true,
       });
-      const key = metaKey(manage);
-      applyMetaResult(
-        result.items ?? {
-          ...sharedMeta,
-          [key]: result.meta,
-        },
-      );
-      setManage(null);
-      show('已删除，电脑端和手机端同步移除', 'ok');
+      if (result.items) {
+        patchSnapshot((current) => ({ ...current, chatSessionMeta: result.items }));
+      } else if (result.meta) {
+        patchMeta(key, result.meta);
+      }
     } catch (e) {
-      show(e instanceof Error ? e.message : '删除失败，请稍后重试', 'error');
+      applyHidden(prevHidden);
+      patchMeta(key, prevMeta ?? null);
+      show(e instanceof Error ? e.message : '同步到电脑失败，已恢复', 'error');
     }
   };
 
@@ -416,10 +423,7 @@ export function ConversationsDrawer() {
                   <Pressable
                     key={`${session.agentId}-${session.id}`}
                     onPress={() => openSession(session)}
-                    onLongPress={() => {
-                      setManage(session);
-                      setManageName(titleOf(session));
-                    }}
+                    onLongPress={() => openRename(session)}
                     delayLongPress={320}
                     style={({ pressed }) => [
                       styles.row,
@@ -439,6 +443,24 @@ export function ConversationsDrawer() {
                         {session.messageCount > 0 ? ` · ${session.messageCount} 条` : ''}
                         {session.updatedAt ? ` · ${timeAgo(session.updatedAt)}` : ''}
                       </Text>
+                    </View>
+                    <View style={styles.rowActions}>
+                      <Pressable
+                        onPress={() => openRename(session)}
+                        hitSlop={8}
+                        accessibilityLabel="重命名"
+                        style={[styles.rowAction, { borderColor: palette.border }]}
+                      >
+                        <Ionicons name="pencil-outline" size={13} color={palette.muted} />
+                      </Pressable>
+                      <Pressable
+                        onPress={() => openDelete(session)}
+                        hitSlop={8}
+                        accessibilityLabel="删除"
+                        style={[styles.rowAction, { borderColor: palette.border }]}
+                      >
+                        <Ionicons name="trash-outline" size={13} color={palette.muted} />
+                      </Pressable>
                     </View>
                   </Pressable>
                 ))}
