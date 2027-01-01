@@ -954,6 +954,116 @@ fn estimate_session_calls(session: &crate::models::AgentSession) -> Option<(i64,
     use std::sync::{Mutex, OnceLock};
     type Entry = (u64, u64, Option<(i64, i64, usize)>);
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();
+    let path = std::path::Path::new(&session.source);
+    if session.source.is_empty() || !path.is_file() {
+        return None;
+    }
+    let Some((stamp, len)) = file_stamp(path) else {
+        return None;
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some((m, l, value)) = map.get(path) {
+            if *m == stamp && *l == len {
+                return *value;
+            }
+        }
+    }
+    let messages = crate::sessions::read_messages(session, 80);
+    let mut input = 0i64;
+    let mut output = 0i64;
+    for message in &messages {
+        let tokens = estimate_text_tokens(&message.text);
+        if message.role == "user" {
+            input += tokens;
+        } else {
+            output += tokens;
+        }
+    }
+    let value = if messages.is_empty() || input + output <= 0 {
+        None
+    } else {
+        Some((input, output, messages.len()))
+    };
+    if let Ok(mut map) = cache.lock() {
+        map.insert(path.to_path_buf(), (stamp, len, value));
+    }
+    value
+}
+
+fn ledger_date_key(timestamp: &str) -> String {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(timestamp) {
+        return dt
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d")
+            .to_string();
+    }
+    let head: String = timestamp.chars().take(10).collect();
+    if head.len() == 10 && head.chars().nth(4) == Some('-') && head.chars().nth(7) == Some('-') {
+        head
+    } else {
+        String::new()
+    }
+}
+
+fn push_source_unique(list: &mut Vec<String>, value: &str) {
+    if !value.is_empty() && !list.iter().any(|item| item == value) {
+        list.push(value.to_string());
+    }
+}
+
+/// 生成统一用量账本；15 秒内复用上次结果，避免手机轮询快照时重复解析日志。
+pub fn ledger() -> crate::models::UsageLedger {
+    use crate::models::*;
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<Option<(std::time::Instant, UsageLedger)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, value)) = guard.as_ref() {
+            if at.elapsed() < std::time::Duration::from_secs(15) {
+                return value.clone();
+            }
+        }
+    }
+
+    let mut all_calls: Vec<LedgerCall> = Vec::new();
+    // 1) 网关实测（llm-calls.jsonl）。
+    for call in load_calls_cached() {
+        let agent = display_agent(&call.agent);
+        let model = if call.model.trim().is_empty() || call.model == "unknown" {
+            "未知模型".to_string()
+        } else {
+            call.model.clone()
+        };
+        let tokens = call
+            .total_tokens
+            .max(call.input_tokens + call.output_tokens);
+        let observed = call.observed && !call.estimated;
+        all_calls.push(LedgerCall {
+            timestamp: call.timestamp.clone(),
+            source: "gateway".into(),
+            agent_id: agent_id_for_name(&agent),
+            agent,
+            project: if call.project.trim().is_empty() {
+                "未归属".to_string()
+            } else {
+                call.project.clone()
+            },
+            project_id: call.project_id.clone(),
+            model,
+            provider: call.provider.clone(),
+            input: call.input_tokens,
+            output: call.output_tokens,
+            cache_read: call.cache_read_tokens,
+            cache_write: call.cache_write_tokens,
+            tokens,
+            observed,
+            estimated: !observed,
+            calls: 1,
+            latency_ms: call.latency_ms as i64,
+            duration_ms: 0,
 #[cfg(test)]
 mod tests {
     use super::*;
