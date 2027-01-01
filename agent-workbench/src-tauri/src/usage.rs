@@ -15,6 +15,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -77,6 +78,90 @@ pub struct LlmCall {
 
 pub fn calls_file() -> PathBuf {
     paths::ledger_home().join("llm-calls.jsonl")
+}
+
+fn ledger_cache(
+) -> &'static std::sync::Mutex<Option<(std::time::Instant, crate::models::UsageLedger)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<(std::time::Instant, crate::models::UsageLedger)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 对话结束后立刻让下一次快照重算用量账本，而不是等 15 秒缓存过期。
+pub fn invalidate_ledger_cache() {
+    if let Ok(mut guard) = ledger_cache().lock() {
+        *guard = None;
+    }
+}
+
+/// 记录一次通过 Log Trace 对话页完成的回复用量。
+///
+/// Kimi / Qwen / 豆包 / MiniMax / Qoder / CodeBuddy / Trae CLI 等 ACP CLI
+/// 的会话文件里没有可解析的 usage，但它们在 ACP 响应里上报了本轮 token；
+/// 这里把它写进本地账本（source = "chat"），让所有对话页的消耗都进入统一统计。
+/// 已能从本地日志逐条解析的 CLI（Claude / Codex / Copilot / OpenCode / WorkBuddy）
+/// 跳过，避免重复计数。
+pub fn record_chat_run(
+    agent_id: &str,
+    cwd: &str,
+    session_id: &str,
+    run_id: &str,
+    model: &str,
+    input: i64,
+    output: i64,
+) {
+    if input <= 0 && output <= 0 {
+        return;
+    }
+    if matches!(
+        agent_id,
+        "claude-code" | "codex" | "opencode" | "copilot-cli" | "workbuddy" | "workbuddy-ai" | "cindy"
+    ) {
+        return;
+    }
+    let known = crate::projects::load_projects();
+    let (project, project_id) = match project_for_path(cwd, &known) {
+        Some(item) => (item.name.clone(), item.id.clone()),
+        None => {
+            let fallback = std::path::Path::new(cwd)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.trim().to_string())
+                .unwrap_or_default();
+            (
+                if fallback.is_empty() {
+                    "未归属".to_string()
+                } else {
+                    fallback
+                },
+                String::new(),
+            )
+        }
+    };
+    let mut call = new_call();
+    call.source = "chat".into();
+    call.agent = crate::detection::agent_name(agent_id);
+    call.provider = agent_id.to_string();
+    call.model = if model.trim().is_empty() {
+        "未记录模型".into()
+    } else {
+        model.trim().to_string()
+    };
+    call.project = project;
+    call.project_id = project_id;
+    call.run_id = if session_id.trim().is_empty() {
+        run_id.to_string()
+    } else {
+        format!("{session_id}:{run_id}")
+    };
+    call.input_tokens = input;
+    call.output_tokens = output;
+    call.total_tokens = input + output;
+    call.observed = true;
+    call.estimated = false;
+    append(&call);
+    invalidate_ledger_cache();
 }
 
 fn next_call_id() -> String {
@@ -244,8 +329,15 @@ pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
             ..Default::default()
         });
         let total = call.total_tokens.max(call.input_tokens + call.output_tokens);
+        // 对话页里 CLI 上报的用量（source = "chat"）计入原生日志实测，而不是网关。
+        let is_chat = call.source == "chat";
         entry.total_tokens += total;
-        entry.gateway_tokens += total;
+        if is_chat {
+            entry.native_tokens += total;
+            entry.native_calls += 1;
+        } else {
+            entry.gateway_tokens += total;
+        }
         entry.input_tokens += call.input_tokens;
         entry.output_tokens += call.output_tokens;
         entry.cache_read_tokens += call.cache_read_tokens;
@@ -267,14 +359,18 @@ pub fn summarize(calls: &[LlmCall]) -> Vec<ProjectUsage> {
         };
         if let Some(existing) = entry.agents.iter_mut().find(|a| a.agent == agent) {
             existing.tokens += total;
-            existing.gateway_tokens += total;
+            if is_chat {
+                existing.native_tokens += total;
+            } else {
+                existing.gateway_tokens += total;
+            }
             existing.calls += 1;
         } else {
             entry.agents.push(AgentUsage {
                 agent,
                 tokens: total,
-                gateway_tokens: total,
-                native_tokens: 0,
+                gateway_tokens: if is_chat { 0 } else { total },
+                native_tokens: if is_chat { total } else { 0 },
                 calls: 1,
             });
         }
@@ -1016,10 +1112,8 @@ fn push_source_unique(list: &mut Vec<String>, value: &str) {
 pub fn ledger() -> crate::models::UsageLedger {
     use crate::models::*;
     use std::collections::{BTreeMap, HashMap};
-    use std::sync::{Mutex, OnceLock};
 
-    static CACHE: OnceLock<Mutex<Option<(std::time::Instant, UsageLedger)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let cache = ledger_cache();
     if let Ok(guard) = cache.lock() {
         if let Some((at, value)) = guard.as_ref() {
             if at.elapsed() < std::time::Duration::from_secs(15) {
@@ -1029,7 +1123,7 @@ pub fn ledger() -> crate::models::UsageLedger {
     }
 
     let mut all_calls: Vec<LedgerCall> = Vec::new();
-    // 1) 网关实测（llm-calls.jsonl）。
+    // 1) 网关实测（llm-calls.jsonl）与对话页里 CLI 上报的用量（source = "chat"）。
     for call in load_calls_cached() {
         let agent = display_agent(&call.agent);
         let model = if call.model.trim().is_empty() || call.model == "unknown" {
