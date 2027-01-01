@@ -574,7 +574,14 @@ function ChatSessionPane({
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   // 输入框随内容长高，但最多 120，超出后在框内滚动，避免把对话顶走。
   const [inputHeight, setInputHeight] = useState(42);
-  const [attachments, setAttachments] = useState<{ name: string; path: string }[]>([]);
+  const [attachments, setAttachments] = useState<{ name: string; path: string }[]>(
+    () => readDraft(session.agentId, session.id)?.attachments ?? [],
+  );
+  const restoringDraftRef = useRef(false);
+  const inputValueRef = useRef(input);
+  inputValueRef.current = input;
+  const attachmentsValueRef = useRef(attachments);
+  attachmentsValueRef.current = attachments;
   // 用户上滑离开底部后，流式输出不再把列表拽回底部；打开长对话时先自动贴底。
   const atBottomRef = useRef(true);
   const initialPinRef = useRef(true);
@@ -587,13 +594,25 @@ function ChatSessionPane({
   const [artifactBusy, setArtifactBusy] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [downloading, setDownloading] = useState('');
-  const [modelInfo, setModelInfo] = useState<SessionModelInfo | null>(null);
+  const [modelInfo, setModelInfo] = useState<SessionModelInfo | null>(() =>
+    readModelInfoCache(session.agentId, session.id),
+  );
+  const modelInfoRef = useRef(modelInfo);
+  modelInfoRef.current = modelInfo;
+  // 乐观修改的序号：只有最后一次修改的响应才允许覆盖本地状态。
+  const modelSeqRef = useRef(0);
+  const dismissedPermissionRef = useRef('');
   const [modelOpen, setModelOpen] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
   const [modelError, setModelError] = useState('');
   const [modelQuery, setModelQuery] = useState('');
   const [modelSaving, setModelSaving] = useState('');
-  const [modelLabel, setModelLabel] = useState('');
+  const [modelLabel, setModelLabel] = useState(
+    () =>
+      readModelInfoCache(session.agentId, session.id)?.current ||
+      modelLabelCache.get(`${session.agentId}:${session.id}`) ||
+      '',
+  );
   const [optionSaving, setOptionSaving] = useState('');
   // 桌面端转来的工具审批 / Agent 提问（手机端也能直接点允许或选答案）。
   const [permission, setPermission] = useState<ChatPermissionRequest | null>(null);
@@ -642,6 +661,32 @@ function ChatSessionPane({
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
+
+  // 首次挂载：把本地保存的草稿读进来（如果用户还没开始输入）；之后输入/附件变化实时保存。
+  useEffect(() => {
+    let alive = true;
+    void loadDraftsFromStorage().then(() => {
+      if (!alive) return;
+      const draft = readDraft(session.agentId, session.id);
+      if (!draft) return;
+      if (inputValueRef.current || attachmentsValueRef.current.length > 0) return;
+      restoringDraftRef.current = true;
+      setInput(draft.input);
+      setAttachments(draft.attachments);
+      setTimeout(() => {
+        restoringDraftRef.current = false;
+      }, 0);
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.agentId, session.id]);
+
+  useEffect(() => {
+    if (restoringDraftRef.current) return;
+    saveDraft(session.agentId, session.id, input, attachments);
+  }, [input, attachments, session.agentId, session.id]);
 
   const activeMeta = active ? snapshot?.chatSessionMeta?.[`${active.agentId}|${active.id}`] : undefined;
   const activeTitle = active
@@ -729,9 +774,11 @@ function ChatSessionPane({
 
   useEffect(() => () => stopPolling(), [stopPolling]);
 
-  // 切换会话时重置模型选择器，并用缓存里的标签做初始显示。
+  // 切换会话时重置模型选择器，并先用本地缓存里的模型/参数做初始显示。
   useEffect(() => {
-    setModelInfo(null);
+    const cached = active ? readModelInfoCache(active.agentId, active.id) : null;
+    modelSeqRef.current += 1;
+    setModelInfo(cached);
     setModelOpen(false);
     setModelLoading(false);
     setModelError('');
@@ -739,6 +786,7 @@ function ChatSessionPane({
     setModelSaving('');
     setOptionSaving('');
     setPermission(null);
+    dismissedPermissionRef.current = '';
     setPermissionBusy('');
     permissionBusyRef.current = false;
     setQuestionPicked({});
@@ -748,8 +796,25 @@ function ChatSessionPane({
       return;
     }
     const sid = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
-    setModelLabel(modelLabelCache.get(`${active.agentId}:${sid}`) ?? '');
+    setModelLabel(cached?.current || modelLabelCache.get(`${active.agentId}:${sid}`) || '');
   }, [active?.id, active?.agentId]);
+
+  // 首次挂载：把落盘的模型/参数缓存读进内存，已有缓存时参数行直接可用。
+  useEffect(() => {
+    let alive = true;
+    void loadModelInfoCache().then(() => {
+      if (!alive) return;
+      const current = activeRef.current;
+      if (!current || modelInfoRef.current) return;
+      const cached = readModelInfoCache(current.agentId, current.id);
+      if (!cached) return;
+      setModelInfo(cached);
+      if (cached.current) setModelLabel(cached.current);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     setQuestionPicked({});
@@ -830,7 +895,8 @@ function ChatSessionPane({
       try {
         const cached = await readChatHistory(current.agentId, current.id);
         if (cancelled) return;
-        if (cached.length > 0) setMessages(cached);
+        // 同步内存缓存已经铺过就不重复覆盖。
+        if (cached.length > 0) setMessages((prev) => (prev.length > 0 ? prev : cached));
       } catch {
         // 缓存读不出来就等联网拉取。
       }
@@ -867,6 +933,8 @@ function ChatSessionPane({
       const relevantPermissions = pendingPermissions.filter((item) => {
         if (!currentActive || item.agentId !== currentActive.agentId) return false;
         if (item.sessionId && sidNow && item.sessionId !== sidNow) return false;
+        // 已经点过允许/拒绝的那一条：桌面端还没处理完时不要又弹回来。
+        if (item.permissionId === dismissedPermissionRef.current) return false;
         return true;
       });
       setPermission((prev) => {
@@ -955,9 +1023,12 @@ function ChatSessionPane({
             : undefined;
           // 重扫期间用户可能已经切到别的会话/新建了草稿，只替换仍停在原会话的界面。
           if (real && activeRef.current?.id === finishedDraftId) {
-            // 草稿阶段选过的模型标签迁到真实会话 id 下。
+            // 草稿阶段选过的模型标签与参数缓存迁到真实会话 id 下。
             const cached = modelLabelCache.get(`${real.agentId}:`);
             if (cached) modelLabelCache.set(`${real.agentId}:${real.id}`, cached);
+            if (modelInfoRef.current) {
+              saveModelInfoCache(real.agentId, real.id, modelInfoRef.current);
+            }
             activeRef.current = real;
             onSessionReplaced(real);
             reloadCanonical(real, text);
