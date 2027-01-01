@@ -336,6 +336,9 @@ pub struct UsageModelRow {
     pub calls: usize,
     pub agents: Vec<String>,
     pub sources: Vec<String>,
+    /// 该模型按天汇总的用量（只包含有消耗的日期，用于折线图）。
+    #[serde(default)]
+    pub daily: Vec<UsageDayRow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

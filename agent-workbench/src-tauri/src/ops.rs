@@ -516,6 +516,12 @@ pub fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// 手动退出（桌面组件电源按钮等）：有 Agent 正在运行时留在后台等任务跑完再退出。
+#[tauri::command]
+pub fn quit_gracefully(app: tauri::AppHandle) {
+    crate::request_quit(&app);
+}
+
 /// 读取公开仓库的最新 Release 并与当前版本比较。无需任何 Token，
 /// 也不会访问用户的私有仓库。
 #[tauri::command]

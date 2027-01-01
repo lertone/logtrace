@@ -174,38 +174,8 @@ pub fn run() {
                 workspace_watcher::start();
             }
             let config = ledger::load_config();
-            if config.gateway_enabled {
-                let _ = gateway::start(config.gateway_port);
-            }
-            // Older builds injected a bare gateway URL and lost each provider's
-            // path. Re-apply once with route ids so multi-provider setups keep
-            // their own upstreams.
-            let _ = gateway_hijack::migrate(config.gateway_port);
-            if config.companion_enabled {
-                let _ = companion::start(
-                    app.handle().clone(),
-                    config.companion_port,
-                    config.companion_lan,
-                );
-            }
-            if config.relay_enabled {
-                let _ = relay::start(&config);
-            }
-            // 公共中继：地址可以在设置里换成自定义域名（workers.dev 在部分地区被
-            // DNS 污染，手机端解析不到）；没填就用构建时注入的官方地址。
-            let relay_base = {
-                let custom = config.relay_remote_base.trim();
-                if custom.is_empty() {
-                    DEFAULT_RELAY_BASE.to_string()
-                } else {
-                    custom.trim_end_matches('/').to_string()
-                }
-            };
-            if config.companion_enabled && !relay_base.is_empty() {
-                if let Ok(url) = relay_remote::ensure_room(&relay_base) {
-                    let _ = relay_remote::start(&url);
-                }
-            }
+            let _ = config;
+            start_background_services(app.handle());
             // Some Windows setups report a larger logical monitor than the
             // physical work area (150% scaling), which pushes the bottom of
             // the sidebar off-screen. Fit the main window to 90% of the work
@@ -286,6 +256,7 @@ pub fn run() {
             ops::check_app_update,
             ops::install_app_update,
             ops::quit_app,
+            ops::quit_gracefully,
             official_relay::official_relay_available,
             official_relay::official_relay_enable,
             official_relay::official_relay_disable,
@@ -514,24 +485,22 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 托盘「退出 Log Trace」：桌面组件可见时只关闭工作台与托盘，让组件继续
-/// 贴边待命（进程保留，快照/速记后端继续可用）；组件隐藏时才真正退出。
+/// 托盘「退出 Log Trace」：没有运行中的 Agent 时立即完全退出进程（包括桌面组件）；
+/// 有 Agent 正在回复时由 request_quit 在后台等它们跑完再退出。
 fn quit_from_tray(app: &tauri::AppHandle) {
-    let widget_visible = app
-        .get_webview_window("widget")
-        .map(|win| win.is_visible().unwrap_or(false))
-        .unwrap_or(false);
-    if widget_visible {
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = main.hide();
-        }
-        let _ = app.remove_tray_by_id("logtrace-tray");
-    } else {
-        app.exit(0);
-    }
+    request_quit(app);
 }
 
 pub(crate) fn show_main_window(app: &tauri::AppHandle) {
+    // 用户又打开了窗口：取消「等任务跑完自动退出」的挂起退出。
+    let was_quitting = QUIT_WHEN_IDLE.swap(false, std::sync::atomic::Ordering::SeqCst);
+    if was_quitting {
+        // 挂起退出期间停掉了后台服务与桌面组件，取消退出时恢复。
+        start_background_services(app);
+        if let Some(widget) = app.get_webview_window("widget") {
+            let _ = widget.show();
+        }
+    }
     // 之前从托盘退出后只保留了桌面组件：再次打开工作台时把托盘一起恢复。
     let _ = setup_tray(app);
     if let Some(window) = app.get_webview_window("main") {
