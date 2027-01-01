@@ -62,6 +62,84 @@ export function TopBar({
   notifications?: AppNotification[];
   onOpenNotification?: (item: AppNotification) => void;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [widgetBusy, setWidgetBusy] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [seenAt, setSeenAt] = useState(() => {
+    try {
+      return localStorage.getItem("notif-seen-at.v1") || "";
+    } catch {
+      return "";
+    }
+  });
+  const notifList = [...(notifications ?? [])].reverse();
+  const unread = notifList.filter((item) => (item.createdAt || "") > seenAt).length;
+  const markSeen = () => {
+    const latest = notifList[0]?.createdAt || "";
+    if (latest && latest > seenAt) {
+      setSeenAt(latest);
+      try {
+        localStorage.setItem("notif-seen-at.v1", latest);
+      } catch {
+        // 本地偏好写不进去只影响红点，不影响跳转。
+      }
+    }
+  };
+  const toggleNotifs = () => {
+    setNotifOpen((value) => {
+      const next = !value;
+      if (next) {
+        markSeen();
+        setMenuOpen(false);
+      }
+      return next;
+    });
+  };
+  const notifTime = (iso?: string) => {
+    const date = new Date(iso ?? "");
+    if (Number.isNaN(date.getTime())) return "";
+    const now = new Date();
+    const sameDay =
+      date.getFullYear() === now.getFullYear() &&
+      date.getMonth() === now.getMonth() &&
+      date.getDate() === now.getDate();
+    const hh = String(date.getHours()).padStart(2, "0");
+    const mm = String(date.getMinutes()).padStart(2, "0");
+    return sameDay
+      ? `${hh}:${mm}`
+      : `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${hh}:${mm}`;
+  };
+
+  const setWidgetVisible = async (visible: boolean) => {
+    setWidgetBusy(true);
+    try {
+      await api.setWidgetVisible(visible);
+      onNotify?.("ok", visible ? "桌面组件已显示" : "桌面组件已隐藏");
+    } catch (e) {
+      onNotify?.("error", errText(e));
+    } finally {
+      setWidgetBusy(false);
+    }
+  };
+
+  const runCleanup = async () => {
+    if (cleaning) return;
+    setCleaning(true);
+    try {
+      const result = await api.cleanupDevArtifacts();
+      onNotify?.(
+        "ok",
+        result.freed > 0 ? `已清理，释放 ${fmtSize(result.freed)}` : "已清理，无缓存",
+      );
+    } catch (e) {
+      onNotify?.("error", errText(e));
+    } finally {
+      setCleaning(false);
+      setMenuOpen(false);
+    }
+  };
+
   return (
     <header className="topbar">
       {onToggleSidebar ? (
@@ -100,26 +178,14 @@ export function TopBar({
             <Search size={15} />
           </button>
         ) : null}
-        {onOpenWorkspace ? (
+        {onOpenAssistant ? (
           <button
-            className="btn ghost icon ws-topbar-btn"
-            onClick={onOpenWorkspace}
-            aria-label={
-              workspaceUnread > 0 ? `Agent 工作台，${workspaceUnread} 个未读会话` : "Agent 工作台"
-            }
-            title="Agent 工作台（Claude Code / Codex / OpenCode / Copilot / Gemini / Qwen / Cursor / Kimi / iFlow）"
+            className="btn ghost icon"
+            onClick={onOpenAssistant}
+            title="AI 助手"
+            aria-label="AI 助手"
           >
-            <span className="ws-logo" aria-hidden>
-              <i />
-              <i />
-              <i />
-              <i />
-            </span>
-            {workspaceUnread > 0 ? (
-              <span className="workspace-badge ws-topbar-badge">
-                {workspaceUnread > 99 ? "99+" : workspaceUnread}
-              </span>
-            ) : null}
+            <Sparkles size={15} />
           </button>
         ) : null}
         <button className="btn ghost icon" onClick={onRefresh} title="刷新快照">
