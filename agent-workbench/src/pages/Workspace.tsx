@@ -1090,28 +1090,75 @@ export function Workspace({
         </div>
       </aside>
 
-      <section className="workspace-main">
-        {active ? (
-          <SessionChat
-            key={sessionKey(active)}
-            session={active}
-            displayTitle={titleOf(active)}
-            inline
-            onClose={() => {
-              setActive(null);
-              void load(true);
+      <section className="workspace-main ws-main">
+        <div className="ws-tabs">
+          <div
+            className="ws-tabs-scroll"
+            role="tablist"
+            aria-label="已打开的对话标签页"
+            onWheel={(event) => {
+              // 鼠标滚轮竖向滚动时横向翻标签，和浏览器/终端一样。
+              const el = event.currentTarget;
+              if (el.scrollWidth > el.clientWidth) el.scrollLeft += event.deltaY;
             }}
-            onDone={(sessionId, agentId) => void handleDone(sessionId, agentId ?? active.agentId)}
-            notify={notify}
-            runs={snapshot.chatRuns ?? []}
-            chatRevision={snapshot.chatRevision}
-          />
-        ) : (
-          <div className="workspace-placeholder">
-            <p>从左侧选一个会话继续，或新建一个任务。</p>
-            <p className="workspace-placeholder-sub">
-              工作台把 CLI 会话收在一处：Claude Code、Codex、OpenCode、Copilot、Gemini、Qwen、Cursor、Kimi、iFlow、豆包、MiniMax、Qoder、CodeBuddy、Trae 等；点右上角「发现 CLI」可一键安装更多 Agent。
-            </p>
+          >
+            {tabs.map((tab) => {
+              const key = sessionKey(tab);
+              const isActive = key === activeKey;
+              const running = runningKeys.has(key);
+              const waiting = Boolean(waitingKeys[key]);
+              const unread = !isActive && isUnread(tab);
+              return (
+                <div
+                  key={key}
+                  role="tab"
+                  data-tab-key={key}
+                  aria-selected={isActive}
+                  tabIndex={0}
+                  className={`ws-tab${isActive ? " is-active" : ""}${running ? " is-running" : ""}${
+                    waiting ? " is-waiting" : ""
+                  }`}
+                  onClick={() => activateTab(tab)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      activateTab(tab);
+                    }
+                  }}
+                  onAuxClick={(event) => {
+                    if (event.button === 1) {
+                      event.preventDefault();
+                      closeTab(tab);
+                    }
+                  }}
+                  title={`${titleOf(tab)} · ${tab.agent}`}
+                >
+                  <span className="ws-tab-icon">
+                    <AgentIcon id={tab.agentId} name={tab.agent} size={15} />
+                  </span>
+                  <span className="ws-tab-title">{titleOf(tab)}</span>
+                  {running ? (
+                    <span className="ws-tab-run" aria-label="回复中" />
+                  ) : waiting ? (
+                    <span className="ws-tab-wait" aria-label="等你确认" />
+                  ) : unread ? (
+                    <span className="ws-tab-unread" aria-label="有新消息" />
+                  ) : null}
+                  <button
+                    type="button"
+                    className="ws-tab-close"
+                    aria-label="关闭标签页"
+                    title="关闭标签页 (Ctrl+W)"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      closeTab(tab);
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
