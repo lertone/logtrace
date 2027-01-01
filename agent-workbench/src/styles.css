@@ -11753,3 +11753,113 @@ body.widget-body::before {
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--t-border);
+  font-size: 10.5px;
+  color: var(--t-text-3);
+}
+.ws-newtab-foot > span {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.5;
+}
+.ws-link-btn {
+  flex: none;
+  color: var(--t-blue);
+  font-size: 11px;
+}
+.ws-link-btn:hover {
+  text-decoration: underline;
+}
+.ws-tabmenu {
+  width: 300px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.ws-tabmenu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: 7px;
+  color: var(--t-text-2);
+  font-size: 12px;
+  text-align: left;
+}
+.ws-tabmenu-item:hover {
+  background: var(--t-border);
+  color: var(--t-text-strong);
+}
+.ws-tabmenu-item.is-active {
+  background: var(--t-tab-active);
+  color: var(--t-text-strong);
+}
+.ws-tabmenu-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-tabmenu-item kbd,
+.ws-landing-keys kbd {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--t-text-3);
+  border: 1px solid var(--t-border-2);
+  border-radius: 4px;
+  padding: 1px 5px;
+  background: var(--t-panel-2);
+}
+.ws-landing {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  overflow-y: auto;
+}
+.ws-landing-inner {
+  width: min(720px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.ws-landing-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.ws-landing-brand strong {
+  display: block;
+  font-size: 17px;
+  color: var(--t-text-strong);
+  letter-spacing: 0.02em;
+}
+.ws-landing-brand span {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--t-text-3);
+}
+.ws-logo-xl {
+  width: 42px;
+  height: 42px;
+  gap: 4px;
+}
+.ws-logo-xl i {
+  border-radius: 3px;
+  background: var(--t-logo-dim);
+}
+.ws-logo-xl i:first-child {
+  background: var(--t-green);
+}
+.ws-landing-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--t-text-2);
+}
