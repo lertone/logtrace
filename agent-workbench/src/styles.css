@@ -11863,3 +11863,113 @@ body.widget-body::before {
   font-size: 12.5px;
   color: var(--t-text-2);
 }
+.ws-prompt-mark {
+  color: var(--t-green, #7ee787);
+  font-family: var(--mono);
+  font-weight: 700;
+}
+.ws-landing-agents {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+}
+.ws-landing-agent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--t-border);
+  background: var(--t-panel);
+  color: var(--t-text);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+.ws-landing-agent:hover {
+  border-color: var(--t-green);
+  background: var(--t-panel-2);
+  color: var(--t-text-strong);
+  transform: translateY(-1px);
+}
+.ws-landing-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 10.5px;
+  color: var(--t-text-3);
+}
+.ws-landing-keys span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ---------- 终端皮肤会话 ---------- */
+.chat-drawer.chat-term {
+  background: var(--t-bg, #0c0c0c);
+}
+.chat-term {
+  background: var(--t-bg, #0c0c0c);
+  color: var(--t-text, #d9d9d9);
+  font-family: var(--mono);
+}
+.chat-term .chat-head {
+  gap: 10px;
+  padding: 9px 16px;
+  background: var(--t-panel);
+  border-bottom: 1px solid var(--t-border, #262626);
+}
+.chat-term .chat-head-main strong {
+  color: var(--t-text, #d9d9d9);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.chat-term .chat-head-sub {
+  margin-top: 1px;
+  color: var(--t-text-3, #767676);
+  font-size: 10.5px;
+}
+.chat-term .chat-head .chip {
+  background: var(--t-panel-2);
+  border-color: var(--t-border, #262626);
+  color: var(--t-text-2, #a9a9a9);
+  font-family: var(--mono);
+}
+.chat-term .chat-head .chip.accent {
+  color: var(--t-amber, #e3b341);
+  border-color: rgba(227, 179, 65, 0.35);
+  background: rgba(227, 179, 65, 0.1);
+}
+.chat-term .icon-btn {
+  color: var(--t-text-2, #a9a9a9);
+}
+.chat-term .icon-btn:hover {
+  background: var(--t-panel-2);
+  color: var(--t-text-strong);
+}
+.chat-term .chat-body {
+  padding: 20px 24px 26px;
+  background: var(--t-bg, #0c0c0c);
+}
+.chat-term .chat-body-inner {
+  gap: 18px;
+  max-width: 920px;
+}
+.chat-term .chat-empty {
+  color: var(--t-text-3, #767676);
+  font-family: var(--mono);
+}
+.chat-term-welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 2px 4px;
+}
+.chat-term-logo {
+  display: inline-flex;
+}
+.chat-term-welcome-main {
+  display: flex;
