@@ -176,7 +176,14 @@ pub const AGENTS: &[AgentDef] = &[
     agent!(
         "antigravity", "Antigravity", "Google", "global", "ide",
         "Google Agent-first IDE，读取 AGENTS.md。",
-        &["~/.antigravity", "~/.gemini/antigravity"], &["antigravity"], "AGENTS.md", false
+        &[
+            "~/.antigravity",
+            "~/.gemini/antigravity",
+            "%LOCALAPPDATA%/Programs/Antigravity",
+        ],
+        &["antigravity"],
+        "AGENTS.md",
+        false
     ),
     agent!(
         "devin", "Devin", "Cognition", "global", "cloud",
@@ -333,11 +340,6 @@ pub const AGENTS: &[AgentDef] = &[
         "command-code", "Command Code", "Command", "global", "cli",
         "命令式编程 Agent，读取 AGENTS.md。",
         &["~/.command-code"], &["command-code"], "AGENTS.md", false
-    ),
-    agent!(
-        "omp", "omp", "omp", "global", "cli",
-        "开源终端 Agent，读取 AGENTS.md。",
-        &["~/.omp"], &["omp"], "AGENTS.md", false
     ),
     agent!(
         "omo", "OmO", "OmO", "global", "cli",
@@ -1222,7 +1224,20 @@ pub fn detect_all() -> Vec<DetectedAgent> {
                 .commands
                 .iter()
                 .find_map(|c| path_index.get(&c.to_lowercase()).cloned());
-            let installed = !evidence.is_empty() || command.is_some();
+            // 只有配置目录（例如别的工具顺手创建的 ~/.omp、~/.trae）不能说明真的装好了：
+            // 必须有可执行命令，或证据里出现真实的程序/快捷方式/安装目录，避免把残留目录
+            // 误报成已安装的 Agent。
+            let strong_evidence = evidence.iter().any(|path| {
+                let lower = path.to_lowercase();
+                lower.ends_with(".exe")
+                    || lower.ends_with(".lnk")
+                    || lower.ends_with(".cmd")
+                    || lower.ends_with(".bat")
+                    || lower.ends_with(".app")
+                    || lower.contains("programs")
+                    || lower.contains("program files")
+            });
+            let installed = command.is_some() || strong_evidence;
             DetectedAgent {
                 id: def.id.to_string(),
                 name: def.name.to_string(),
@@ -1305,6 +1320,38 @@ pub fn detect_all() -> Vec<DetectedAgent> {
             },
         });
     }
+    // 动态发现的应用如果和静态 Agent 指向同一个可执行文件或同名的已安装 Agent，
+    // 就不再重复列一个 found-* 条目（例如 TraeCode CN / WorkBuddyAI 重复项）。
+    let static_exes: Vec<String> = list
+        .iter()
+        .filter(|agent| !agent.id.starts_with("found-"))
+        .flat_map(|agent| agent.evidence.iter())
+        .map(|path| path.to_lowercase().replace('/', "\\"))
+        .filter(|path| path.ends_with(".exe"))
+        .collect();
+    let static_names: std::collections::HashSet<String> = list
+        .iter()
+        .filter(|agent| !agent.id.starts_with("found-"))
+        .map(|agent| normalize_name(&agent.name))
+        .collect();
+    list.retain(|agent| {
+        if !agent.id.starts_with("found-") {
+            return true;
+        }
+        if static_names.contains(&normalize_name(&agent.name)) {
+            return false;
+        }
+        !agent.evidence.iter().any(|path| {
+            let lower = path.to_lowercase().replace('/', "\\");
+            static_exes.iter().any(|exe| {
+                exe == &lower
+                    || exe
+                        .strip_prefix(&format!("{lower}\\"))
+                        .is_some()
+            })
+        })
+    });
+
     // User-declared profiles are first-class agents even when the static
     // registry and local app discovery do not know them. This is the escape
     // hatch for Agents that only exist on another machine.
