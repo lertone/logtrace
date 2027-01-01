@@ -218,3 +218,113 @@ const MessageBody = memo(function MessageBody({
  */
 const TOOL_NOISE_PATTERNS = [
   /^\s*\$\s/,
+  /^\s*X\s+(Shell|Search|Read|Write|Edit)/i,
+  /^\s*\/Search\b/,
+  /^\s*(Get-ChildItem|Set-Content|Add-Content|Remove-Item|Select-Object|Test-Path|New-Item)\b/,
+  /"type"\s*:\s*"agent_record"/,
+  /(Add-Content|LiteralPath|Select-Object|Get-ChildItem).*ledger\.jsonl/,
+  /^\s*Approval check\b/i,
+  /session so the user can approve/i,
+  /^\s*git (status|diff)\b/,
+  /^\s*\[(?:cli-chat|tool|debug)\]/i,
+  /^\s*\{"(?:type|sessionId|role|toolUseId|providerData)"\s*:/,
+  /^\s*\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/,
+];
+
+/** 去掉 ANSI 颜色码、回车覆盖与零宽控制字符，避免手机上出现乱码。 */
+function cleanMobileText(text: string): string {
+  return text
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001b\][^\u0007]*\u0007/g, '')
+    .replace(/\[\d{1,2}(?:;\d{1,2})*m/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** 把 CLI 回显的命令行/JSON 噪声折叠起来，默认只显示结论和真正的 AI 正文。 */
+function splitToolNoise(text: string): { visible: string; hidden: number } {
+  const cleanedInput = cleanMobileText(text);
+  if (!cleanedInput.includes('\n')) return { visible: cleanedInput, hidden: 0 };
+  const lines = cleanedInput.split('\n');
+  let hidden = 0;
+  const visible = lines.filter((line) => {
+    const noise = TOOL_NOISE_PATTERNS.some((pattern) => pattern.test(line));
+    if (noise) hidden += 1;
+    return !noise;
+  });
+  if (hidden === 0) return { visible: cleanedInput, hidden: 0 };
+  const cleaned = visible.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return { visible: cleaned, hidden };
+}
+
+/** 把底层模型的英文报错翻译成能看懂、能处理的中文提示。 */
+function friendlyChatError(raw: string): string {
+  if (/Exceeded limit on max bytes to request body|BadRequest\.TooLarge|16777216/i.test(raw)) {
+    return '这条会话的上下文太大了（历史消息、图片或工具输出累计超过模型 16MB 的请求体上限），模型服务拒绝了本次请求。请新建对话或切换模型后重试。';
+  }
+  if (/insufficient balance|余额不足|\(1008\)/i.test(raw)) {
+    return `账号余额不足：${raw}\n请充值或在 CLI 里切换模型供应商。`;
+  }
+  if (/Authentication required|auth_required|not logged in|未登录|请先登录|Unauthorized|401/i.test(raw)) {
+    return `这个 CLI 尚未登录或登录已过期：${raw}\n请先在电脑端终端登录后重试。`;
+  }
+  return cleanMobileText(raw);
+}
+
+const ChatMessageRow = memo(function ChatMessageRow({
+  message,
+  agentId,
+  agent,
+  cwd,
+  onCopy,
+  onArtifact,
+  onRetry,
+  canRetry = false,
+  onEdit,
+  theme,
+}: {
+  message: ChatMessage;
+  agentId?: string;
+  agent: string;
+  cwd: string;
+  onCopy: (text: string) => void;
+  onArtifact: (name: string, path: string) => void;
+  onRetry?: () => void;
+  canRetry?: boolean;
+  /** 用户消息：把正文放回输入框修改后重发。 */
+  onEdit?: (text: string) => void;
+  /** 主题标识：变化时强制 memo 组件重绘，让颜色跟随明暗主题。 */
+  theme?: string;
+}) {
+  void theme;
+  const isUser = message.role === 'user';
+  const cleanText = useMemo(() => cleanMobileText(message.text), [message.text]);
+  const artifacts = isUser ? [] : extractArtifacts(cleanText, cwd);
+  const [raw, setRaw] = useState(false);
+  const noise = useMemo(
+    () => (isUser ? { visible: cleanText, hidden: 0 } : splitToolNoise(cleanText)),
+    [isUser, cleanText],
+  );
+  const shown = raw ? cleanText : noise.visible;
+  const time = fmtMsgTime(message.at);
+
+  if (isUser) {
+    // 终端提示符风格：绿色 ❯ + 左侧色条 + 淡色底块，和 Agent 回复一眼区分。
+    return (
+      <View style={styles.termUserRow}>
+        <Text style={styles.termPrompt}>❯</Text>
+        <View style={styles.termUserBody}>
+          <View style={styles.termUserHead}>
+            {time ? <Text style={styles.termTime}>{time}</Text> : null}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginLeft: 'auto' }}>
+              <Pressable onPress={() => onCopy(cleanText)} hitSlop={8} accessibilityLabel="复制这条消息">
+                <Ionicons name="copy-outline" size={12} color={TERM.text3} />
+              </Pressable>
+              {onEdit ? (
+                <Pressable onPress={() => onEdit(message.text)} hitSlop={8}>
+                  <Text style={{ color: TERM.green, fontSize: 10, fontWeight: '700' }}>
+                    重新编辑
+                  </Text>
