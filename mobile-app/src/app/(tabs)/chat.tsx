@@ -2528,3 +2528,113 @@ export default function ChatScreen() {
     [snapshot?.chatRuns],
   );
 
+  const chatAgents = useMemo(() => {
+    const installed = new Set(
+      (snapshot?.agents ?? []).filter((agent) => agent.installed).map((agent) => agent.id),
+    );
+    const list = CHAT_AGENTS.filter((agent) => installed.has(agent.id));
+    return list.length > 0 ? list : CHAT_AGENTS.slice(0, 8);
+  }, [snapshot?.agents]);
+
+  const groupedSessions = useMemo(() => {
+    const filtered = sessions
+      .filter(
+        (session) =>
+          session.id.startsWith('draft-') || session.messageCount > 0 || session.source,
+      )
+      .filter(
+        (session) => !snapshot?.chatSessionMeta?.[`${session.agentId}|${session.id}`]?.hidden,
+      )
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    const map = new Map<string, AgentSession[]>();
+    for (const session of filtered) {
+      const key = session.project?.trim() || '通用对话';
+      const list = map.get(key) ?? [];
+      list.push(session);
+      map.set(key, list);
+    }
+    return [...map.entries()].map(([project, items]) => ({ project, items }));
+  }, [sessions, snapshot?.chatSessionMeta]);
+
+  const titleOf = (session: AgentSession) =>
+    snapshot?.chatSessionMeta?.[`${session.agentId}|${session.id}`]?.alias?.trim() ||
+    prettySessionTitle(session.title);
+
+  // 双指外扩隐藏底部导航栏，双指内缩恢复，给对话让出更多纵向空间。
+  const hideNav = useCallback((hidden: boolean) => {
+    setChatNavHidden(hidden);
+  }, []);
+  const pinchGesture = useMemo(
+    () =>
+      Gesture.Pinch().onEnd((event) => {
+        'worklet';
+        if (event.scale > 1.15) runOnJS(hideNav)(true);
+        else if (event.scale < 0.87) runOnJS(hideNav)(false);
+      }),
+    [hideNav],
+  );
+
+  return (
+    <GestureDetector gesture={pinchGesture}>
+    <View style={[styles.termShell, { paddingTop: insets.top, backgroundColor: TERM.bg }]}>
+      <View style={styles.termTabBar}>
+        <ScrollView
+          ref={tabScrollRef}
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.termTabScroll}
+          keyboardShouldPersistTaps="handled"
+        >
+          {tabs.length === 0 ? (
+            <View style={styles.termTabBrand}>
+              <Text style={styles.termTabBrandMark}>❯_</Text>
+              <Text style={styles.termTabBrandText}>Agent 终端</Text>
+            </View>
+          ) : (
+            tabs.map((tab, index) => {
+              const focused = index === activeIndex;
+              const running =
+                Boolean(busyTabs[tab.tabId]) ||
+                runningKeys.has(`${tab.session.agentId}:${tab.session.id}`);
+              const isWaiting = Boolean(waiting[tab.tabId]);
+              return (
+                <Pressable
+                  key={tab.tabId}
+                  onPress={() => goTo(index)}
+                  onLayout={(event) => {
+                    tabLayoutsRef.current[tab.tabId] = {
+                      x: event.nativeEvent.layout.x,
+                      width: event.nativeEvent.layout.width,
+                    };
+                  }}
+                  style={[styles.termTab, focused && styles.termTabActive]}
+                >
+                  <AgentBadge id={tab.session.agentId} name={tab.session.agent} size={15} />
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.termTabTitle,
+                      { color: focused ? TERM.textBright : TERM.text2 },
+                    ]}
+                  >
+                    {titleOf(tab.session)}
+                  </Text>
+                  {running ? (
+                    <ActivityIndicator
+                      size="small"
+                      color={TERM.green}
+                      style={{ transform: [{ scale: 0.55 }], marginHorizontal: -5 }}
+                    />
+                  ) : isWaiting ? (
+                    <View style={styles.termTabWaitDot} />
+                  ) : null}
+                  <Pressable
+                    hitSlop={8}
+                    onPress={() => closeTab(tab.tabId)}
+                    style={styles.termTabClose}
+                    accessibilityLabel="关闭标签页"
+                  >
+                    <Ionicons name="close" size={12} color={focused ? TERM.text2 : TERM.text3} />
+                  </Pressable>
+                </Pressable>
