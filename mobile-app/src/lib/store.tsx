@@ -305,6 +305,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const pendingRef = useRef<PendingAction[]>([]);
   const flushing = useRef(false);
   const onlineRef = useRef(false);
+  const widgetFingerprintRef = useRef('');
+  const captureProjectsKeyRef = useRef('');
   const [flushTick, setFlushTick] = useState(0);
 
   useEffect(() => {
@@ -527,45 +529,55 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   // Keep the Android home-screen widget fed with the latest snapshot.
+  // 快照在回复过程中会频繁变化：防抖 + 内容指纹去重，避免每次都重绘桌面组件拖慢 JS 线程。
   useEffect(() => {
     if (!snapshot || Platform.OS !== 'android') return;
     let alive = true;
-    (async () => {
-      try {
-        const { buildWidgetData, writeWidgetData, WIDGET_NAME } = await import('../widget/data');
-        const tab = (await AsyncStorage.getItem(WIDGET_TAB_KEY)) === 'todos' ? 'todos' : 'notes';
-        const data = buildWidgetData(snapshot, pending.length, tab);
-        await writeWidgetData(data);
-        if (!alive) return;
-        const { requestWidgetUpdate } = await import('react-native-android-widget');
-        const { LogTraceWidget } = await import('../widget/LogTraceWidget');
-        await requestWidgetUpdate({
-          widgetName: WIDGET_NAME,
-          renderWidget: (info) => (
-            <LogTraceWidget data={data} width={info.width} height={info.height} />
-          ),
-        });
-      } catch {
-        // The widget is optional; a failure must never break syncing.
-      }
-    })();
+    const timer = setTimeout(() => {
+      (async () => {
+        try {
+          const { buildWidgetData, writeWidgetData, WIDGET_NAME } = await import('../widget/data');
+          const tab = (await AsyncStorage.getItem(WIDGET_TAB_KEY)) === 'todos' ? 'todos' : 'notes';
+          const data = buildWidgetData(snapshot, pending.length, tab);
+          const fingerprint = JSON.stringify({ ...data, updatedAt: 0 });
+          if (fingerprint === widgetFingerprintRef.current) return;
+          widgetFingerprintRef.current = fingerprint;
+          await writeWidgetData(data);
+          if (!alive) return;
+          const { requestWidgetUpdate } = await import('react-native-android-widget');
+          const { LogTraceWidget } = await import('../widget/LogTraceWidget');
+          await requestWidgetUpdate({
+            widgetName: WIDGET_NAME,
+            renderWidget: (info) => (
+              <LogTraceWidget data={data} width={info.width} height={info.height} />
+            ),
+          });
+        } catch {
+          // The widget is optional; a failure must never break syncing.
+        }
+      })();
+    }, 900);
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
   }, [snapshot, pending.length]);
 
   // 组件原生「+」弹窗读取这份项目列表；alias 优先，方便快速选项目。
   useEffect(() => {
     if (!snapshot || Platform.OS !== 'android') return;
+    const list = snapshot.projects.map((project) => ({
+      id: project.id,
+      label: project.alias || project.name,
+    }));
+    const key = JSON.stringify(list);
+    if (key === captureProjectsKeyRef.current) return;
+    captureProjectsKeyRef.current = key;
     (async () => {
       try {
         const { File, Paths } = await import('expo-file-system');
-        const list = snapshot.projects.map((project) => ({
-          id: project.id,
-          label: project.alias || project.name,
-        }));
         const file = new File(Paths.document, 'quick-capture-projects.json');
-        file.write(JSON.stringify(list));
+        file.write(key);
       } catch {
         // 组件弹窗是可选能力，写文件失败不影响主流程。
       }
@@ -1204,8 +1216,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const value: AppContextValue = {
-    session,
+  const value = useMemo<AppContextValue>(
+    () => ({
+      session,
     api,
     snapshot,
     palette,
@@ -1240,7 +1253,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
     updateError,
     checkUpdate,
     installUpdate,
-  };
+    }),
+    [
+      session,
+      api,
+      snapshot,
+      palette,
+      mode,
+      appearance,
+      loading,
+      syncing,
+      online,
+      error,
+      lastSync,
+      activeUrl,
+      pending,
+      hosts,
+      activeHostId,
+      switchHost,
+      updateHost,
+      removeHost,
+      setAppearance,
+      pair,
+      refresh,
+      act,
+      queueAction,
+      discardPending,
+      chatRecent,
+      markChatRecent,
+      patchSnapshot,
+      disconnect,
+      updateInfo,
+      updateChecking,
+      updateProgress,
+      updateInstalling,
+      updateError,
+      checkUpdate,
+      installUpdate,
+    ],
+  );
 
   return (
     <AppearanceContext.Provider value={appearance}>
