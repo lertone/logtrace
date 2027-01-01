@@ -1047,37 +1047,56 @@ function ChatSessionPane({
 
   // 当前标签第一次激活时再向电脑拉最新历史；后台标签只用本机缓存，
   // 打开对话时不再同时向电脑请求多个会话（豆包等 ACP 会话尤其慢）。
+  // 网络抖动先静默重试，多次失败才显示可点击的「重试」提示，不再甩一大段红色报错。
+  const remoteLoadSeqRef = useRef(0);
+  const loadRemoteHistory = useCallback(
+    (current: AgentSession, attempt = 0) => {
+      if (!api || !current.source) return;
+      const seq = ++remoteLoadSeqRef.current;
+      const alive = () => mountedRef.current && remoteLoadSeqRef.current === seq;
+      (async () => {
+        try {
+          const list = await api.sessionMessages(current.agentId, current.id, current.source, 300);
+          if (!alive()) return;
+          if (list.length > 0) {
+            setMessages(list);
+            void writeChatHistory(current.agentId, current.id, list);
+          }
+          setError((prev) => (prev.startsWith('消息同步失败') ? '' : prev));
+          const run = runningRef.current.get(`${current.agentId}:${current.id}`);
+          if (run) {
+            activePromptRef.current = run.prompt?.trim() ?? '';
+            runRef.current = { runId: run.runId, since: 0 };
+            startedRef.current = Date.now();
+            if (run.text) {
+              streamRef.current = run.text;
+              setStreamText(run.text);
+            }
+            setBusy(true);
+            timerRef.current = setTimeout(() => void poll(), 40);
+          }
+        } catch {
+          if (!alive()) return;
+          if (attempt < 2) {
+            setTimeout(() => {
+              if (alive()) loadRemoteHistory(current, attempt + 1);
+            }, 1500 * (attempt + 1));
+            return;
+          }
+          setError('消息同步失败，点此重试');
+        }
+      })();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [api],
+  );
+
   useEffect(() => {
     if (!isActive || !api || !session.source || remoteLoadedRef.current) return;
     remoteLoadedRef.current = true;
-    const current = session;
-    (async () => {
-      try {
-        const list = await api.sessionMessages(current.agentId, current.id, current.source, 300);
-        if (!mountedRef.current) return;
-        if (list.length > 0) {
-          setMessages(list);
-          void writeChatHistory(current.agentId, current.id, list);
-        }
-        const run = runningRef.current.get(`${current.agentId}:${current.id}`);
-        if (run) {
-          activePromptRef.current = run.prompt?.trim() ?? '';
-          runRef.current = { runId: run.runId, since: 0 };
-          startedRef.current = Date.now();
-          if (run.text) {
-            streamRef.current = run.text;
-            setStreamText(run.text);
-          }
-          setBusy(true);
-          timerRef.current = setTimeout(() => void poll(), 40);
-        }
-      } catch (e) {
-        if (!mountedRef.current) return;
-        setError(e instanceof Error ? e.message : String(e));
-      }
-    })();
+    loadRemoteHistory(activeRef.current ?? session);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isActive, api, session.agentId, session.id, session.source]);
+  }, [isActive, api, session.agentId, session.id, session.source, loadRemoteHistory]);
 
   // 回到前台：另一台设备可能在后台期间发了消息或完成了回复，
   // 只重读当前正在看的会话，后台标签不跟着发请求。
@@ -1129,6 +1148,7 @@ function ChatSessionPane({
     if (fromComposer) {
       setInput('');
       setAttachments([]);
+      saveDraft(active.agentId, active.id, '', []);
     }
     setBusy(true);
     streamRef.current = '';
@@ -1314,10 +1334,11 @@ function ChatSessionPane({
   }, [busy]);
   useEffect(() => () => onBusyChangeRef.current(false), []);
 
-  /// 模型列表按需读取：点开选择面板时才向桌面端请求（可能拉起常驻会话）。
-  const loadModels = async () => {
+  /// 模型列表按需读取：先用本地缓存立即渲染，再后台向桌面端拉最新（可能拉起常驻会话）。
+  const loadModels = async (silent = false) => {
     if (!api || !active) return;
-    setModelLoading(true);
+    const seq = modelSeqRef.current;
+    if (!modelInfoRef.current && !silent) setModelLoading(true);
     setModelError('');
     try {
       const info = await api.chatModels({
@@ -1325,6 +1346,9 @@ function ChatSessionPane({
         sessionId: sessionIdRef.current,
         cwd: active.cwd,
       });
+      // 读取期间用户已经改过模型/开关：不要用旧结果盖掉本地的乐观状态（也不要覆盖缓存）。
+      if (modelSeqRef.current !== seq) return;
+      saveModelInfoCache(active.agentId, sessionIdRef.current || active.id, info);
       setModelInfo(info);
       if (info.current) {
         const sid = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
@@ -1332,7 +1356,7 @@ function ChatSessionPane({
         setModelLabel(info.current);
       }
     } catch (e) {
-      setModelError(e instanceof Error ? e.message : String(e));
+      if (!modelInfoRef.current) setModelError(e instanceof Error ? e.message : String(e));
     } finally {
       setModelLoading(false);
     }
@@ -1343,16 +1367,25 @@ function ChatSessionPane({
     setModelQuery('');
     setModelError('');
     setModelOpen(true);
-    void loadModels();
+    // 有缓存就秒开面板，刷新放后台；没有缓存才显示加载中。
+    const cached = modelInfoRef.current ?? readModelInfoCache(active.agentId, active.id);
+    if (cached) {
+      if (!modelInfoRef.current) setModelInfo(cached);
+      setModelLoading(false);
+      void loadModels(true);
+    } else {
+      void loadModels();
+    }
   };
 
   // 不再在打开标签时自动拉起 CLI 探测模型：多标签分页会同时挂载多个会话，
   // 豆包等 ACP CLI 每次握手都要数秒，反复探测会把桌面端拖到「未响应」。
-  // 参数胶囊先用缓存标签显示，点开模型面板时才真正读取。
+  // 参数胶囊先用本地缓存显示，点开模型面板时才真正读取。
 
   const pickModel = async (value: string) => {
-    if (!api || !active || !modelInfo || modelSaving) return;
-    if (value === modelInfo.selected) {
+    const current = modelInfoRef.current;
+    if (!api || !active || !current || busy) return;
+    if (value === current.selected) {
       setModelOpen(false);
       return;
     }
