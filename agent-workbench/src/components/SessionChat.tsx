@@ -1593,11 +1593,28 @@ export function SessionChat({
               <Loader2 size={16} className="spin" /> 正在读取会话记录…
             </div>
           ) : history.length === 0 && !streamText && !thinking ? (
-            <div className="chat-empty">
-              {session.agentId === "codex"
-                ? "Codex 的历史记录暂不可读，但可以直接发消息续聊。"
-                : "这个会话还没有可显示的消息，发一句试试。"}
-            </div>
+            terminal ? (
+              <div className="chat-term-welcome">
+                <div className="chat-term-logo">
+                  <AgentIcon id={session.agentId} name={session.agent} size={56} />
+                </div>
+                <div className="chat-term-welcome-main">
+                  <strong>{session.agent}</strong>
+                  <span>{modelInfo?.current || modelLabel || "CLI 对话"}</span>
+                  <span>{session.cwd || "用户主目录"}</span>
+                </div>
+                <div className="chat-term-welcome-hint">
+                  <span className="ws-prompt-mark">❯</span>{" "}
+                  输入消息开始对话 · Enter 发送 · Shift+Enter 换行 · 可直接粘贴截图或拖入文件
+                </div>
+              </div>
+            ) : (
+              <div className="chat-empty">
+                {session.agentId === "codex"
+                  ? "Codex 的历史记录暂不可读，但可以直接发消息续聊。"
+                  : "这个会话还没有可显示的消息，发一句试试。"}
+              </div>
+            )
           ) : (
             <>
               {visibleStart > 0 ? (
@@ -1609,16 +1626,30 @@ export function SessionChat({
                   加载更早消息（还有 {visibleStart} 条）
                 </button>
               ) : null}
-              {visibleHistory.map((message, index) => (
-                <ChatHistoryRow
-                  key={`${message.role}-${visibleStart + index}`}
-                  message={message}
-                  agentId={session.agentId}
-                  agent={session.agent}
-                  cwd={session.cwd}
-                  notify={notify}
-                />
-              ))}
+              {visibleHistory.map((message, index) => {
+                const isLastAssistant =
+                  message.role === "assistant" && index === visibleHistory.length - 1;
+                return (
+                  <ChatHistoryRow
+                    key={`${message.role}-${visibleStart + index}`}
+                    message={message}
+                    agentId={session.agentId}
+                    agent={session.agent}
+                    cwd={session.cwd}
+                    notify={notify}
+                    onEdit={editMessage}
+                    onResend={resendMessage}
+                    onRetry={retryLast}
+                    canRetry={
+                      isLastAssistant &&
+                      !busy &&
+                      !thinking &&
+                      !showRemotePrompt &&
+                      Boolean(lastUserText)
+                    }
+                  />
+                );
+              })}
             </>
           )}
 
@@ -1682,10 +1713,19 @@ export function SessionChat({
                     <button
                       key={path}
                       className="chat-artifact"
-                      title="单击打开所在文件夹"
+                      title={`双击直接打开 ${fileBaseName(path)}；单击复制路径`}
                       onClick={() =>
+                        void copyText(path).then((ok) =>
+                          notify(
+                            ok ? "ok" : "error",
+                            ok ? `已复制路径：${fileBaseName(path)}` : "复制失败，请重试",
+                          ),
+                        )
+                      }
+                      onDoubleClick={() =>
                         void api
-                          .openPath(fileParent(path))
+                          .openFile(path)
+                          .then(() => notify("ok", `已打开 ${fileBaseName(path)}`))
                           .catch((e) => notify("error", errText(e)))
                       }
                     >
