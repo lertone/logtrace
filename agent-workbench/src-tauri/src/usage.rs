@@ -476,6 +476,77 @@ pub fn recent_calls(limit: usize) -> Vec<LlmCall> {
     calls
 }
 
+/// Token totals grouped by model/provider across every recorded call, so the
+/// usage page can show which model actually spent the tokens.
+pub fn model_summaries() -> Vec<crate::models::ModelUsage> {
+    let mut map: HashMap<(String, String), crate::models::ModelUsage> = HashMap::new();
+    for call in load_calls_cached() {
+        let raw_model = call.model.trim();
+        let model = if raw_model.is_empty() || raw_model == "unknown" {
+            "未知模型".to_string()
+        } else {
+            raw_model.to_string()
+        };
+        let provider = call.provider.trim().to_string();
+        let entry = map
+            .entry((provider.clone(), model.clone()))
+            .or_insert_with(|| crate::models::ModelUsage {
+                model,
+                provider,
+                ..Default::default()
+            });
+        let total = call.total_tokens.max(call.input_tokens + call.output_tokens);
+        entry.tokens += total;
+        entry.input_tokens += call.input_tokens;
+        entry.output_tokens += call.output_tokens;
+        entry.cache_read_tokens += call.cache_read_tokens;
+        entry.cache_write_tokens += call.cache_write_tokens;
+        entry.calls += 1;
+    }
+    let mut out: Vec<_> = map.into_values().collect();
+    out.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    out
+}
+
+/// Zero-filled daily token totals for the last `days` days (oldest first),
+/// used by the usage page's token heatmap.
+pub fn token_daily(days: i64) -> Vec<crate::models::UsagePoint> {
+    use std::collections::BTreeMap;
+
+    let days = days.clamp(1, 366);
+    let today = chrono::Local::now().date_naive();
+    let start = today - chrono::Duration::days(days - 1);
+    let mut by_day: BTreeMap<String, (i64, usize)> = BTreeMap::new();
+    for call in load_calls_cached() {
+        let Some(date) = call.timestamp.get(0..10) else {
+            continue;
+        };
+        let Ok(day) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
+            continue;
+        };
+        if day < start || day > today {
+            continue;
+        }
+        let total = call.total_tokens.max(call.input_tokens + call.output_tokens);
+        let slot = by_day.entry(date.to_string()).or_insert((0, 0));
+        slot.0 += total;
+        slot.1 += 1;
+    }
+    let mut out = Vec::with_capacity(days as usize);
+    let mut day = start;
+    while day <= today {
+        let key = day.format("%Y-%m-%d").to_string();
+        let (tokens, calls) = by_day.get(&key).copied().unwrap_or((0, 0));
+        out.push(crate::models::UsagePoint {
+            date: key,
+            tokens,
+            calls,
+        });
+        day += chrono::Duration::days(1);
+    }
+    out
+}
+
 /// Token totals per todo, using the `x-logtrace-todo` attribution header the
 /// launcher adds when it starts a supervised task. Requests without a todo id
 /// stay in the project-level totals only.
