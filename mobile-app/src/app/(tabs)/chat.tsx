@@ -2858,3 +2858,113 @@ export default function ChatScreen() {
               <Pressable
                 key={tab.tabId}
                 onPress={() => {
+                  setTabMenu(false);
+                  goTo(index);
+                }}
+                style={[
+                  styles.termSheetAgent,
+                  {
+                    width: '100%',
+                    borderColor: focused ? palette.accent : palette.border,
+                    backgroundColor: focused ? palette.accentSoft : palette.surface2,
+                  },
+                ]}
+              >
+                <AgentBadge id={tab.session.agentId} name={tab.session.agent} size={20} />
+                <Text
+                  numberOfLines={1}
+                  style={{ color: palette.text, fontSize: 12.5, fontWeight: '600', flex: 1 }}
+                >
+                  {titleOf(tab.session)}
+                </Text>
+                {running ? <ActivityIndicator size="small" color={palette.accent} /> : null}
+                <Pressable
+                  hitSlop={8}
+                  onPress={() => closeTab(tab.tabId)}
+                  accessibilityLabel="关闭标签页"
+                >
+                  <Ionicons name="close" size={14} color={palette.faint} />
+                </Pressable>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Sheet>
+    </View>
+    </GestureDetector>
+  );
+}
+
+const createStyles = (TERM: TermPalette) =>
+  StyleSheet.create({
+  flex: { flex: 1 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  hint: { fontSize: 11, paddingHorizontal: space.lg, paddingTop: 8, lineHeight: 17 },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  rowMain: { flex: 1, minWidth: 0 },
+  rowTitle: { fontSize: 13, fontWeight: '600' },
+  rowSub: { fontSize: 10.5, marginTop: 2 },
+  listBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: space.lg,
+    paddingTop: 10,
+    paddingBottom: 4,
+  },
+  pickLabel: { fontSize: 11.5, fontWeight: '700', marginBottom: 8 },
+  pickWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  pickRow: { flexDirection: 'row', gap: 7 },
+  pickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  detailHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+  },
+  msgRow: { width: '100%', alignItems: 'flex-start' },
+  msgRowUser: { alignItems: 'flex-end' },
+  msgRowAgent: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  bubble: {
+    borderWidth: 1,
+    borderRadius: 18,
+    borderBottomRightRadius: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    maxWidth: '82%',
+  },
+  assistantBody: { flex: 1, minWidth: 0, paddingTop: 1 },
+  assistantCopy: { alignSelf: 'flex-start', paddingVertical: 4, paddingRight: 4, opacity: 0.75 },
+  tools: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 },
+  codeBlock: {
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    fontSize: 11.5,
+    lineHeight: 17,
+    color: TERM.text,
+    backgroundColor: TERM.codeBg,
+    borderRadius: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+  },
+  composer: {
+    paddingHorizontal: 10,
+    paddingTop: 5,
+    borderTopWidth: 1,
+    gap: 4,
