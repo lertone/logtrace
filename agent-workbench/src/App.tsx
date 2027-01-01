@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { dropZoneAt } from "./lib/drag-drop";
 import { Sidebar, type Page } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
+import { WorkspaceDock } from "./components/WorkspaceDock";
 import { Toasts, type ToastItem } from "./components/Toasts";
 import { ScrollJump } from "./components/ScrollJump";
 import { TruncationDetailHost } from "./components/TruncationDetail";
@@ -35,7 +36,7 @@ const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
   overview: { title: "总览", subtitle: "项目、待办与今天的进展" },
   progress: { title: "进度", subtitle: "项目变更记录与 Git 提交节点" },
   todos: { title: "待办", subtitle: "执行、派发与任务级人设" },
-  usage: { title: "用量与耗时", subtitle: "按项目累计 Token、Agent 拆分与待办周期" },
+  usage: { title: "用量与耗时", subtitle: "实测 / 网关 / 估算 / 未计量，按 Agent、模型、项目与会话汇总" },
   approvals: { title: "审批", subtitle: "提交建议与受控执行" },
   agents: { title: "Agent 检测", subtitle: "本机 Agent、指令目标与最近会话" },
   personas: { title: "人设池", subtitle: "人设池、文件与 Agent 分配" },
@@ -61,6 +62,18 @@ export default function App() {
     id: string;
     agentId: string;
   } | null>(null);
+  const [workspaceNewTab, setWorkspaceNewTab] = useState(false);
+  const openWorkspaceFromDock = useCallback(
+    (
+      session?: { id: string; agentId: string } | null,
+      options?: { newTab?: boolean },
+    ) => {
+      setWorkspaceFocus(session ?? null);
+      setWorkspaceNewTab(Boolean(options?.newTab));
+      setWorkspaceOpen(true);
+    },
+    [],
+  );
   const [sidebarHidden, setSidebarHidden] = useState(
     () => localStorage.getItem("sidebar-hidden.v1") === "1",
   );
@@ -272,14 +285,44 @@ export default function App() {
     };
   }, [notify, refresh]);
 
+  const openNotification = useCallback(
+    (item: AppNotification) => {
+      const url = item.url || "";
+      if (url.startsWith("/chat")) {
+        const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
+        const params = new URLSearchParams(query);
+        const sessionId = params.get("sessionId") || item.sessionId || "";
+        const agentId = params.get("agentId") || item.agentId || "";
+        if (sessionId) {
+          openWorkspaceFromDock({ id: sessionId, agentId });
+          return;
+        }
+      }
+      if (url.startsWith("/todos")) setPage("todos");
+      else if (url.startsWith("/usage")) setPage("usage");
+      else if (url.startsWith("/inbox")) setPage("overview");
+      else if (url.startsWith("/skills")) setPage("skills");
+      else if (url.startsWith("/projects")) setPage("projects");
+      else if (item.sessionId) openWorkspaceFromDock({ id: item.sessionId, agentId: item.agentId || "" });
+    },
+    [openWorkspaceFromDock],
+  );
+
   useEffect(() => {
     const unlisten = listen<AppNotification>("app-notification", (event) => {
       // 待办类通知已有独立的 todo-done / todo-supervised-done 应用内提示；
       // 这里只补 Agent 对话结束/失败的即时消息，所有通知都刷新一次快照。
       if (event.payload.kind.startsWith("chat_")) {
+        const payload = event.payload;
         notify(
-          event.payload.kind === "chat_failed" ? "error" : "ok",
-          `${event.payload.title}：${event.payload.body}`,
+          payload.kind === "chat_failed" ? "error" : "ok",
+          `${payload.title}：${payload.body}`,
+          payload.sessionId
+            ? {
+                label: "查看",
+                onClick: () => openNotification(payload),
+              }
+            : undefined,
         );
       }
       refresh();
@@ -287,7 +330,7 @@ export default function App() {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, [notify, refresh]);
+  }, [notify, refresh, openNotification]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -555,13 +598,15 @@ export default function App() {
           onRefresh={refresh}
           onQuickCapture={() => setQuickOpen({ kind: "quick_note" })}
           captureDisabled={snapshot.projects.length === 0}
-          onOpenWorkspace={() => setWorkspaceOpen(true)}
-          workspaceUnread={workspaceUnread}
           sidebarHidden={sidebarHidden}
           onToggleSidebar={toggleSidebar}
           onOpenSearch={() => setSearchOpen(true)}
+          onOpenAssistant={() => setPage("assistant")}
           onOpenPhoneConnect={() => setPhoneConnectOpen(true)}
           onNotify={notify}
+          dataDir={snapshot.ledgerPath.replace(/[\\/][^\\/]+$/, "")}
+          notifications={snapshot.notifications ?? []}
+          onOpenNotification={openNotification}
         />
         <div
           className={`content${page === "assistant" ? " content-fixed" : ""}${
@@ -685,15 +730,25 @@ export default function App() {
         </div>
       </div>
 
+      <WorkspaceDock
+        page={page}
+        snapshot={snapshot}
+        onNavigate={setPage}
+        onOpenWorkspace={openWorkspaceFromDock}
+        workspaceUnread={workspaceUnread}
+      />
+
       {snapshot ? (
         <Workspace
           open={workspaceOpen}
           snapshot={snapshot}
           notify={notify}
           focusSession={workspaceFocus}
+          autoNewTab={workspaceNewTab}
           onClose={() => {
             setWorkspaceOpen(false);
             setWorkspaceFocus(null);
+            setWorkspaceNewTab(false);
           }}
         />
       ) : null}

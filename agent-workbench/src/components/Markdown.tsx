@@ -115,19 +115,24 @@ function parseBlocks(source: string): Block[] {
 }
 
 /**
- * 对话里的本地路径：单击直接打开所在文件夹（双击不再单独处理，
- * 避免只有选中文本没有反应）。悬停和按下都有明显的颜色反馈。
+ * 对话里的本地路径：单击打开所在文件夹，双击直接打开文件本身
+ * （像终端里双击文件一样方便）。悬停和按下都有明显的颜色反馈。
  */
 function PathCode({ value }: { value: string }) {
   const openFolder = () => {
     const target = looksLikeFile(value) ? fileParent(value) : value;
     void api.openPath(target).catch(() => {});
   };
+  const openFile = () => {
+    if (!looksLikeFile(value)) return;
+    void api.openFile(value).catch(() => {});
+  };
   return (
     <code
       className="md-inline-code md-path"
-      title="单击打开所在文件夹"
+      title={looksLikeFile(value) ? "单击打开所在文件夹 · 双击直接打开文件" : "单击打开所在文件夹"}
       onClick={openFolder}
+      onDoubleClick={openFile}
     >
       {value}
     </code>

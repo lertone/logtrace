@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ArrowUpRight, Check, Paperclip, Plus, X } from "lucide-react";
+import { ArrowUpRight, Check, Paperclip, Plus, Power, X } from "lucide-react";
 import { api, errText } from "./lib/api";
 import type { Attachment, LedgerEntry, Snapshot } from "./lib/types";
 import { copyText, timeAgo } from "./lib/format";
@@ -273,6 +273,17 @@ export function Widget() {
                 onClick={() => api.showMain()}
               >
                 <ArrowUpRight size={14} />
+              </button>
+              <button
+                className="island-icon-btn"
+                title="退出 Log Trace（含桌面组件）"
+                onClick={() => {
+                  if (window.confirm("退出 Log Trace？桌面组件也会一起关闭。")) {
+                    void api.quitApp();
+                  }
+                }}
+              >
+                <Power size={14} />
               </button>
               <button className="island-icon-btn" title="收起" onClick={collapse}>
                 <X size={14} />
