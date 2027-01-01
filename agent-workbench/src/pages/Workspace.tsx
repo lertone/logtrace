@@ -1160,7 +1160,61 @@ export function Workspace({
               );
             })}
           </div>
-        )}
+          <div className="ws-tab-tools">
+            <button
+              type="button"
+              className={`ws-tab-tool${tabMenu === "new" ? " is-active" : ""}`}
+              title="新建标签页 (Ctrl+T)"
+              aria-label="新建标签页"
+              onClick={() => setTabMenu((value) => (value === "new" ? null : "new"))}
+            >
+              <Plus size={16} />
+            </button>
+            <button
+              type="button"
+              className={`ws-tab-tool ws-tab-tool-caret${tabMenu === "list" ? " is-active" : ""}`}
+              title="已打开的标签页"
+              aria-label="已打开的标签页"
+              onClick={() => setTabMenu((value) => (value === "list" ? null : "list"))}
+            >
+              <ChevronDown size={13} />
+            </button>
+            <button
+              type="button"
+              className="ws-tab-tool ws-tab-exit"
+              title="退出工作台 (Esc)"
+              aria-label="退出工作台"
+              onClick={onClose}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+
+        {tabMenu ? (
+          <>
+            <div className="ws-pop-scrim" onClick={() => setTabMenu(null)} />
+            {tabMenu === "new" ? (
+              <div className="ws-newtab" role="dialog" aria-label="新建标签页">
+                <div className="ws-newtab-head">
+                  <strong>新建标签页</strong>
+                  <span>选一个 CLI 直接开始，不用指定项目文件夹</span>
+                </div>
+                {installedAgents.length > 0 ? (
+                  <div className="ws-newtab-grid">
+                    {installedAgents.map((agent) => (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        className="ws-newtab-agent"
+                        onClick={() => createTab(agent.id)}
+                        title={`用 ${agent.label} 新建标签页`}
+                      >
+                        <AgentIcon id={agent.id} name={agent.label} size={22} />
+                        <span>{agent.label}</span>
+                      </button>
+                    ))}
+                  </div>
       </section>
 
       {catalogOpen
