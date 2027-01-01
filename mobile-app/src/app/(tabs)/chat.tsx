@@ -1098,3 +1098,113 @@ function ChatSessionPane({
 
   // 后台标签页收到工具审批时，让顶部标签亮起等待标记。
   const onWaitingChangeRef = useRef(onWaitingChange);
+  onWaitingChangeRef.current = onWaitingChange;
+  useEffect(() => {
+    onWaitingChangeRef.current(Boolean(permission));
+  }, [permission]);
+  useEffect(() => () => onWaitingChangeRef.current(false), []);
+
+  // 运行指示：标签条上的转圈动画跟着本页的回复状态走。
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  useEffect(() => {
+    onBusyChangeRef.current(busy);
+  }, [busy]);
+  useEffect(() => () => onBusyChangeRef.current(false), []);
+
+  /// 模型列表按需读取：点开选择面板时才向桌面端请求（可能拉起常驻会话）。
+  const loadModels = async () => {
+    if (!api || !active) return;
+    setModelLoading(true);
+    setModelError('');
+    try {
+      const info = await api.chatModels({
+        agentId: active.agentId,
+        sessionId: sessionIdRef.current,
+        cwd: active.cwd,
+      });
+      setModelInfo(info);
+      if (info.current) {
+        const sid = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
+        modelLabelCache.set(`${active.agentId}:${sid}`, info.current);
+        setModelLabel(info.current);
+      }
+    } catch (e) {
+      setModelError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setModelLoading(false);
+    }
+  };
+
+  const openModels = () => {
+    if (!api || !active || busy) return;
+    setModelQuery('');
+    setModelError('');
+    setModelOpen(true);
+    void loadModels();
+  };
+
+  // 不再在打开标签时自动拉起 CLI 探测模型：多标签分页会同时挂载多个会话，
+  // 豆包等 ACP CLI 每次握手都要数秒，反复探测会把桌面端拖到「未响应」。
+  // 参数胶囊先用缓存标签显示，点开模型面板时才真正读取。
+
+  const pickModel = async (value: string) => {
+    if (!api || !active || !modelInfo || modelSaving) return;
+    if (value === modelInfo.selected) {
+      setModelOpen(false);
+      return;
+    }
+    setModelSaving(value);
+    try {
+      const info = await api.chatSetModel({
+        agentId: active.agentId,
+        sessionId: sessionIdRef.current,
+        cwd: active.cwd,
+        model: value,
+      });
+      setModelInfo(info);
+      if (info.current) {
+        const sid = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
+        modelLabelCache.set(`${active.agentId}:${sid}`, info.current);
+        setModelLabel(info.current);
+      }
+      const label =
+        info.models.find((item) => item.value === info.selected)?.label ||
+        info.current ||
+        value;
+      show(`已切换模型：${label}`, 'ok');
+      setModelOpen(false);
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setModelSaving('');
+    }
+  };
+
+  /** 切换当前会话的思考强度 / 权限模式 / 子 Agent / ACP 原生选项。 */
+  const pickOption = async (optionId: string, value: string) => {
+    if (!api || !active || !modelInfo || optionSaving) return;
+    const control = modelInfo.options?.find((item) => item.id === optionId);
+    if (control && control.selected === value) return;
+    setOptionSaving(`${optionId}:${value}`);
+    try {
+      const info = await api.chatSetOption({
+        agentId: active.agentId,
+        sessionId: sessionIdRef.current,
+        cwd: active.cwd,
+        optionId,
+        value,
+      });
+      setModelInfo(info);
+      const updated = info.options?.find((item) => item.id === optionId);
+      const label =
+        updated?.options.find((option) => option.value === value)?.label || value || '默认';
+      show(`已设置${updated?.label || control?.label || '选项'}：${label}`, 'ok');
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setOptionSaving('');
+    }
+  };
+
+  /** 回复桌面端转过来的工具审批 / Agent 提问。 */
