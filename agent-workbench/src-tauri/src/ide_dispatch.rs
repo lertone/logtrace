@@ -54,6 +54,36 @@ impl DispatchOutcome {
             DispatchOutcome::Confirmed | DispatchOutcome::VisionConfirmed
         )
     }
+
+    /// 失败时的详细原因，写入待办状态方便手机端和日志复查。
+    pub fn detail(&self) -> String {
+        match self {
+            DispatchOutcome::Failed(err) => err.trim().to_string(),
+            _ => String::new(),
+        }
+    }
+}
+
+fn log_dispatch(message: &str) {
+    use std::io::Write;
+    let path = crate::paths::ledger_home()
+        .join("scripts")
+        .join("dispatch.log");
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(
+            file,
+            "{} {}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            message
+        );
+    }
 }
 /// Agent id → Windows 进程名。只列确实有本地界面程序的 Agent。
 /// 多个候选进程名用英文逗号分隔（兼容新旧安装包，例如 WorkBuddy 的 `WorkBuddy.exe` 与旧版 `WorkBuddy-app`）。
@@ -114,16 +144,10 @@ fn vision_temp(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("logtrace-vision-{}-{tag}", std::process::id()))
 }
 
-/// 实测 UI Automation 能直接找到并写入聊天输入框的 GUI Agent：先走 UIA，失败或
-/// 读不到输入框时再走视觉兜底。
-fn uia_first(agent_id: &str) -> bool {
-    matches!(agent_id, "qoder-cn" | "codebuddy")
-}
-
-/// 其余 GUI Agent（Trae CN / Trae / 豆包 / WorkBuddy / Cursor / Windsurf 等）直接用
-/// 视觉模型定位聊天输入框；视觉不可用或没定位到时再退回 UIA。
+/// 所有非 CLI 的 GUI Agent（含 Qoder CN / CodeBuddy / Trae / 豆包 / WorkBuddy 等）
+/// 都优先用视觉模型定位聊天输入框并复核写入；视觉不可用或没定位到时再退回 UIA。
 fn vision_first(agent_id: &str) -> bool {
-    process_name(agent_id).is_some() && !uia_first(agent_id)
+    process_name(agent_id).is_some()
 }
 
 /// UIA 没能把任务送进输入框（读不到输入框或脚本失败）时，所有 GUI Agent 都尝试视觉兜底。
@@ -335,7 +359,9 @@ fn vision_dispatch_inner(
                 break;
             }
             Err(err) => {
-                let retriable = err.contains("NO_WINDOW") || err.contains("BAD_RECT");
+                let retriable = err.contains("NO_WINDOW")
+                    || err.contains("BAD_RECT")
+                    || err.contains("CAPTURE_FAIL");
                 last_err = err;
                 if !retriable || round + 1 >= wait_windows.max(1) {
                     break;
@@ -345,25 +371,48 @@ fn vision_dispatch_inner(
         }
     }
     let capture_out = capture_out.ok_or_else(|| format!("截图失败（{last_err}）"))?;
-    let size = parse_capture_size(&capture_out);
+    let mut size = parse_capture_size(&capture_out);
     let size_hint = match size {
         Some((w, h)) => format!("图像尺寸 {w}x{h} 像素，"),
         None => String::new(),
     };
+    log_dispatch(&format!("vision[{proc_name}] capture ok {size_hint}"));
     let locate_prompt = format!(
         "这是一张桌面应用窗口截图（{size_hint}坐标以整张图左上角为原点、按宽高归一化到 0 到 1）。请找到当前打开的聊天/任务输入框（通常是带占位提示的输入区域，用于向 AI 发送消息；可能在窗口右侧、左侧或底部）。不要选择搜索框、代码编辑区、终端或文件列表。返回严格 JSON：{{\"found\":true/false,\"input_x\":输入框内部中心点x,\"input_y\":输入框内部中心点y,\"send_x\":发送按钮中心x(找不到、不确定、或该按钮是停止/加载/方形图标时填 null，不要选它),\"send_y\":发送按钮中心y,\"reason\":\"简短说明\"}}。坐标宽高归一化到 0-1；如果图中没有打开的聊天输入框或你不确定，found 必须为 false，宁可 false 也不要猜。"
     );
-    let locate_raw =
-        ask_vision(&locate_prompt, shot_before).map_err(|e| format!("视觉模型调用失败：{e}"))?;
-    let locate = extract_json(&locate_raw)
-        .ok_or_else(|| "视觉模型返回的不是有效 JSON".to_string())?;
-    if locate.get("found").and_then(|v| v.as_bool()) != Some(true) {
-        let reason = locate
+    let mut locate = serde_json::Value::Null;
+    let mut last_locate_err = String::new();
+    for attempt in 0..2 {
+        let locate_raw = match ask_vision(&locate_prompt, shot_before) {
+            Ok(raw) => raw,
+            Err(e) => {
+                last_locate_err = format!("视觉模型调用失败：{e}");
+                break;
+            }
+        };
+        log_dispatch(&format!(
+            "vision[{proc_name}] locate{}: {}",
+            if attempt == 0 { "" } else { " retry" },
+            locate_raw.replace('\n', " ").chars().take(320).collect::<String>()
+        ));
+        let Some(value) = extract_json(&locate_raw) else {
+            last_locate_err = "视觉模型返回的不是有效 JSON".to_string();
+            if attempt == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(800));
+            }
+            continue;
+        };
+        if value.get("found").and_then(|v| v.as_bool()) == Some(true) {
+            locate = value;
+            break;
+        }
+        let reason = value
             .get("reason")
             .and_then(|v| v.as_str())
             .unwrap_or("")
-            .trim();
-        return Err(if reason.is_empty() {
+            .trim()
+            .to_string();
+        last_locate_err = if reason.is_empty() {
             "未在截图中找到聊天输入框".into()
         } else {
             format!("未在截图中找到聊天输入框：{reason}")
