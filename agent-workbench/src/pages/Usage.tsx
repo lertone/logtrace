@@ -328,45 +328,55 @@ export function Usage({
               <strong>按模型</strong>
               <span>本地日志与网关实测的模型拆分</span>
             </div>
-            {!hasGatewayDaily ? (
-              <div className="usage-empty-note">
-                还没有网关 Token 数据。开启网关接管后，Agent 的每次请求都会落到这里。
+          </header>
+          {models.length === 0 ? (
+            <div className="ul-empty-inline">暂无模型用量</div>
+          ) : (
+            <div className="ul-table">
+              <div className="ul-row ul-row-model">
+                <span>模型</span>
+                <span>Token</span>
+                <span>输入 / 输出</span>
+                <span>调用</span>
               </div>
-            ) : (
-              <>
-                <div className="token-heatmap" role="img" aria-label="每日 Token 消耗方阵">
-                  {daily.map((row) => {
-                    const level = heatLevel(row.tokens, heatMax);
-                    return (
-                      <span
-                        key={row.date}
-                        className={`token-cell level-${level}`}
-                        title={`${row.date} · ${fmtTokens(row.tokens)} tok · ${row.calls} 次调用`}
-                      >
-                        <i>{row.date.slice(8)}</i>
-                      </span>
-                    );
-                  })}
-                </div>
-                <div className="token-heat-foot">
-                  <span>峰值 {peakDay ? `${peakDay.date.slice(5)} · ${fmtTokens(peakDay.tokens)}` : "—"}</span>
-                  <span className="token-heat-legend">
-                    少 <i className="level-0" /> <i className="level-2" /> <i className="level-3" />{" "}
-                    <i className="level-4" /> <i className="level-5" /> 多
+              {models.slice(0, 18).map((model) => (
+                <div className="ul-row ul-row-model" key={`${model.model}-${model.provider}`}>
+                  <span className="ul-model-cell">
+                    <strong>{model.model}</strong>
+                    <em>
+                      {model.provider || "未知来源"} · {model.agents.join("、") || "—"}
+                    </em>
                   </span>
+                  <span className="ul-num">{compact(model.tokens)}</span>
+                  <span className="ul-muted">
+                    {compact(model.inputTokens)} / {compact(model.outputTokens)}
+                  </span>
+                  <span className="ul-muted">{model.calls}</span>
                 </div>
-              </>
-            )}
-          </section>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
 
-          <section className="chart-card usage-panel">
-            <div className="usage-panel-head">
-              <h3>每日 Token 与累计</h3>
-              <span>
-                {totalTokens > 0
-                  ? `${fmtTokens(totalTokens)} tok · ${totalCalls} 次调用`
-                  : "等待网关数据"}
-              </span>
+      <section className="ul-card">
+        <header className="ul-card-head">
+          <div>
+            <strong>按项目</strong>
+            <span>同一项目下各 Agent 的消耗与未计量会话数</span>
+          </div>
+        </header>
+        {projects.length === 0 ? (
+          <div className="ul-empty-inline">暂无项目用量</div>
+        ) : (
+          <div className="ul-table">
+            <div className="ul-row ul-row-project">
+              <span>项目</span>
+              <span>Token</span>
+              <span>Agent 拆分</span>
+              <span>会话</span>
+              <span>时长</span>
+              <span>最近活动</span>
             </div>
             {!hasGatewayDaily ? (
               <div className="usage-empty-note">暂无每日网关序列。</div>
