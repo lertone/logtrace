@@ -540,106 +540,16 @@ export function Usage({
         ) : null}
       </section>
 
-              return (
-                <div
-                  className={`usage-card${hasSeries ? "" : " no-chart"}`}
-                  key={project.id}
-                >
-                  <div className="usage-card-main">
-                    <div className="usage-card-top">
-                      <strong>{project.alias || project.name}</strong>
-                      {usageItem && usageItem.totalTokens > 0 ? (
-                        <span className="chip violet">
-                          <Coins size={11} /> {fmtTokens(usageItem.totalTokens)} tok
-                        </span>
-                      ) : project.tokens > 0 ? (
-                        <span
-                          className="chip muted"
-                          title={`来自 ${project.tokenSessions} 个本地会话，未经网关，仅供参考`}
-                        >
-                          <Coins size={11} /> 本地 {fmtTokens(project.tokens)} tok
-                        </span>
-                      ) : (
-                        <span className="chip muted">
-                          <Coins size={11} /> — tok
-                        </span>
-                      )}
-                      {usageItem && (usageItem.nativeTokens ?? 0) > 0 && (
-                        <span
-                          className="chip muted"
-                          title="来自 Agent 本地会话日志，未经网关"
-                        >
-                          原生 {fmtTokens(usageItem.nativeTokens ?? 0)} tok
-                        </span>
-                      )}
-                      {usageItem && usageItem.unobservedCalls > 0 && (
-                        <span className="chip warn">{usageItem.unobservedCalls} 次未计量</span>
-                      )}
-                    </div>
-                    <button
-                      className="usage-path"
-                      title={project.path}
-                      onClick={() => onOpenPath(project.path)}
-                    >
-                      <FolderOpen size={11} />
-                      <span>{project.path}</span>
-                    </button>
-                    <div className="usage-card-stats">
-                      <div className="usage-stat">
-                        <span className="k">Token</span>
-                        <span className="v">{tokenDisplay}</span>
-                      </div>
-                      <div className="usage-stat">
-                        <span className="k">项目处理</span>
-                        <span className="v">{fmtDuration(measuredMinutes)}</span>
-                      </div>
-                      <div className="usage-stat">
-                        <span className="k">待办</span>
-                        <span className="v">
-                          {timingItem
-                            ? `${timingItem.doneTodos} 完成 · ${timingItem.openTodos} 待开始`
-                            : "—"}
-                        </span>
-                      </div>
-                      <div className="usage-stat">
-                        <span className="k">最近活动</span>
-                        <span className="v">
-                          {lastActivity ? timeAgo(lastActivity) : "—"}
-                        </span>
-                      </div>
-                    </div>
-                    {usageItem && usageItem.agents.length > 0 && (
-                      <div className="usage-agents">
-                        {usageItem.agents.slice(0, 5).map((agent) => (
-                          <div className="usage-agent-row" key={agent.agent}>
-                            <span>{agent.agent}</span>
-                            <span className="usage-agent-bar">
-                              <i
-                                style={{
-                                  width: `${Math.round(
-                                    (agent.tokens / maxAgentTokens) * 100,
-                                  )}%`,
-                                }}
-                              />
-                            </span>
-                            <span>{fmtTokens(agent.tokens)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    <div className="usage-line">
-                      <span className="usage-line-text" title={agentLine}>
-                        {agentLine}
-                      </span>
-                    </div>
-                    <div className="usage-line">
-                      <Clock3 size={11} />
-                      <span className="usage-line-text" title={timingLine}>
-                        {timingLine}
-                      </span>
-                    </div>
-                  </div>
-                  {hasSeries && (
+      <footer className="ul-footnote">
+        <strong>口径说明</strong>
+        <span>
+          「本地日志实测」来自各 CLI 自己写入磁盘的 usage 记录（GitHub Copilot 的 events.jsonl、Claude
+          Code 的 projects/*.jsonl 等），按次调用累加；「网关实测」来自 ~/.agent-ledger/llm-calls.jsonl；
+          「文本粗估」只在日志没有 usage 记录时按可见正文字数估算，不含上下文重发，仅作参考；
+          Trae IDE / 豆包等云端会话本地拿不到正文与 token，只计入「未计量会话」。
+          网关与本地日志是两套独立来源，若同一请求同时经过两者可能重复计入，请以来源卡片分开查看。
+        </span>
+      </footer>
                     <div className="usage-card-chart">
                       <span className="usage-chart-label">近 30 天</span>
                       <div className="usage-mini-bars">
