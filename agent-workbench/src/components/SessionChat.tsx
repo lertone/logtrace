@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   ArrowUp,
@@ -11,6 +11,8 @@ import {
   Lock,
   LogIn,
   Paperclip,
+  Pencil,
+  RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
@@ -32,7 +34,7 @@ import type {
 import { api, errText } from "../lib/api";
 import { copyText } from "../lib/format";
 import { markProjectChatted } from "../lib/recent-projects";
-import { extractArtifacts, fileBaseName, fileParent } from "../lib/artifacts";
+import { extractArtifacts, fileBaseName } from "../lib/artifacts";
 import { CHAT_AGENT_IDS } from "../lib/chatAgents";
 import { AgentIcon } from "./AgentIcon";
 import { useAttachmentIntake } from "./Attachments";
@@ -214,6 +216,22 @@ function compactText(text: string): string {
   return text.replace(/\s+/g, "");
 }
 
+/** 把日志里的 ISO 时间格式化成 HH:mm（跨天带月日）；解析失败返回空串。 */
+function messageTime(at?: string): string {
+  if (!at) return "";
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  if (sameDay) return `${hh}:${mm}`;
+  return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${hh}:${mm}`;
+}
+
 /**
  * 一条历史消息。单独 memo：流式输出每几百毫秒刷新一次，
  * 避免每次都重新提取产物、重建整段 Markdown 把界面拖慢。
@@ -224,38 +242,79 @@ const ChatHistoryRow = memo(function ChatHistoryRow({
   agent,
   cwd,
   notify,
+  onEdit,
+  onResend,
+  onRetry,
+  canRetry = false,
 }: {
   message: ChatMessage;
   agentId: string;
   agent: string;
   cwd: string;
   notify: (kind: "ok" | "error" | "info", message: string) => void;
+  /** 用户消息：把正文放回输入框继续改。 */
+  onEdit?: (text: string) => void;
+  /** 用户消息：用同样内容再发一次。 */
+  onResend?: (text: string) => void;
+  /** Agent 消息：让 Agent 重新回答上一轮。 */
+  onRetry?: () => void;
+  canRetry?: boolean;
 }) {
   const artifacts =
     message.role === "assistant" ? extractArtifacts(message.text, cwd) : [];
   const isUser = message.role === "user";
+  const time = messageTime(message.at);
   return (
     <div className={`chat-msg ${isUser ? "is-user" : "is-agent"}`}>
       <div className="chat-msg-role">
-        {isUser ? (
-          <span className="chat-msg-who">我</span>
-        ) : (
+        {isUser ? null : (
           <span className="chat-msg-who is-agent">
-            <AgentIcon id={agentId} name={agent} size={16} />
+            <AgentIcon id={agentId} name={agent} size={20} />
             <span>{agent}</span>
           </span>
         )}
-        <button
-          className="chat-copy"
-          title="复制这条消息"
-          onClick={() => {
-            void copyText(message.text).then((ok) =>
-              notify(ok ? "ok" : "error", ok ? "已复制" : "复制失败，请重试"),
-            );
-          }}
-        >
-          <Copy size={11} />
-        </button>
+        <span className="chat-msg-meta">
+          {time ? <time className="chat-msg-time">{time}</time> : null}
+          {isUser && onEdit ? (
+            <button
+              className="chat-copy"
+              title="撤回并编辑：把这条消息放回输入框修改"
+              onClick={() => onEdit(message.text)}
+            >
+              <Pencil size={11} />
+            </button>
+          ) : null}
+          {isUser && onResend ? (
+            <button
+              className="chat-copy"
+              title="用同样内容重新发送"
+              onClick={() => onResend(message.text)}
+            >
+              <RotateCcw size={11} />
+            </button>
+          ) : null}
+          {!isUser && canRetry && onRetry ? (
+            <button
+              className="chat-copy chat-retry"
+              title="让 Agent 重新回答上一轮"
+              onClick={onRetry}
+            >
+              <RotateCcw size={11} />
+              <span>重试</span>
+            </button>
+          ) : null}
+          <button
+            className="chat-copy"
+            title="复制这条消息"
+            onClick={() => {
+              void copyText(message.text).then((ok) =>
+                notify(ok ? "ok" : "error", ok ? "已复制" : "复制失败，请重试"),
+              );
+            }}
+          >
+            <Copy size={11} />
+          </button>
+        </span>
       </div>
       <div className="chat-msg-text">
         <Markdown text={message.text} />
@@ -266,9 +325,20 @@ const ChatHistoryRow = memo(function ChatHistoryRow({
             <button
               key={path}
               className="chat-artifact"
-              title="单击打开所在文件夹"
+              title={`双击直接打开 ${fileBaseName(path)}；单击复制路径`}
               onClick={() =>
-                void api.openPath(fileParent(path)).catch((e) => notify("error", errText(e)))
+                void copyText(path).then((ok) =>
+                  notify(
+                    ok ? "ok" : "error",
+                    ok ? `已复制路径：${fileBaseName(path)}` : "复制失败，请重试",
+                  ),
+                )
+              }
+              onDoubleClick={() =>
+                void api
+                  .openFile(path)
+                  .then(() => notify("ok", `已打开 ${fileBaseName(path)}`))
+                  .catch((e) => notify("error", errText(e)))
               }
             >
               <FolderOpen size={11} />
@@ -288,6 +358,7 @@ export function SessionChat({
   onDone,
   notify,
   inline = false,
+  terminal = false,
   runs,
   chatRevision,
 }: {
