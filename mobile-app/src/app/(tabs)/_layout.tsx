@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs, usePathname, useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ComponentProps } from 'react';
@@ -19,7 +19,7 @@ export default function TabsLayout() {
   const router = useRouter();
   const pathname = usePathname();
   const running = snapshot?.chatRuns ?? [];
-  // 对话页双指外扩时隐藏底部导航栏，双指内缩恢复；离开对话页自动恢复。
+  // 对话页参数行的「全屏」开关隐藏底部导航栏；离开对话页自动恢复。
   const [chatNavHidden, setChatNavHiddenState] = useState(getChatNavHidden());
   useEffect(() => subscribeChatNavHidden(setChatNavHiddenState), []);
   useEffect(() => {
@@ -28,30 +28,84 @@ export default function TabsLayout() {
     }
   }, [pathname]);
   const hideTabBar = chatNavHidden && pathname === '/chat';
-  const icon =
-    (name: ComponentProps<typeof Ionicons>['name']) =>
-    ({ color, size }: { color: any; size: number }) => (
-      <Ionicons name={name} color={color} size={size} />
-    );
-  // 对话放在底部导航正中间：实心强调色圆底，比其他 Tab 更醒目。
-  const chatIcon = () => (
-    <View
-      style={[
-        styles.chatCircle,
-        { backgroundColor: palette.accent, borderColor: palette.panelTint },
-      ]}
-    >
-      <Ionicons name="chatbubbles" size={18} color={palette.accentText} />
-      {running.length > 0 ? (
-        <View style={[styles.chatRunDot, { backgroundColor: palette.ok, borderColor: palette.accent }]} />
-      ) : null}
-    </View>
+  const runningCount = running.length;
+
+  // 所有 Tab 用同一套图标样式：选中项用强调色圆角底 + 反色图标（黑白颠倒），
+  // 未选中项是普通描边图标，一眼能看出当前在哪一栏；对话不再单独用突兀的大圆底。
+  const tabOptions = useMemo(() => {
+    const make = (name: ComponentProps<typeof Ionicons>['name'], title: string, runDot = false) => ({
+      title,
+      tabBarIcon: ({ focused, color, size }: { focused: boolean; color: any; size: number }) => (
+        <View style={styles.tabIconWrap}>
+          <View
+            style={[
+              styles.tabIconPill,
+              focused && { backgroundColor: palette.accent },
+            ]}
+          >
+            <Ionicons
+              name={name}
+              color={focused ? palette.accentText : color}
+              size={focused ? size - 1 : size}
+            />
+            {runDot && runningCount > 0 ? (
+              <View
+                style={[
+                  styles.chatRunDot,
+                  { backgroundColor: palette.ok, borderColor: palette.panelTint },
+                ]}
+              />
+            ) : null}
+          </View>
+        </View>
+      ),
+      tabBarLabel: ({ focused }: { focused: boolean }) => (
+        <Text
+          style={{
+            color: focused ? palette.accent : palette.faint,
+            fontSize: 10,
+            fontWeight: focused ? '800' : '600',
+          }}
+        >
+          {title}
+        </Text>
+      ),
+    });
+    return {
+      index: make('grid-outline', '概览'),
+      projects: make('folder-outline', '项目'),
+      chat: make('chatbubbles-outline', '对话', true),
+      todos: make('checkbox-outline', '待办'),
+      me: make('person-circle-outline', '我的'),
+    };
+  }, [palette.accent, palette.accentText, palette.panelTint, palette.ok, palette.faint, runningCount]);
+
+  const screenOptions = useMemo(
+    () => ({
+      headerShown: false,
+      // 非当前 Tab 冻结重绘：后台页面不再跟着快照变化刷新，切换导航更跟手。
+      freezeOnBlur: true,
+      tabBarActiveTintColor: palette.accent,
+      tabBarInactiveTintColor: palette.faint,
+      tabBarStyle: {
+        backgroundColor: palette.panelTint,
+        borderTopColor: palette.accentLine,
+        borderTopWidth: 1,
+        height: 62 + insets.bottom,
+        paddingTop: 5,
+        paddingBottom: insets.bottom + 3,
+        ...(hideTabBar ? { display: 'none' as const } : null),
+      },
+      tabBarLabelStyle: { fontSize: 10, fontWeight: '600' as const },
+      tabBarHideOnKeyboard: true,
+    }),
+    [palette, insets.bottom, hideTabBar],
   );
 
   return (
     <>
       <NoticeWatcher />
-      {running.length > 0 && pathname !== '/chat' ? (
+      {runningCount > 0 && pathname !== '/chat' ? (
         <View
           pointerEvents="box-none"
           style={[styles.bannerWrap, { top: Math.max(2, insets.top - 20) }]}
@@ -69,7 +123,7 @@ export default function TabsLayout() {
               style={{ transform: [{ scale: 0.55 }], marginHorizontal: -3 }}
             />
             <Text numberOfLines={1} style={styles.bannerText}>
-              {running.length > 1 ? `${running.length} 个回复中` : '回复中'}
+              {runningCount > 1 ? `${runningCount} 个回复中` : '回复中'}
             </Text>
           </Pressable>
         </View>
