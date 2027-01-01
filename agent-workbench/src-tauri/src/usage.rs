@@ -97,11 +97,11 @@ pub fn invalidate_ledger_cache() {
 
 /// 记录一次通过 Log Trace 对话页完成的回复用量。
 ///
-/// Kimi / Qwen / 豆包 / MiniMax / Qoder / CodeBuddy / Trae CLI 等 ACP CLI
-/// 的会话文件里没有可解析的 usage，但它们在 ACP 响应里上报了本轮 token；
-/// 这里把它写进本地账本（source = "chat"），让所有对话页的消耗都进入统一统计。
-/// 已能从本地日志逐条解析的 CLI（Claude / Codex / Copilot / OpenCode / WorkBuddy）
-/// 跳过，避免重复计数。
+/// 豆包 / MiniMax / iFlow / Cursor / Gemini 等 ACP CLI 的会话文件里没有可解析的
+/// usage，但它们在 ACP 响应里上报了本轮 token；这里把它写进本地账本
+/// （source = "chat"），让所有对话页的消耗都进入统一统计。
+/// 已能从本地日志解析用量的 CLI（Claude / Codex / Copilot / OpenCode / WorkBuddy /
+/// Qwen Code / Kimi Code / CodeBuddy Code / Qoder CLI / Trae CLI）跳过，避免重复计数。
 pub fn record_chat_run(
     agent_id: &str,
     cwd: &str,
@@ -116,7 +116,18 @@ pub fn record_chat_run(
     }
     if matches!(
         agent_id,
-        "claude-code" | "codex" | "opencode" | "copilot-cli" | "workbuddy" | "workbuddy-ai" | "cindy"
+        "claude-code"
+            | "codex"
+            | "opencode"
+            | "copilot-cli"
+            | "workbuddy"
+            | "workbuddy-ai"
+            | "cindy"
+            | "qwen-code"
+            | "kimi-cli"
+            | "codebuddy-code"
+            | "qoder-cli"
+            | "trae-cli"
     ) {
         return;
     }
