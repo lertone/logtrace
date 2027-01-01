@@ -96,6 +96,17 @@ export interface UsagePoint {
   calls: number;
 }
 
+export interface ModelUsage {
+  model: string;
+  provider: string;
+  tokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  calls: number;
+}
+
 export interface UsageReport {
   projects: ProjectUsage[];
   providers: string[];
@@ -432,6 +443,7 @@ export interface TodoView {
   dispatchStage?: string;
   dispatchAgent?: string;
   dispatchAt?: string;
+  dispatchDetail?: string;
 }
 
 export interface PersonaFile {
@@ -552,7 +564,15 @@ export interface SearchHit {
   entryId?: string;
 }
 
-/** Agent 请求工具审批：用户在对话页里点「允许 / 拒绝」。 */
+export interface ChatPermissionQuestion {
+  id: string;
+  question: string;
+  header?: string;
+  multiSelect?: boolean;
+  options?: ModelOption[];
+}
+
+/** Agent 请求工具审批或向用户提问：用户在对话页里选择允许 / 拒绝 / 回答。 */
 export interface ChatPermissionRequest {
   permissionId: string;
   agentId: string;
@@ -561,6 +581,7 @@ export interface ChatPermissionRequest {
   kind: string;
   detail: string;
   options: { optionId: string; kind: string; name: string }[];
+  questions?: ChatPermissionQuestion[];
 }
 
 /** 会话正文检索命中。 */
@@ -591,6 +612,8 @@ export interface AgentSession {
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
+  /** 原始日志里的时间戳（ISO 字符串，可能为空）。 */
+  at?: string;
 }
 
 export interface SessionChatEvent {
@@ -653,6 +676,8 @@ export interface Snapshot {
   config: Config;
   ledgerPath: string;
   usage: ProjectUsage[];
+  modelUsage?: ModelUsage[];
+  tokenDaily?: UsagePoint[];
   timing: ProjectTiming[];
   gatewayHijack: GatewayHijackStatus;
   taskUsage?: TaskUsage[];

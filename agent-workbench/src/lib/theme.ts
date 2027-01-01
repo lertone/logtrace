@@ -166,32 +166,33 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
   const neutral = sat < 10;
 
   if (mode === "dark") {
-    const accent = neutral ? hsl(hue, 6, 90) : hsl(hue, Math.min(78, sat * 1.4), 64);
+    // 0.13.8 黑白对比升级：更纯的暗底 + 更亮的正文，次要文字不再灰蒙蒙。
+    const accent = neutral ? hsl(hue, 6, 94) : hsl(hue, Math.min(78, sat * 1.4), 66);
     const accentStrong = neutral
-      ? hsl(hue, 5, 74)
-      : hsl(hue + 28, Math.min(78, sat * 1.35), 66);
+      ? hsl(hue, 5, 78)
+      : hsl(hue + 28, Math.min(78, sat * 1.35), 68);
     const accentText = neutral ? hsl(hue, 10, 7) : hsl(hue, Math.min(60, sat), 7);
-    const text = hsl(hue, sat * 0.12, 93);
+    const text = hsl(hue, sat * 0.1, 96.5);
     return {
-      bg: hsl(hue, sat * 0.42, 5.4),
-      "bg-elev": hsl(hue, sat * 0.48, 7.6),
-      "bg-sidebar": hsl(hue, sat * 0.55, 8.6),
-      surface: hsl(hue, sat * 0.52, 11),
-      "surface-2": hsl(hue, sat * 0.58, 13.8),
-      "surface-3": hsl(hue, sat * 0.64, 17.4),
-      border: hsl(hue, sat * 0.7, 21.5),
-      "border-strong": hsl(hue, sat * 0.78, 30.5),
+      bg: hsl(hue, sat * 0.42, 4.2),
+      "bg-elev": hsl(hue, sat * 0.48, 6.8),
+      "bg-sidebar": hsl(hue, sat * 0.55, 7.8),
+      surface: hsl(hue, sat * 0.52, 10.4),
+      "surface-2": hsl(hue, sat * 0.58, 13.4),
+      "surface-3": hsl(hue, sat * 0.64, 17.6),
+      border: hsl(hue, sat * 0.7, 23),
+      "border-strong": hsl(hue, sat * 0.78, 34),
       text,
-      "text-2": hsl(hue, sat * 0.1, 70),
-      "text-3": hsl(hue, sat * 0.1, 48),
+      "text-2": hsl(hue, sat * 0.1, 78),
+      "text-3": hsl(hue, sat * 0.1, 58),
       accent,
       "accent-2": accentStrong,
       "accent-contrast": accentText,
-      "accent-soft": rgba(accent, 0.16),
-      "accent-tint": rgba(accent, 0.09),
-      "accent-line": rgba(accent, 0.5),
-      "panel-tint": hsl(hue, sat * 0.6, 6.6),
-      "nav-active": hsl(hue, sat * 0.75, 18.5),
+      "accent-soft": rgba(accent, 0.11),
+      "accent-tint": rgba(accent, 0.07),
+      "accent-line": rgba(accent, 0.55),
+      "panel-tint": hsl(hue, sat * 0.6, 6),
+      "nav-active": hsl(hue, sat * 0.75, 20),
       glow: rgba(accent, 0.2),
       ok: "#4ade80",
       "ok-soft": "rgba(74, 222, 128, 0.12)",
@@ -209,28 +210,28 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
     };
   }
 
-  const accent = neutral ? hsl(hue, 8, 14) : hsl(hue, sat * 0.95, 38);
-  const accentStrong = neutral ? hsl(hue, 8, 24) : hsl(hue + 16, sat * 0.95, 44);
+  const accent = neutral ? hsl(hue, 8, 10) : hsl(hue, sat * 0.95, 34);
+  const accentStrong = neutral ? hsl(hue, 8, 20) : hsl(hue + 16, sat * 0.95, 40);
   return {
-    bg: hsl(hue, sat * 0.62, 96.4),
+    bg: hsl(hue, sat * 0.55, 97.2),
     "bg-elev": "#ffffff",
-    "bg-sidebar": hsl(hue, sat * 0.6, 93.2),
+    "bg-sidebar": hsl(hue, sat * 0.58, 94.4),
     surface: "#ffffff",
-    "surface-2": hsl(hue, sat * 0.56, 96),
-    "surface-3": hsl(hue, sat * 0.56, 91),
-    border: hsl(hue, sat * 0.5, 85.5),
-    "border-strong": hsl(hue, sat * 0.46, 71),
-    text: hsl(hue, sat * 0.45, 9),
-    "text-2": hsl(hue, sat * 0.25, 32),
-    "text-3": hsl(hue, sat * 0.18, 50),
+    "surface-2": hsl(hue, sat * 0.56, 96.8),
+    "surface-3": hsl(hue, sat * 0.56, 91.6),
+    border: hsl(hue, sat * 0.5, 84),
+    "border-strong": hsl(hue, sat * 0.46, 68),
+    text: hsl(hue, sat * 0.4, 7),
+    "text-2": hsl(hue, sat * 0.25, 26),
+    "text-3": hsl(hue, sat * 0.18, 42),
     accent,
     "accent-2": accentStrong,
     "accent-contrast": "#ffffff",
-    "accent-soft": rgba(accent, 0.11),
-    "accent-tint": rgba(accent, 0.07),
-    "accent-line": rgba(accent, 0.45),
-    "panel-tint": hsl(hue, sat * 0.58, 94.8),
-    "nav-active": hsl(hue, sat * 0.72, 89),
+    "accent-soft": rgba(accent, 0.09),
+    "accent-tint": rgba(accent, 0.06),
+    "accent-line": rgba(accent, 0.5),
+    "panel-tint": hsl(hue, sat * 0.58, 96),
+    "nav-active": hsl(hue, sat * 0.72, 90),
     glow: rgba(accent, 0.14),
     ok: "#178a4f",
     "ok-soft": "rgba(23, 138, 79, 0.1)",

@@ -327,6 +327,7 @@ export const api = {
     invoke<GitCommit[]>("get_commits", { projectId, limit }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   openFile: (path: string) => invoke<void>("open_file", { path }),
+  homeDir: () => invoke<string>("home_dir"),
   openUrl: (url: string) => openUrl(url),
 };
 

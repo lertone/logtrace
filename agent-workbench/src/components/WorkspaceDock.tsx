@@ -218,3 +218,26 @@ export function WorkspaceDock({
           title="Agent 工作台：展开或收起最近对话"
         >
           <span className="ws-logo" aria-hidden>
+            <i />
+            <i />
+            <i />
+            <i />
+          </span>
+          <span>工作台</span>
+          {workspaceUnread > 0 ? (
+            <span className="ws-dock-badge">{workspaceUnread > 99 ? "99+" : workspaceUnread}</span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          className={`ws-dock-btn ws-dock-settings${page === "settings" ? " is-open" : ""}`}
+          onClick={() => onNavigate("settings")}
+          title="设置"
+          aria-label="设置"
+        >
+          <Settings2 size={16} />
+        </button>
+      </div>
+    </div>
+  );
+}
