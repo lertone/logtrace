@@ -32,14 +32,15 @@
 
 - **Agent 自动识别**：扫描注册表、开始菜单、安装目录与运行进程，不依赖固定名单
 - **项目账本**：按项目记录变更、版本、待办与 Token，支持 Git 映射与提交历史导入
-- **用量统计**：网关调用 + Claude/Codex/Copilot/WorkBuddy 等原生会话日志，区分「网关 / 原生」，按 cwd 最长路径归属
+- **用量统计**：统一账本汇总本地 CLI 日志实测（Claude / Codex / Copilot / OpenCode / WorkBuddy 等）、**对话页里 CLI 上报的实测用量**（Kimi / Qwen / 豆包 / MiniMax / Qoder / CodeBuddy / Trae CLI / iFlow / Gemini / Cursor 等全部对话 CLI）、网关实测与文本粗估；项目消耗与 Agent 会话消耗都计入总量，按 Agent / 模型 / 项目 / 会话 / 日期摊开，模型行带小折线、可展开全屏折线统计图（7 / 30 / 60 天）
 - **执行与派单**：待办交给项目指定 Agent 启动，支持 CLI 与 GUI；CLI 进程可被真正终止；GUI/IDE 派单先用 UI Automation，读不到输入框或失败时自动走视觉定位（截图 → 模型定位输入框/发送按钮 → 点击粘贴 → 视觉复核 → Enter/发送），并回报真实阶段
-- **Agent 工作台**：把 CLI 会话收在一处，支持续聊、流式输出、Markdown、工具调用折叠、Token 与费用、附件发送
-- **跨端对话**：手机和电脑共用同一条会话，任一端发起，另一端都能拉到同一份完整事件流并看到「思考中」和实时正文；结束后都回读 Agent 自己的会话文件，关闭面板不会中断回复
-- **常驻会话进程**：支持 Claude Code、Codex、OpenCode、GitHub Copilot、Gemini CLI、Qwen Code、Cursor CLI、Kimi Code CLI、iFlow CLI 九种 CLI，同一会话复用同一个进程；空闲 15 分钟自动回收
-- **人设 / 记忆 / 技能**：按各 Agent 真实注入面写入（`AGENTS.md`、`SOUL.md`、rules 等），改写前自动快照、可回滚；技能目录支持模板/示例附件，Agent 按索引里的路径读取
+- **Agent 工作台**：把 CLI 会话收在一处，支持续聊、流式输出、Markdown、工具步骤折叠、Token 与费用、附件发送；文件与路径单击直接打开，产物可一键下载到手机；Agent 检测页点击会话直接跳转工作台
+- **跨端对话**：手机和电脑共用同一条会话，任一端发起，另一端都能拉到同一份完整事件流并看到「思考中」和实时正文；结束后都回读 Agent 自己的会话文件，关闭面板不会中断回复；手机端模型 / 思考强度 / 权限模式等参数乐观更新 + 本地缓存，切换立即生效，输入草稿与附件按会话保留
+- **常驻会话进程**：支持 Claude Code、Codex、OpenCode、GitHub Copilot、Gemini CLI、Qwen Code、Cursor CLI、Kimi Code CLI、iFlow CLI、豆包、MiniMax Code、Qoder CLI、CodeBuddy Code、Trae CLI、Cline、Kilo Code、Auggie、Goose、OpenHands 等 CLI，同一会话复用同一个进程；空闲 15 分钟自动回收；装在用户目录但不在 PATH 的 CLI（如 Trae CLI）也能识别与启动
+- **人设 / 记忆 / 技能**：按各 Agent 真实注入面写入（`AGENTS.md`、`QWEN.md`、`IFLOW.md`、`SOUL.md`、rules 等），覆盖全部可对话 CLI（含 Qwen Code / Kimi Code / Trae CLI / CodeBuddy Code / Qoder CLI / iFlow 等），改写前自动快照、可回滚；技能目录支持模板/示例附件，Agent 按索引里的路径读取
+- **退出与后台任务**：托盘「退出 Log Trace」在没有运行中的 Agent 时立即完全退出并停止手机伴侣与中继；有 Agent 正在回复时会在后台等它们跑完再退出，期间重新打开窗口会恢复服务并取消挂起退出
 - **离线备忘录**：手机没网时照样记速记和待办，联网后按队列补齐；主屏小组件可拉高显示全部速记
-- **手机端**：扫码配对、概览、项目、待办启停、通知、速记、会话续聊与主屏小组件
+- **手机端**：扫码配对、概览、项目、待办启停、通知、速记、会话续聊与主屏小组件；对话页参数行「全屏」开关一键隐藏 / 恢复底部导航栏，正文全文直出不再折叠，标签页与左右滑屏实时同步，右侧「项目与对话」抽屉每行直接改名 / 删除，已打开标签与消息本地缓存不再先闪落地页，用量页按模型带折线图与全屏折线统计
 - **灵动岛**：贴顶银白细条，有未完成速记时变色；下拉展开为速记面板，勾选后完成
 - **全局搜索**：电脑端顶栏与手机端搜索页检索项目、待办、账本与所有 Agent 对话正文
 

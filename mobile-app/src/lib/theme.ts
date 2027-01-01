@@ -215,23 +215,23 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
   const neutral = sat < 10;
 
   if (mode === 'dark') {
-    const accent = neutral ? hsl(hue, 6, 94) : hsl(hue, Math.min(78, sat * 1.4), 66);
-    // 0.13.8 明暗对比升级：纯黑底 + 更亮的正文，次要文字不再灰蒙蒙。
-    const text = hsl(hue, sat * 0.1, 96.5);
+    const accent = neutral ? hsl(hue, 6, 96) : hsl(hue, Math.min(86, sat * 1.55), 68);
+    // 高对比 + 高饱和：纯黑底 + 亮白正文，次要文字不再灰蒙蒙。
+    const text = hsl(hue, sat * 0.08, 98);
     return {
-      bg: hsl(hue, sat * 0.42, 4.2),
-      bgElev: hsl(hue, sat * 0.48, 6.8),
-      bgSidebar: hsl(hue, sat * 0.55, 7.8),
-      surface: hsl(hue, sat * 0.52, 10.4),
-      surface2: hsl(hue, sat * 0.58, 13.4),
-      surface3: hsl(hue, sat * 0.64, 17.6),
-      border: hsl(hue, sat * 0.7, 23),
-      borderStrong: hsl(hue, sat * 0.78, 34),
+      bg: hsl(hue, sat * 0.42, 3.2),
+      bgElev: hsl(hue, sat * 0.48, 5.8),
+      bgSidebar: hsl(hue, sat * 0.55, 6.8),
+      surface: hsl(hue, sat * 0.52, 9.4),
+      surface2: hsl(hue, sat * 0.58, 12.4),
+      surface3: hsl(hue, sat * 0.64, 16.8),
+      border: hsl(hue, sat * 0.7, 24),
+      borderStrong: hsl(hue, sat * 0.78, 36),
       text,
-      muted: hsl(hue, sat * 0.1, 78),
-      faint: hsl(hue, sat * 0.1, 58),
+      muted: hsl(hue, sat * 0.08, 82),
+      faint: hsl(hue, sat * 0.08, 62),
       accent,
-      accentText: neutral ? hsl(hue, 10, 7) : hsl(hue, Math.min(60, sat), 7),
+      accentText: neutral ? hsl(hue, 10, 6) : hsl(hue, Math.min(60, sat), 6),
       accentSoft: rgba(accent, 0.16),
       accentTint: rgba(accent, 0.09),
       accentLine: rgba(accent, 0.5),
@@ -251,19 +251,19 @@ export function buildPalette(family: ColorFamily, mode: ThemeMode): Palette {
     };
   }
 
-  const accent = neutral ? hsl(hue, 8, 10) : hsl(hue, sat * 0.95, 34);
+  const accent = neutral ? hsl(hue, 8, 8) : hsl(hue, Math.min(92, sat * 1.1), 36);
   return {
-    bg: hsl(hue, sat * 0.55, 97.2),
+    bg: hsl(hue, sat * 0.55, 95.8),
     bgElev: '#ffffff',
-    bgSidebar: hsl(hue, sat * 0.58, 94.4),
+    bgSidebar: hsl(hue, sat * 0.58, 93.6),
     surface: '#ffffff',
-    surface2: hsl(hue, sat * 0.56, 96.8),
-    surface3: hsl(hue, sat * 0.56, 91.6),
-    border: hsl(hue, sat * 0.5, 84),
-    borderStrong: hsl(hue, sat * 0.46, 68),
-    text: hsl(hue, sat * 0.4, 7),
-    muted: hsl(hue, sat * 0.25, 26),
-    faint: hsl(hue, sat * 0.18, 42),
+    surface2: hsl(hue, sat * 0.56, 96.2),
+    surface3: hsl(hue, sat * 0.56, 90.2),
+    border: hsl(hue, sat * 0.5, 82),
+    borderStrong: hsl(hue, sat * 0.46, 64),
+    text: hsl(hue, sat * 0.35, 5),
+    muted: hsl(hue, sat * 0.25, 20),
+    faint: hsl(hue, sat * 0.18, 36),
     accent,
     accentText: '#ffffff',
     accentSoft: rgba(accent, 0.11),
