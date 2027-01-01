@@ -768,3 +768,113 @@ function ChatSessionPane({
         finishedRunRef.current = state.runId;
         finishedTextRef.current = text;
         skipRevisionReloadRef.current = Date.now();
+        const prompt = activePromptRef.current;
+        activePromptRef.current = '';
+        if (text.trim()) {
+          setMessages((prev) => {
+            // 落盘历史可能已经先一步刷新进来：同一段回复不重复追加。
+            const tail = compactText(text.trim()).slice(-160);
+            const recent = prev.slice(-3);
+            if (
+              tail &&
+              recent.some(
+                (item) => item.role === 'assistant' && compactText(item.text).includes(tail),
+              )
+            ) {
+              return prev;
+            }
+            const next = [...prev];
+            const last = next[next.length - 1];
+            if (prompt && !(last && last.role === 'user' && last.text.trim() === prompt)) {
+              next.push({ role: 'user', text: prompt });
+            }
+            next.push({ role: 'assistant', text: text.trim() });
+            return next;
+          });
+        }
+        const tokens = result.events.find((event) => event.kind === 'done');
+        if (tokens && (tokens.inputTokens > 0 || tokens.outputTokens > 0)) {
+          setUsage((prev) => ({
+            input: prev.input + tokens.inputTokens,
+            output: prev.output + tokens.outputTokens,
+          }));
+          const seconds = (Date.now() - startedRef.current) / 1000;
+          if (seconds > 0.5) {
+            setRate(Math.round(tokens.outputTokens / seconds));
+          }
+        }
+        streamRef.current = '';
+        toolsRef.current = [];
+        setStreamText('');
+        setTools([]);
+        setBusy(false);
+        setPermission(null);
+        stopPolling();
+        const finishedTarget = activeRef.current;
+        if (finishedTarget && finishedTarget.source) {
+          // 已有会话：回读 Agent 自己的会话文件，和电脑端保持同一份历史。
+          reloadCanonical(finishedTarget, text);
+        }
+        // 回复结束立刻重扫，新会话马上出现在任务栏，不用等 30 秒缓存。
+        const finishedId = sessionIdRef.current;
+        const finishedDraftId = finishedTarget?.id ?? '';
+        void loadSessions(true).then((list) => {
+          const real = finishedId
+            ? list.find((session) => session.id === finishedId)
+            : undefined;
+          // 重扫期间用户可能已经切到别的会话/新建了草稿，只替换仍停在原会话的界面。
+          if (real && activeRef.current?.id === finishedDraftId) {
+            // 草稿阶段选过的模型标签迁到真实会话 id 下。
+            const cached = modelLabelCache.get(`${real.agentId}:`);
+            if (cached) modelLabelCache.set(`${real.agentId}:${real.id}`, cached);
+            activeRef.current = real;
+            onSessionReplaced(real);
+            reloadCanonical(real, text);
+          }
+        });
+        return;
+      }
+      timerRef.current = setTimeout(() => void poll(), 20);
+    } catch (e) {
+      if (runRef.current !== state) return;
+      setError(friendlyChatError(e instanceof Error ? e.message : String(e)));
+      setBusy(false);
+      stopPolling();
+    }
+  }, [api, stopPolling, loadSessions, reloadCanonical, onSessionReplaced]);
+
+  // 当前标签第一次激活时再向电脑拉最新历史；后台标签只用本机缓存，
+  // 打开对话时不再同时向电脑请求多个会话（豆包等 ACP 会话尤其慢）。
+  useEffect(() => {
+    if (!isActive || !api || !session.source || remoteLoadedRef.current) return;
+    remoteLoadedRef.current = true;
+    const current = session;
+    (async () => {
+      try {
+        const list = await api.sessionMessages(current.agentId, current.id, current.source, 300);
+        if (!mountedRef.current) return;
+        if (list.length > 0) {
+          setMessages(list);
+          void writeChatHistory(current.agentId, current.id, list);
+        }
+        const run = runningRef.current.get(`${current.agentId}:${current.id}`);
+        if (run) {
+          activePromptRef.current = run.prompt?.trim() ?? '';
+          runRef.current = { runId: run.runId, since: 0 };
+          startedRef.current = Date.now();
+          if (run.text) {
+            streamRef.current = run.text;
+            setStreamText(run.text);
+          }
+          setBusy(true);
+          timerRef.current = setTimeout(() => void poll(), 40);
+        }
+      } catch (e) {
+        if (!mountedRef.current) return;
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive, api, session.agentId, session.id, session.source]);
+
+  // 回到前台：另一台设备可能在后台期间发了消息或完成了回复，
