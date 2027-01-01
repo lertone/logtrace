@@ -425,6 +425,116 @@ fn chunk_text(update: &Value) -> String {
     String::new()
 }
 
+/// ACP 回放历史要临时拉起 CLI 进程（豆包/MiniMax 每次 3–12 秒），同一会话反复
+/// 打开或左右滑标签时会反复启动，既慢又拖垮机器。这里按 (agent, session) 做
+/// 内存 + 磁盘两级缓存；发送新消息或回复结束时主动失效。
+struct AcpHistoryEntry {
+    at: Instant,
+    messages: Vec<ChatMessage>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct AcpDiskCache {
+    #[serde(default)]
+    saved_at: u64,
+    #[serde(default)]
+    messages: Vec<ChatMessage>,
+}
+
+const ACP_HISTORY_TTL: Duration = Duration::from_secs(120);
+const ACP_HISTORY_DISK_TTL_SECS: u64 = 15 * 60;
+
+fn history_cache() -> &'static Mutex<HashMap<(String, String), AcpHistoryEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), AcpHistoryEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_file(agent_id: &str, session_id: &str) -> PathBuf {
+    let safe = |value: &str| -> String {
+        value
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect()
+    };
+    crate::paths::ledger_home()
+        .join("acp-cache")
+        .join(format!("{}__{}.json", safe(agent_id), safe(session_id)))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn tail_of(messages: &[ChatMessage], limit: usize) -> Vec<ChatMessage> {
+    if messages.len() <= limit {
+        messages.to_vec()
+    } else {
+        messages[messages.len() - limit..].to_vec()
+    }
+}
+
+fn read_disk_cache(agent_id: &str, session_id: &str) -> Option<Vec<ChatMessage>> {
+    let text = fs::read_to_string(cache_file(agent_id, session_id)).ok()?;
+    let parsed: AcpDiskCache = serde_json::from_str(&text).ok()?;
+    if parsed.messages.is_empty() {
+        return None;
+    }
+    if now_secs().saturating_sub(parsed.saved_at) > ACP_HISTORY_DISK_TTL_SECS {
+        return None;
+    }
+    Some(parsed.messages)
+}
+
+fn write_caches(agent_id: &str, session_id: &str, messages: &[ChatMessage]) {
+    if messages.is_empty() {
+        return;
+    }
+    if let Ok(mut cache) = history_cache().lock() {
+        cache.insert(
+            (agent_id.to_string(), session_id.to_string()),
+            AcpHistoryEntry {
+                at: Instant::now(),
+                messages: messages.to_vec(),
+            },
+        );
+        if cache.len() > 60 {
+            // 只清理过期项；仍然太多时整体清空，避免无限增长。
+            cache.retain(|_, entry| entry.at.elapsed() < ACP_HISTORY_TTL);
+            if cache.len() > 200 {
+                cache.clear();
+            }
+        }
+    }
+    let path = cache_file(agent_id, session_id);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let payload = AcpDiskCache {
+        saved_at: now_secs(),
+        messages: messages.to_vec(),
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        let _ = fs::write(path, text);
+    }
+}
+
+/// 回复结束时只知道 session_id：把所有 agent 下该会话的缓存一并清掉。
+pub fn invalidate_history_session(session_id: &str) {
+    if session_id.trim().is_empty() {
+        return;
+    }
+    let keys: Vec<(String, String)> = history_cache()
+        .lock()
+        .map(|cache| {
+            cache
+                .keys()
+                .filter(|(_, sid)| sid == session_id)
+                .cloned()
+                .collect()
+        })
 /// 通过 ACP `session/load` 回放历史消息；适用于没有本地会话文件、但会回放历史的 CLI。
 pub fn load_messages(agent_id: &str, session_id: &str, cwd: &str, limit: usize) -> Vec<ChatMessage> {
     if session_id.trim().is_empty() || cwd.trim().is_empty() {
