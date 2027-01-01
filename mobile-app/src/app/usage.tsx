@@ -328,3 +328,97 @@ export default function UsageScreen() {
               <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: sourceColor(call.source, palette) }} />
               <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                 <Text style={{ color: palette.text, fontSize: 11.5, fontWeight: '600' }} numberOfLines={1}>
+                  {call.agent} · {call.model}
+                </Text>
+                <Text style={{ color: palette.faint, fontSize: 9.5 }} numberOfLines={1}>
+                  {call.project} · {call.timestamp ? timeAgo(call.timestamp) : '—'}
+                  {call.durationMs > 0 ? ` · ${(call.durationMs / 1000).toFixed(1)}s` : call.latencyMs > 0 ? ` · ${(call.latencyMs / 1000).toFixed(1)}s` : ''}
+                </Text>
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={{ color: palette.text, fontSize: 12, fontWeight: '700' }}>
+                  {compact(call.tokens)}
+                </Text>
+                <Text style={{ color: sourceColor(call.source, palette), fontSize: 8.5, fontWeight: '700' }}>
+                  {SOURCE_LABEL[call.source] ?? call.source}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </Card>
+
+        <Text style={{ color: palette.faint, fontSize: 10, lineHeight: 16, paddingHorizontal: 4 }}>
+          口径：本地日志实测来自各 CLI 自己写入磁盘的 usage 记录；网关实测来自
+          ~/.agent-ledger/llm-calls.jsonl；文本粗估只在没有 usage 记录时按可见正文字数估算（不含上下文重发）；Trae
+          IDE / 豆包等云端会话本地拿不到正文与 token，只计入未计量会话。网关与本地日志是两套独立来源，同一请求同时经过两者时可能重复计入。
+        </Text>
+      </ScrollView>
+    </Screen>
+  );
+}
+
+function Legend({ color, label, palette }: { color: string; label: string; palette: Palette }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+      <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color }} />
+      <Text style={{ color: palette.muted, fontSize: 10.5 }}>{label}</Text>
+    </View>
+  );
+}
+
+function MiniStat({
+  icon,
+  value,
+  label,
+  palette,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  value: string;
+  label: string;
+  palette: Palette;
+}) {
+  return (
+    <View
+      style={{
+        flexBasis: '47%',
+        flexGrow: 1,
+        borderRadius: radius.md,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: palette.border,
+        backgroundColor: palette.surface2,
+        padding: 10,
+        gap: 2,
+      }}
+    >
+      <Ionicons name={icon} size={13} color={palette.muted} />
+      <Text style={{ color: palette.text, fontSize: 14, fontWeight: '700' }}>{value}</Text>
+      <Text style={{ color: palette.faint, fontSize: 9.5 }}>{label}</Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  tag: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  agentPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 7,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    maxWidth: '100%',
+  },
+});

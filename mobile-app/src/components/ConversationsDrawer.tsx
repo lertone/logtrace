@@ -18,6 +18,7 @@ import { Text } from './Text';
 import { AgentBadge, Btn, Sheet, useToast } from './ui';
 import { useApp } from '../lib/store';
 import { openChatDrawer, setChatDrawerOpener } from '../lib/chat-drawer';
+import { requestChatOpen, type ChatOpenRequest } from '../lib/chat-open-signal';
 import { readSessionCache, writeSessionCache } from '../lib/session-cache';
 import { prettySessionTitle, timeAgo } from '../lib/format';
 import type { AgentSession } from '../lib/types';
@@ -197,24 +198,27 @@ export function ConversationsDrawer() {
 
   const close = () => setOpen(false);
 
-  /** 已经在对话页时用 replace，避免每次选会话都往栈里塞一层。 */
-  const goChat = (params: Record<string, string>) => {
+  /** 已经在对话页时直接通知对话页打开标签，否则走路由跳转。 */
+  const goChat = (params: Record<string, string>, request: ChatOpenRequest) => {
+    if (pathname === '/chat' && requestChatOpen(request)) return;
+    // 每次跳转带一个时间戳 nonce：同一个会话再次点开也能被识别为新请求，同时避免旧参数重放。
+    const next = { ...params, t: String(Date.now()) };
     if (pathname === '/chat') {
-      router.replace({ pathname: '/chat', params });
+      router.replace({ pathname: '/chat', params: next });
     } else {
-      router.push({ pathname: '/chat', params });
+      router.push({ pathname: '/chat', params: next });
     }
   };
 
   const openSession = (session: AgentSession) => {
     close();
     markChatRecent([session.project]);
-    goChat({ sessionId: session.id, agentId: session.agentId });
+    goChat({ sessionId: session.id, agentId: session.agentId }, { session });
   };
 
   const startNew = () => {
     close();
-    goChat({ new: String(Date.now()) });
+    goChat({ new: String(Date.now()) }, { isNew: true });
   };
 
   const applyMetaResult = (items: Record<string, import('../lib/types').ChatSessionMeta>) => {
