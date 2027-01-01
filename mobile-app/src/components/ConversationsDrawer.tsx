@@ -19,12 +19,15 @@ import { AgentBadge, Btn, Sheet, useToast } from './ui';
 import { useApp } from '../lib/store';
 import { openChatDrawer, setChatDrawerOpener } from '../lib/chat-drawer';
 import { requestChatOpen, type ChatOpenRequest } from '../lib/chat-open-signal';
-import { readSessionCache, writeSessionCache } from '../lib/session-cache';
+import { readSessionCache, readSessionCacheSync, writeSessionCache } from '../lib/session-cache';
 import { prettySessionTitle, timeAgo } from '../lib/format';
-import type { AgentSession } from '../lib/types';
+import type { AgentSession, ChatSessionMeta } from '../lib/types';
 
 const ALIAS_KEY = 'logtrace.chat.alias.v1';
 const HIDDEN_KEY = 'logtrace.chat.hidden.v1';
+
+/** 本地改名/删除偏好：读一次后缓存在进程内，抽屉再打开时秒出。 */
+let prefsMemory: { alias: Record<string, string>; hidden: string[] } | null = null;
 
 /** 所有界面右上角的入口：打开右侧「项目和对话」抽屉。 */
 export function ConversationsButton({
@@ -83,12 +86,14 @@ export function ConversationsDrawer() {
   const { api, palette, chatRecent, markChatRecent, snapshot, patchSnapshot } = useApp();
   const { show } = useToast();
   const [open, setOpen] = useState(false);
-  const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [sessions, setSessions] = useState<AgentSession[]>(() => readSessionCacheSync() ?? []);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
-  const [alias, setAlias] = useState<Record<string, string>>({});
-  const [hidden, setHidden] = useState<string[]>([]);
-  const [manage, setManage] = useState<AgentSession | null>(null);
+  const [alias, setAlias] = useState<Record<string, string>>(() => prefsMemory?.alias ?? {});
+  const [hidden, setHidden] = useState<string[]>(() => prefsMemory?.hidden ?? []);
+  const [manage, setManage] = useState<{ session: AgentSession; mode: 'rename' | 'delete' } | null>(
+    null,
+  );
   const [manageName, setManageName] = useState('');
   const slide = useRef(new Animated.Value(1)).current;
 
@@ -108,31 +113,38 @@ export function ConversationsDrawer() {
   }, [open, slide]);
 
   const loadPrefs = useCallback(async () => {
+    if (prefsMemory) return;
     try {
       const [rawAlias, rawHidden] = await Promise.all([
         AsyncStorage.getItem(ALIAS_KEY),
         AsyncStorage.getItem(HIDDEN_KEY),
       ]);
-      setAlias(rawAlias ? (JSON.parse(rawAlias) as Record<string, string>) : {});
-      setHidden(rawHidden ? (JSON.parse(rawHidden) as string[]) : []);
+      const nextAlias = rawAlias ? (JSON.parse(rawAlias) as Record<string, string>) : {};
+      const nextHidden = rawHidden ? (JSON.parse(rawHidden) as string[]) : [];
+      prefsMemory = { alias: nextAlias, hidden: nextHidden };
+      setAlias(nextAlias);
+      setHidden(nextHidden);
     } catch {
       // 本地偏好读不出来不影响列表。
     }
   }, []);
 
   const load = useCallback(async () => {
-    if (!api) return;
-    setLoading(true);
-    try {
+    // 先用本地缓存直接铺满，不等网络。
+    const cachedSync = readSessionCacheSync();
+    if (cachedSync?.length) {
+      setSessions(cachedSync);
+    } else {
       const cached = await readSessionCache();
       if (cached.length) setSessions(cached);
-      // 打开抽屉时强制重扫：刚聊完的会话/项目立刻排到最前，不等 30 秒缓存。
-      const list = await api.sessions(60, true);
+    }
+    if (!api) return;
+    if (!cachedSync?.length) setLoading(true);
+    try {
+      // 不每次强制重扫：桌面扫描缓存 30 秒有效，聊天结束/切前台时对话页已经刷新过共享缓存。
+      const list = await api.sessions(60, false);
       void writeSessionCache(list);
-      setSessions((prev) => [
-        ...prev.filter((session) => session.id.startsWith('draft-')),
-        ...list,
-      ]);
+      setSessions((prev) => [...prev.filter((session) => session.id.startsWith('draft-')), ...list]);
     } catch {
       // 离线时保留缓存列表。
     } finally {
@@ -221,21 +233,64 @@ export function ConversationsDrawer() {
     goChat({ new: String(Date.now()) }, { isNew: true });
   };
 
-  const applyMetaResult = (items: Record<string, import('../lib/types').ChatSessionMeta>) => {
-    patchSnapshot((current) => ({ ...current, chatSessionMeta: items }));
+  const openRename = (session: AgentSession) => {
+    setManageName(titleOf(session));
+    setManage({ session, mode: 'rename' });
   };
 
+  const openDelete = (session: AgentSession) => {
+    setManage({ session, mode: 'delete' });
+  };
+
+  const patchMeta = (key: string, meta: ChatSessionMeta | null) => {
+    patchSnapshot((current) => {
+      const next = { ...(current.chatSessionMeta ?? {}) };
+      if (meta) next[key] = meta;
+      else delete next[key];
+      return { ...current, chatSessionMeta: next };
+    });
+  };
+
+  const applyAlias = (nextAlias: Record<string, string>) => {
+    setAlias(nextAlias);
+    prefsMemory = {
+      alias: nextAlias,
+      hidden: prefsMemory?.hidden ?? hidden,
+    };
+    void AsyncStorage.setItem(ALIAS_KEY, JSON.stringify(nextAlias)).catch(() => {});
+  };
+
+  const applyHidden = (nextHidden: string[]) => {
+    setHidden(nextHidden);
+    prefsMemory = {
+      alias: prefsMemory?.alias ?? alias,
+      hidden: nextHidden,
+    };
+    void AsyncStorage.setItem(HIDDEN_KEY, JSON.stringify(nextHidden)).catch(() => {});
+  };
+
+  /** 改名：先更新本地并关闭面板，再后台同步到电脑端，失败回滚。 */
   const saveManage = async () => {
     if (!manage) return;
+    const target = manage.session;
     const value = manageName.trim();
-    if (!api) {
-      show('还没有连接电脑，暂时无法同步改名', 'error');
-      return;
-    }
+    const key = metaKey(target);
+    const prevMeta = sharedMeta[key];
+    const prevAlias = alias;
+    const nextMeta: ChatSessionMeta = {
+      alias: value,
+      hidden: prevMeta?.hidden ?? false,
+      updatedAt: new Date().toISOString(),
+    };
+    applyAlias({ ...alias, [key]: value });
+    patchMeta(key, nextMeta);
+    setManage(null);
+    show(value ? '名称已保存' : '已恢复默认名称', 'ok');
+    if (!api) return;
     try {
       const result = await api.chatSetSessionMeta({
-        agentId: manage.agentId,
-        sessionId: manage.id,
+        agentId: target.agentId,
+        sessionId: target.id,
         alias: value,
       });
       const key = metaKey(manage);
