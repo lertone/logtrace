@@ -255,39 +255,78 @@ export function Usage({
               </button>
             ))}
           </div>
-          <select
-            value={providerFilter}
-            onChange={(e) => setProviderFilter(e.target.value)}
-          >
-            <option value="">全部 Provider</option>
-            {providerOptions.map((provider) => (
-              <option key={provider} value={provider}>
-                {provider}
-              </option>
-            ))}
-          </select>
-          <select
-            value={modelFilter}
-            onChange={(e) => setModelFilter(e.target.value)}
-          >
-            <option value="">全部模型</option>
-            {modelOptions.map((model) => (
-              <option key={model} value={model}>
-                {model}
-              </option>
-            ))}
-          </select>
-          {(cacheRead > 0 || cacheWrite > 0) && (
-            <span className="chip muted" title="网关请求的提示词缓存 Token（读 / 写）">
-              缓存 读 {fmtTokens(cacheRead)} · 写 {fmtTokens(cacheWrite)}
-            </span>
-          )}
+        </header>
+        <div className="ul-bars" role="img" aria-label="每日 Token 趋势">
+          {daily.map((row) => {
+            const height = Math.max(2, Math.round((row.tokens / dailyMax) * 100));
+            const observedH = row.tokens > 0 ? (row.observedTokens / row.tokens) * 100 : 0;
+            return (
+              <div
+                className="ul-bar-col"
+                key={row.date}
+                title={`${row.date}\n实测 ${compact(row.observedTokens)} · 估算 ${compact(
+                  row.estimatedTokens,
+                )} · ${row.calls} 次调用`}
+              >
+                <div className="ul-bar-track">
+                  <div className="ul-bar" style={{ height: `${height}%` }}>
+                    <i
+                      className="ul-bar-est"
+                      style={{ height: `${Math.max(0, 100 - observedH)}%` }}
+                    />
+                  </div>
+                </div>
+                <span>{row.date.slice(5)}</span>
+              </div>
+            );
+          })}
         </div>
-        <div className="usage-insight-grid">
-          <section className="chart-card usage-panel">
-            <div className="usage-panel-head">
-              <h3>Token 活动方阵</h3>
-              <span>近 30 天 · {activeDays} 天有消耗</span>
+      </section>
+
+      <div className="ul-two">
+        <section className="ul-card">
+          <header className="ul-card-head">
+            <div>
+              <strong>按 Agent</strong>
+              <span>实测与估算分别列出，来源标签可对照上方说明</span>
+            </div>
+          </header>
+          {agents.length === 0 ? (
+            <div className="ul-empty-inline">暂无 Agent 用量</div>
+          ) : (
+            <div className="ul-table">
+              <div className="ul-row ul-row-head ul-row-agent">
+                <span>Agent</span>
+                <span>Token</span>
+                <span>实测 / 估算</span>
+                <span>会话 / 调用</span>
+                <span>时长</span>
+              </div>
+              {agents.map((agent) => (
+                <div className="ul-row ul-row-agent" key={`${agent.agentId}-${agent.agent}`}>
+                  <AgentCell agent={agent} />
+                  <span className="ul-num">{compact(agent.tokens)}</span>
+                  <span className="ul-split-cell">
+                    <b>{compact(agent.observedTokens)}</b>
+                    {agent.estimatedTokens > 0 ? (
+                      <em>估算 {compact(agent.estimatedTokens)}</em>
+                    ) : null}
+                  </span>
+                  <span className="ul-muted">
+                    {agent.sessions} / {agent.calls}
+                  </span>
+                  <span className="ul-muted">{fmtMinutes(agent.minutes)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="ul-card">
+          <header className="ul-card-head">
+            <div>
+              <strong>按模型</strong>
+              <span>本地日志与网关实测的模型拆分</span>
             </div>
             {!hasGatewayDaily ? (
               <div className="usage-empty-note">
