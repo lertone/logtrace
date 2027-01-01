@@ -4721,6 +4721,116 @@ fn ask_permission(
     });
 }
 
+/// Claude Code 的 AskUserQuestion：把问题与选项交给前端弹窗，回答写回 updatedInput.answers。
+fn ask_claude_question(
+    warm: &Arc<WarmSession>,
+    request_id: String,
+    request: &serde_json::Value,
+    questions: &[serde_json::Value],
+) {
+    let normalized: Vec<serde_json::Value> = questions
+        .iter()
+        .map(|question| {
+            let mut item = question.clone();
+            let text = question
+                .get("question")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if let Some(obj) = item.as_object_mut() {
+                // Claude 的回答键就是问题原文，统一放进 id 供前端提交。
+                obj.entry("id").or_insert(serde_json::Value::String(text));
+            }
+            item
+        })
+        .collect();
+    let title = normalized
+        .first()
+        .and_then(|q| q.get("question"))
+        .and_then(|v| v.as_str())
+        .map(|text| format!("Claude 提问：{}", text.chars().take(60).collect::<String>()))
+        .unwrap_or_else(|| "Claude 需要你的选择".into());
+    let input_obj = request.get("input").cloned().filter(|v| v.is_object());
+    register_permission_full(
+        warm,
+        title,
+        "question".into(),
+        String::new(),
+        Vec::new(),
+        Some(serde_json::Value::Array(normalized)),
+        move |picked| {
+            let parsed = picked
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+            let answers_raw = parsed
+                .as_ref()
+                .and_then(|v| v.get("answers"))
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            let response_text = parsed
+                .as_ref()
+                .and_then(|v| v.get("response"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if answers_raw.is_empty() && response_text.is_empty() {
+                return serde_json::json!({
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "success",
+                        "request_id": request_id,
+                        "response": {
+                            "behavior": "deny",
+                            "message": "用户没有回答这些问题，请根据已有信息继续或换一种方式询问"
+                        }
+                    }
+                });
+            }
+            let Some(input) = input_obj else {
+                return serde_json::json!({
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "success",
+                        "request_id": request_id,
+                        "response": {
+                            "behavior": "deny",
+                            "message": "提问请求缺少原始问题列表"
+                        }
+                    }
+                });
+            };
+            let mut map = input.as_object().cloned().unwrap_or_default();
+            let mut answers = serde_json::Map::new();
+            for (key, value) in answers_raw {
+                let text = match value {
+                    serde_json::Value::String(text) => text,
+                    serde_json::Value::Array(items) => items
+                        .iter()
+                        .filter_map(|item| item.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    other => other.to_string(),
+                };
+                if !text.trim().is_empty() {
+                    answers.insert(key, serde_json::Value::String(text));
+                }
+            }
+            map.insert("answers".into(), serde_json::Value::Object(answers));
+            if !response_text.is_empty() {
+                map.insert("response".into(), serde_json::Value::String(response_text));
+            }
+            serde_json::json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": request_id,
+                    "response": {
+                        "behavior": "allow",
+                        "updatedInput": serde_json::Value::Object(map)
+                    }
+                }
 /// Claude Code 的 can_use_tool 审批：回复 control_response，允许时原样放行工具输入。
 fn ask_claude_permission(warm: &Arc<WarmSession>, request_id: String, request: &serde_json::Value) {
     let tool_name = request
