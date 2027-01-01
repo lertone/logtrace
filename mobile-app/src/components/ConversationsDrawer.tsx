@@ -469,31 +469,52 @@ export function ConversationsDrawer() {
           )}
         </ScrollView>
 
-        <Sheet visible={!!manage} onClose={() => setManage(null)} title="管理会话">
-          <Text style={{ color: palette.muted, fontSize: 11.5, fontWeight: '700', marginBottom: 8 }}>
-            显示名称
-          </Text>
-          <TextInput
-            value={manageName}
-            onChangeText={setManageName}
-            placeholder={manage?.title ?? '会话名称'}
-            placeholderTextColor={palette.faint}
-            style={[
-              styles.manageInput,
-              {
-                color: palette.text,
-                backgroundColor: palette.surface,
-                borderColor: palette.border,
-              },
-            ]}
-          />
-          <Text style={{ color: palette.faint, fontSize: 10.5, marginTop: 8, lineHeight: 16 }}>
-            改名和删除会同步到电脑端，并保留在这台手机和电脑的共享记录里；删除只移出列表，不删除 CLI 原始会话文件。
-          </Text>
-          <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
-            <Btn title="保存名称" small onPress={() => void saveManage()} />
-            <Btn title="删除对话" small variant="danger" onPress={() => void hideManaged()} />
-          </View>
+        <Sheet
+          visible={!!manage}
+          onClose={() => setManage(null)}
+          title={manage?.mode === 'delete' ? '删除对话' : '重命名对话'}
+        >
+          {manage?.mode === 'delete' ? (
+            <>
+              <Text style={{ color: palette.text, fontSize: 12.5, lineHeight: 19, fontWeight: '600' }}>
+                从手机和电脑的列表里移除「{titleOf(manage.session)}」？
+              </Text>
+              <Text style={{ color: palette.faint, fontSize: 10.5, marginTop: 8, lineHeight: 16 }}>
+                只移出对话列表，不删除 CLI 原始会话文件，之后仍可在电脑端恢复。
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
+                <Btn title="取消" small variant="ghost" onPress={() => setManage(null)} />
+                <Btn title="删除" small variant="danger" onPress={() => void hideManaged()} />
+              </View>
+            </>
+          ) : (
+            <>
+              <Text style={{ color: palette.muted, fontSize: 11.5, fontWeight: '700', marginBottom: 8 }}>
+                显示名称
+              </Text>
+              <TextInput
+                value={manageName}
+                onChangeText={setManageName}
+                placeholder={manage?.session.title ?? '会话名称'}
+                placeholderTextColor={palette.faint}
+                autoFocus
+                style={[
+                  styles.manageInput,
+                  {
+                    color: palette.text,
+                    backgroundColor: palette.surface,
+                    borderColor: palette.border,
+                  },
+                ]}
+              />
+              <Text style={{ color: palette.faint, fontSize: 10.5, marginTop: 8, lineHeight: 16 }}>
+                改名会同步到电脑端，并保留在这台手机和电脑的共享记录里；留空恢复默认名称。
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
+                <Btn title="保存名称" small onPress={() => void saveManage()} />
+              </View>
+            </>
+          )}
         </Sheet>
       </Animated.View>
     </View>
@@ -560,6 +581,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 9,
     borderRadius: 10,
+  },
+  rowActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginLeft: 2,
+  },
+  rowAction: {
+    width: 28,
+    height: 28,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   manageInput: {
     height: 42,
