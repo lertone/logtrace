@@ -176,7 +176,8 @@ function inlineNodes(
 
 /**
  * 轻量 Markdown 渲染：标题、列表、引用、代码块、粗体/行内代码。
- * 长回复保留折叠，避免一屏塞满。
+ * 连续的文字块（标题/段落/列表/引用）合并进同一个可选中的 Text 树，
+ * 这样手机上长按拖选可以跨段复制，而不是只能选到单独一段。
  */
 export const Markdown = memo(function Markdown({
   text,
@@ -227,84 +228,36 @@ export const Markdown = memo(function Markdown({
     visible.push(...tail);
   }
 
-  return (
-    <View style={{ gap: 5 }}>
-      {visible.map((block, index) => {
-        if (block.kind === 'heading') {
-          const size = block.level === 1 ? 19 : block.level === 2 ? 16.5 : 14.5;
-          return (
-            <Text
-              key={index}
-              selectable={selectable}
-              style={{
-                color,
-                fontSize: size,
-                fontWeight: '800',
-                lineHeight: size * 1.35,
-                marginTop: index === 0 ? 0 : 4,
-              }}
-            >
-              {block.text}
-            </Text>
-          );
-        }
-        if (block.kind === 'table') {
-          return (
-            <View
-              key={index}
-              style={{
-                borderWidth: 1,
-                borderColor: palette.border,
-                borderRadius: 8,
-                overflow: 'hidden',
-              }}
-            >
-              {block.rows.map((row, rowIndex) => (
-                <View
-                  key={rowIndex}
-                  style={{
-                    flexDirection: 'row',
-                    borderTopWidth: rowIndex === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: palette.border,
-                    backgroundColor: rowIndex === 0 ? palette.surface3 : 'transparent',
-                  }}
-                >
-                  {row.map((cell, cellIndex) => (
-                    <Text
-                      key={cellIndex}
-                      selectable={selectable}
-                      style={{
-                        flex: 1,
-                        paddingHorizontal: 7,
-                        paddingVertical: 5,
-                        color,
-                        fontSize: 11.5,
-                        lineHeight: 16,
-                        fontWeight: rowIndex === 0 ? '700' : '400',
-                      }}
-                    >
-                      {inlineNodes(cell, color, 11.5, palette)}
-                    </Text>
-                  ))}
-                </View>
-              ))}
-            </View>
-          );
-        }
-        if (block.kind === 'divider') {
-          return (
-            <View
-              key={index}
-              style={{ height: 1, backgroundColor: palette.border, marginVertical: 4 }}
-            />
-          );
-        }
-        if (block.kind === 'code') {
-          if (!expanded) {
-            const lines = block.text ? block.text.split('\n').length : 0;
+  const groups: ReactNode[] = [];
+  let run: Block[] = [];
+  let runKey = 0;
+  const flushRun = () => {
+    if (run.length === 0) return;
+    const key = `run-${runKey++}`;
+    const blocksInRun = run;
+    run = [];
+    groups.push(
+      <Text
+        key={key}
+        selectable={selectable}
+        style={{ color, fontSize: 13, lineHeight: 20 }}
+      >
+        {blocksInRun.map((block, i) => {
+          const sep = i > 0 ? '\n\n' : '';
+          if (block.kind === 'heading') {
+            const size = block.level === 1 ? 19 : block.level === 2 ? 16.5 : 14.5;
             return (
-              <Text key={index} style={{ color: palette.faint, fontSize: 11 }}>
-                代码块已折叠（{lines} 行）
+              <Text
+                key={i}
+                style={{
+                  color,
+                  fontSize: size,
+                  fontWeight: '800',
+                  lineHeight: size * 1.35,
+                }}
+              >
+                {sep}
+                {block.text}
               </Text>
             );
           }
