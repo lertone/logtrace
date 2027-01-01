@@ -1554,6 +1554,33 @@ pub fn ledger() -> crate::models::UsageLedger {
                 &project,
                 &project_id,
             );
+        } else if ext == "jsonl" && session.agent_id == "kimi-cli" {
+            calls = kimi_native_calls(
+                std::path::Path::new(&session.source),
+                &session.id,
+                &session.agent,
+                &project,
+                &project_id,
+            );
+        } else if ext == "jsonl" && session.agent_id == "codebuddy-code" {
+            calls = codebuddy_native_calls(
+                std::path::Path::new(&session.source),
+                &session.id,
+                &session.agent,
+                &project,
+                &project_id,
+            );
+        }
+        if calls.is_empty() && session.agent_id == "qwen-code" {
+            if let Some(mut list) = qwen_calls.remove(&session.id) {
+                for call in &mut list {
+                    call.agent = session.agent.clone();
+                    call.project = project.clone();
+                    call.project_id = project_id.clone();
+                    call.session_id = session.id.clone();
+                }
+                calls = list;
+            }
         }
         if calls.is_empty() && session.tokens > 0 {
             calls.push(LedgerCall {
@@ -1672,6 +1699,16 @@ pub fn ledger() -> crate::models::UsageLedger {
             message_count: session.message_count,
         });
         all_calls.extend(calls);
+    }
+
+    // Qwen 用量文件里还有已删除会话或后台记忆抽取的调用，没能挂到会话行的也计入整体。
+    for (_, mut list) in qwen_calls {
+        for call in &mut list {
+            if call.project.is_empty() {
+                call.project = "未归属".to_string();
+            }
+        }
+        all_calls.extend(list);
     }
 
     // 3) 聚合：来源 / Agent / 模型 / 项目 / 日期 / 最近调用。
@@ -2156,5 +2193,46 @@ mod tests {
         .expect("path should resolve");
         assert_eq!(hit.id, "p2");
         assert!(project_for_path(r"C:\Users\HP\Desktop\Other", &projects).is_none());
+    }
+
+    #[test]
+    fn kimi_wire_usage_records_become_native_calls() {
+        let dir = std::env::temp_dir().join(format!("logtrace-kimi-usage-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("wire.jsonl");
+        let lines = [
+            serde_json::json!({"type":"usage.record","agentId":"main","model":"kimi-k2","usage":{"inputOther":1200,"output":30,"inputCacheRead":400,"inputCacheCreation":10},"time":1798828810551i64}).to_string(),
+            serde_json::json!({"type":"turn.ended"}).to_string(),
+        ];
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        let calls = kimi_native_calls(&file, "sess-1", "Kimi CLI", "demo", "p1");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].agent_id, "kimi-cli");
+        assert_eq!(calls[0].model, "kimi-k2");
+        assert_eq!(calls[0].input, 1200);
+        assert_eq!(calls[0].output, 30);
+        assert_eq!(calls[0].cache_read, 400);
+        assert_eq!(calls[0].tokens, 1240);
+        assert!(calls[0].observed);
+    }
+
+    #[test]
+    fn codebuddy_raw_usage_is_deduped_by_message_id() {
+        let dir = std::env::temp_dir().join(format!("logtrace-cb-usage-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("session.jsonl");
+        let first = serde_json::json!({"type":"message","timestamp":1793178111972i64,"providerData":{"model":"deepseek-v4.1-flash","messageId":"m1","rawUsage":{"prompt_tokens":36593,"completion_tokens":537,"total_tokens":37130,"prompt_cache_hit_tokens":25984}}});
+        let second = serde_json::json!({"type":"function_call","timestamp":1793178111972i64,"providerData":{"model":"deepseek-v4.1-flash","messageId":"m1","rawUsage":{"prompt_tokens":36593,"completion_tokens":537,"total_tokens":37130,"prompt_cache_hit_tokens":25984}}});
+        let third = serde_json::json!({"type":"message","timestamp":1793178195171i64,"providerData":{"model":"deepseek-v4.1-flash","messageId":"m2","rawUsage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}}});
+        std::fs::write(&file, [first, second, third].iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+        let calls = codebuddy_native_calls(&file, "sess-2", "CodeBuddy Code", "demo", "p2");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].model, "deepseek-v4.1-flash");
+        assert_eq!(calls[0].tokens, 37130);
+        assert_eq!(calls[0].cache_read, 25984);
+        assert_eq!(calls[1].tokens, 120);
+        assert_eq!(calls[1].agent_id, "codebuddy-code");
     }
 }
