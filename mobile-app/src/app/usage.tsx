@@ -108,3 +108,113 @@ export default function UsageScreen() {
                   </Text>
                 </View>
                 <Text style={{ color: palette.muted, fontSize: 10.5 }}>
+                  {source.sessions > 0 ? `${source.sessions} 个会话 · ` : ''}
+                  {source.calls} 次调用
+                </Text>
+                <Text style={{ color: palette.faint, fontSize: 10, lineHeight: 15 }}>{source.note}</Text>
+              </Card>
+            );
+          })}
+        </View>
+
+        <SectionTitle title="近 30 天趋势" icon="bar-chart-outline" hint="绿色实测，橙色估算" />
+        <Card style={{ padding: 12 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 110 }}>
+            {daily.map((row) => {
+              const height = Math.max(2, Math.round((row.tokens / dailyMax) * 100));
+              const observedRatio = row.tokens > 0 ? row.observedTokens / row.tokens : 1;
+              return (
+                <View key={row.date} style={{ flex: 1, height: '100%', justifyContent: 'flex-end' }}>
+                  <View
+                    style={{
+                      height: `${height}%`,
+                      minHeight: 2,
+                      borderRadius: 3,
+                      backgroundColor: palette.ok,
+                      overflow: 'hidden',
+                      justifyContent: 'flex-end',
+                    }}
+                  >
+                    <View
+                      style={{
+                        height: `${Math.max(0, (1 - observedRatio) * 100)}%`,
+                        backgroundColor: palette.warn,
+                      }}
+                    />
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
+            <Text style={{ color: palette.faint, fontSize: 9.5 }}>{daily[0]?.date?.slice(5) ?? ''}</Text>
+            <Text style={{ color: palette.faint, fontSize: 9.5 }}>
+              {daily[daily.length - 1]?.date?.slice(5) ?? ''}
+            </Text>
+          </View>
+        </Card>
+
+        <SectionTitle title="按 Agent" icon="hardware-chip-outline" hint={`${ledger.agents.length} 个 Agent`} />
+        <Card style={{ padding: 0 }}>
+          {ledger.agents.map((agent, index) => (
+            <View
+              key={`${agent.agentId}-${agent.agent}`}
+              style={[
+                styles.row,
+                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
+              ]}
+            >
+              <AgentBadge id={agent.agentId || agent.agent} name={agent.agent} size={28} />
+              <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
+                  {agent.agent}
+                </Text>
+                <Text style={{ color: palette.faint, fontSize: 10 }} numberOfLines={1}>
+                  {agent.sessions} 个会话 · {agent.calls} 次调用 · {fmtMinutes(agent.minutes)}
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                  {agent.sources.map((source) => (
+                    <View
+                      key={source}
+                      style={[
+                        styles.tag,
+                        { borderColor: `${sourceColor(source, palette)}55`, backgroundColor: `${sourceColor(source, palette)}18` },
+                      ]}
+                    >
+                      <Text style={{ color: sourceColor(source, palette), fontSize: 8.5, fontWeight: '700' }}>
+                        {SOURCE_LABEL[source] ?? source}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+              <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                <Text style={{ color: palette.text, fontSize: 15, fontWeight: '800' }}>
+                  {compact(agent.tokens)}
+                </Text>
+                {agent.estimatedTokens > 0 ? (
+                  <Text style={{ color: palette.warn, fontSize: 9 }}>
+                    估算 {compact(agent.estimatedTokens)}
+                  </Text>
+                ) : (
+                  <Text style={{ color: palette.ok, fontSize: 9 }}>实测</Text>
+                )}
+              </View>
+            </View>
+          ))}
+        </Card>
+
+        <SectionTitle title="按模型" icon="cube-outline" hint={`${ledger.models.length} 个模型`} />
+        <Card style={{ padding: 0 }}>
+          {ledger.models.map((model, index) => (
+            <View
+              key={`${model.model}-${model.provider}`}
+              style={[
+                styles.row,
+                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
+              ]}
+            >
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '700' }} numberOfLines={1}>
+                  {model.model}
+                </Text>
