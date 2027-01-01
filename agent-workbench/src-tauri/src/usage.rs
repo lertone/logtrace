@@ -624,6 +624,116 @@ fn attach_series(out: &mut [ProjectUsage], calls: &[LlmCall], days: i64) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 统一用量账本：网关实测 + 本地 CLI 日志实测 + 文本粗估 + 未计量会话
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct LedgerCall {
+    timestamp: String,
+    source: String,
+    agent_id: String,
+    agent: String,
+    project: String,
+    project_id: String,
+    model: String,
+    provider: String,
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+    tokens: i64,
+    observed: bool,
+    estimated: bool,
+    calls: usize,
+    latency_ms: i64,
+    duration_ms: i64,
+    session_id: String,
+}
+
+fn agent_id_for_name(name: &str) -> String {
+    let lower = name.trim().to_lowercase();
+    if lower.is_empty() || lower == "未标注 agent" || lower == "gateway" {
+        return String::new();
+    }
+    if lower.contains("claude") {
+        return "claude-code".into();
+    }
+    if lower.contains("copilot") {
+        return "copilot-cli".into();
+    }
+    if lower.contains("codex") {
+        return "codex".into();
+    }
+    if lower.contains("opencode") {
+        return "opencode".into();
+    }
+    if lower.contains("豆包") || lower.contains("doubao") {
+        return "doubao".into();
+    }
+    if lower.contains("trae") {
+        return "trae-cn".into();
+    }
+    if lower.contains("gemini") {
+        return "gemini-cli".into();
+    }
+    if lower.contains("qwen") {
+        return "qwen-code".into();
+    }
+    if lower.contains("kimi") {
+        return "kimi-cli".into();
+    }
+    if lower.contains("cursor") {
+        return "cursor".into();
+    }
+    if lower.contains("minimax") {
+        return "minimax-code".into();
+    }
+    if lower.contains("iflow") {
+        return "iflow".into();
+    }
+    if lower.contains("zcode") {
+        return "zcode".into();
+    }
+    if lower.contains("workbuddy") {
+        return "workbuddy".into();
+    }
+    if lower.contains("cindy") {
+        return "cindy".into();
+    }
+    if lower.contains("qoder") {
+        return "qoder-cli".into();
+    }
+    String::new()
+}
+
+fn display_agent(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("gateway") {
+        "未标注 Agent".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn file_stamp(path: &std::path::Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let stamp = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    Some((stamp, meta.len()))
+}
+
+/// GitHub Copilot CLI 的 events.jsonl：每条 session.usage_record 是一次真实模型调用。
+fn copilot_native_calls(
+    path: &std::path::Path,
+    session_id: &str,
+    project: &str,
+    project_id: &str,
+) -> Vec<LedgerCall> {
 #[cfg(test)]
 mod tests {
     use super::*;
