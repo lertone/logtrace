@@ -878,3 +878,113 @@ function ChatSessionPane({
   }, [isActive, api, session.agentId, session.id, session.source]);
 
   // 回到前台：另一台设备可能在后台期间发了消息或完成了回复，
+  // 只重读当前正在看的会话，后台标签不跟着发请求。
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' || !api) return;
+      void loadSessions(true);
+      if (!isActiveRef.current) return;
+      const current = activeRef.current;
+      if (current && current.source && !runRef.current) {
+        reloadCanonical(current);
+      }
+    });
+    return () => sub.remove();
+  }, [api, loadSessions, reloadCanonical]);
+
+  // 快照里的对话版本号变化说明另一端产生了新回复；只有当前标签需要兜底重读。
+  useEffect(() => {
+    const revision = snapshot?.chatRevision;
+    const previous = revisionRef.current;
+    revisionRef.current = revision;
+    if (revision === undefined || previous === undefined || revision === previous) return;
+    if (!isActiveRef.current || !active || !api || busy || runRef.current) return;
+    if (Date.now() - skipRevisionReloadRef.current < 2500) return;
+    reloadCanonical(active);
+  }, [snapshot?.chatRevision, active, api, busy, reloadCanonical]);
+
+  const sendText = async (
+    rawText: string,
+    files: { name: string; path: string }[],
+    fromComposer: boolean,
+  ) => {
+    const text = rawText.trim();
+    if ((!text && files.length === 0) || !api || !active || busy) return;
+    const target = active;
+    const targetSessionId = sessionIdRef.current;
+    setError('');
+    canonicalTokenRef.current += 1;
+    finishedRunRef.current = '';
+    finishedTextRef.current = '';
+    activePromptRef.current = '';
+    const echo = files.length
+      ? `${text || '（附件）'}\n\n附件：${files.map((item) => item.name).join('、')}`
+      : text;
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', text: echo, at: new Date().toISOString() },
+    ]);
+    if (fromComposer) {
+      setInput('');
+      setAttachments([]);
+    }
+    setBusy(true);
+    streamRef.current = '';
+    toolsRef.current = [];
+    setStreamText('');
+    setTools([]);
+    startedRef.current = Date.now();
+    markChatRecent([target.project, target.cwd]);
+    try {
+      const { runId } = await api.chatSend({
+        agentId: target.agentId,
+        sessionId: targetSessionId,
+        cwd: target.cwd,
+        text: text || '请查看附件',
+        readOnly: false,
+        attachments: files.length ? files.map((item) => item.path) : undefined,
+      });
+      if (activeRef.current?.id !== target.id || sessionIdRef.current !== targetSessionId) {
+        // 发送等待期间已切走：这轮继续在桌面跑，回到原会话时可从快照接回。
+        return;
+      }
+      runRef.current = { runId, since: 0 };
+      timerRef.current = setTimeout(() => void poll(), 30);
+      // 立刻把这条会话排到最前，退出对话后抽屉/项目列表能一眼找到。
+      const nowIso = new Date().toISOString();
+      onSessionReplaced({ ...target, updatedAt: nowIso });
+    } catch (e) {
+      if (activeRef.current?.id !== target.id) return;
+      setBusy(false);
+      const message = friendlyChatError(e instanceof Error ? e.message : String(e));
+      setError(message);
+      show(message, 'error');
+    }
+  };
+
+  sendTextRef.current = sendText;
+  const send = async () => {
+    await sendText(input, attachments, true);
+  };
+
+  const lastUserText = (() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'user') return messages[i].text;
+    }
+    return '';
+  })();
+  // 稳定回调：避免每次快照/状态刷新都让 memo 化的消息行全部重绘。
+  const retryLast = useCallback(() => {
+    if (busyRef.current) return;
+    const list = messagesRef.current;
+    let last = '';
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].role === 'user') {
+        last = list[i].text;
+        break;
+      }
+    }
+    if (last) void sendTextRef.current(last, [], false);
+  }, []);
+  const editMessage = useCallback((text: string) => {
+    if (busyRef.current) return;
