@@ -12523,3 +12523,113 @@ body.widget-body::before {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 14px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.ul-hero-split span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ul-hero-hint {
+  margin: 9px 0 0;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--text-3);
+}
+.ul-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.ul-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.ul-stat-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  margin-bottom: 4px;
+}
+.ul-stat strong {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+.ul-stat > span:last-child {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.ul-sources {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+}
+.ul-source-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  text-align: left;
+  color: var(--text);
+  transition: border-color 0.14s ease, opacity 0.14s ease, background 0.14s ease;
+}
+.ul-source-card:hover {
+  border-color: var(--border-strong);
+}
+.ul-source-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.ul-source-card.is-dim {
+  opacity: 0.62;
+}
+.ul-source-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.ul-source-head strong {
+  font-weight: 600;
+  color: var(--text);
+}
+.ul-source-head em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 9.5px;
+  color: var(--accent);
+}
+.ul-source-value {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+.ul-source-meta {
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.ul-source-note {
+  font-size: 10px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.ul-card {
+  border-radius: 14px;
+  border: 1px solid var(--border);
