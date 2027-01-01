@@ -227,51 +227,31 @@ export function Usage({
               <strong>{source.label}</strong>
               {sourceFilter === source.id ? <em>筛选中</em> : null}
             </span>
-          ) : null}
-        </div>
-        <div className="stat-seg">
-          <span className="stat-label">本地会话</span>
-          <span className="stat-num">{fmtTokens(localTotal)}</span>
-          <span className="stat-seg-foot">
-            {localTotal > 0 ? "未经网关，仅作参考" : "还没有可读的本地会话日志"}
-          </span>
-        </div>
-        <div className="stat-seg">
-          <span className="stat-label">平均待办周期</span>
-          <span className="stat-num">{fmtDuration(overallAvg)}</span>
-          <span className="stat-seg-foot">
-            {doneTodos.length > 0
-              ? `${doneTodos.length} 条已完成待办`
-              : "完成第一条待办后才有数据"}
-          </span>
-        </div>
-        <div className="stat-seg">
-          <span className="stat-label">项目处理时间</span>
-          <span className="stat-num">{fmtDuration(totalMinutes)}</span>
-          <span className="stat-seg-foot">
-            {totalMinutes > 0
-              ? `${totalSessionCount} 个会话 + 账本活动估算`
-              : "还没有可读的本地会话"}
-          </span>
-        </div>
-      </div>
+            <span className="ul-source-value">{compact(source.tokens)} tok</span>
+            <span className="ul-source-meta">
+              {source.sessions > 0 ? `${source.sessions} 个会话 · ` : ""}
+              {source.calls} 次调用
+            </span>
+            <span className="ul-source-note">{source.note}</span>
+          </button>
+        ))}
+      </section>
 
-      <div className="usage-scroll">
-        <div className="usage-filter-bar">
-          <div className="usage-range-tabs">
-            {[
-              ["今天", 1],
-              ["7 天", 7],
-              ["30 天", 30],
-              ["90 天", 90],
-              ["全部", 0],
-            ].map(([label, value]) => (
+      <section className="ul-card">
+        <header className="ul-card-head">
+          <div>
+            <strong>每日 Token 趋势</strong>
+            <span>实测与估算分开堆叠，悬停查看当天数值</span>
+          </div>
+          <div className="ul-seg">
+            {[7, 30, 60].map((days) => (
               <button
-                key={label}
-                className={rangeDays === value ? "active" : ""}
-                onClick={() => setRangeDays(value as number)}
+                key={days}
+                type="button"
+                className={rangeDays === days ? "is-active" : ""}
+                onClick={() => setRangeDays(days)}
               >
-                {label}
+                {days} 天
               </button>
             ))}
           </div>
