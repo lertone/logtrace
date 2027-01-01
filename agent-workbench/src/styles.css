@@ -12776,7 +12776,7 @@ body.widget-body::before {
   text-transform: uppercase;
 }
 .ul-row-agent { grid-template-columns: minmax(0, 1.4fr) 72px minmax(0, 1.1fr) 78px 72px; }
-.ul-row-model { grid-template-columns: minmax(0, 1.5fr) 68px minmax(0, 1fr) 44px; }
+.ul-row-model { grid-template-columns: minmax(0, 1.5fr) 76px 64px minmax(0, 1fr) 40px; }
 .ul-row-project { grid-template-columns: minmax(0, 1.1fr) 64px minmax(0, 1.8fr) 82px 70px 92px; }
 .ul-row-session { grid-template-columns: minmax(0, 1.9fr) minmax(0, 0.95fr) minmax(0, 0.9fr) 112px 66px 88px; }
 .ul-row-call { grid-template-columns: 84px 96px minmax(0, 0.95fr) minmax(0, 1fr) 80px 64px 54px; }

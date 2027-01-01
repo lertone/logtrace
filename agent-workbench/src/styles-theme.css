@@ -1363,3 +1363,6 @@ textarea {
   letter-spacing: -0.012em;
 }
 .ws-dock-item-sub {
+  font-weight: 500;
+  color: var(--text-2);
+}
