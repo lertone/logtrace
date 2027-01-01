@@ -438,3 +438,113 @@ function ChatSessionPane({
   // 会话已有的累计 token（来自桌面端扫描），加上本次打开的增量。
   const [baseTokens, setBaseTokens] = useState(session.tokens ?? 0);
   const [rate, setRate] = useState(0);
+  // Android 全屏（edge-to-edge）下窗口不会随输入法缩放，KeyboardAvoidingView
+  // 单独用不生效，这里按键盘高度把输入条整体抬起来。
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  // 输入框随内容长高，但最多 120，超出后在框内滚动，避免把对话顶走。
+  const [inputHeight, setInputHeight] = useState(42);
+  const [attachments, setAttachments] = useState<{ name: string; path: string }[]>([]);
+  // 用户上滑离开底部后，流式输出不再把列表拽回底部；打开长对话时先自动贴底。
+  const atBottomRef = useRef(true);
+  const initialPinRef = useRef(true);
+  const pinTokenRef = useRef(0);
+  const suppressScrollRef = useRef(false);
+  const scrollSuppressTokenRef = useRef(0);
+  const [showJump, setShowJump] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [artifact, setArtifact] = useState<{ name: string; path: string } | null>(null);
+  const [artifactBusy, setArtifactBusy] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [downloading, setDownloading] = useState('');
+  const [modelInfo, setModelInfo] = useState<SessionModelInfo | null>(null);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [modelLoading, setModelLoading] = useState(false);
+  const [modelError, setModelError] = useState('');
+  const [modelQuery, setModelQuery] = useState('');
+  const [modelSaving, setModelSaving] = useState('');
+  const [modelLabel, setModelLabel] = useState('');
+  const [optionSaving, setOptionSaving] = useState('');
+  // 桌面端转来的工具审批 / Agent 提问（手机端也能直接点允许或选答案）。
+  const [permission, setPermission] = useState<ChatPermissionRequest | null>(null);
+  const [permissionBusy, setPermissionBusy] = useState('');
+  const permissionBusyRef = useRef(false);
+  const [questionPicked, setQuestionPicked] = useState<Record<string, string[]>>({});
+  const [questionOther, setQuestionOther] = useState('');
+  const scrollRef = useRef<FlatList<ChatMessage> | null>(null);
+  const runRef = useRef<{ runId: string; since: number } | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 只有当前标签才向电脑拉历史：后台标签先读本机缓存，切过去再联网，打开对话不再同时拉起多个会话。
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const mountedRef = useRef(true);
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+    },
+    [],
+  );
+  const remoteLoadedRef = useRef(false);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const sendTextRef = useRef<
+    (text: string, files: { name: string; path: string }[], fromComposer: boolean) => Promise<void>
+  >(async () => {});
+  const streamRef = useRef('');
+  const toolsRef = useRef<string[]>([]);
+  const sessionIdRef = useRef(session.id.startsWith('draft-') ? '' : session.id);
+  const startedRef = useRef(0);
+  // 当前正在看的会话：异步回调（发送/轮询）回来时如果已经切走，就不要再改界面状态。
+  const activeRef = useRef<AgentSession | null>(null);
+  // 已经收尾的 run id / 正文：快照慢半拍时避免重复接回已结束的回复。
+  const finishedRunRef = useRef('');
+  const finishedTextRef = useRef('');
+  // 另一端发起回复时的用户消息：流式阶段先对齐，收尾时写进消息列表。
+  const activePromptRef = useRef('');
+  // 刚由本机完成回复的短窗口内，不让版本号兜底覆盖本地结果。
+  const skipRevisionReloadRef = useRef(0);
+  // 回读会话文件的令牌：切走会话后旧结果作废。
+  const canonicalTokenRef = useRef(0);
+  const revisionRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    activeRef.current = active;
+  }, [active]);
+
+  const activeMeta = active ? snapshot?.chatSessionMeta?.[`${active.agentId}|${active.id}`] : undefined;
+  const activeTitle = active
+    ? activeMeta?.alias?.trim() || prettySessionTitle(active.title)
+    : '';
+
+  /**
+   * 回复结束后重读 Agent 自己的会话文件（唯一真相），给 CLI 落盘留出余量：
+   * 没读到本轮正文时自动重试，手机和电脑最终显示同一份历史。
+   */
+  const reloadCanonical = useCallback(
+    (session: AgentSession, expected?: string) => {
+      if (!api || !session.source) return;
+      const token = ++canonicalTokenRef.current;
+      const target = compactText(expected ?? '').slice(-160);
+      const delays = [120, 500, 1200, 2400];
+      const attempt = (index: number) => {
+        if (canonicalTokenRef.current !== token) return;
+        const fire = () => {
+          if (canonicalTokenRef.current !== token) return;
+          if (
+            activeRef.current?.id !== session.id ||
+            activeRef.current?.agentId !== session.agentId
+          ) {
+            return;
+          }
+          api
+            .sessionMessages(session.agentId, session.id, session.source, 300)
+            .then((list) => {
+              if (canonicalTokenRef.current !== token) return;
+              if (
+                activeRef.current?.id !== session.id ||
+                activeRef.current?.agentId !== session.agentId
+              ) {
+                return;
+              }
+              // 落盘读取短暂返回空列表时，保留本机缓存/当前正文，不把界面清空。
