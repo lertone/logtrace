@@ -988,3 +988,113 @@ function ChatSessionPane({
   }, []);
   const editMessage = useCallback((text: string) => {
     if (busyRef.current) return;
+    setInput(text);
+  }, []);
+
+  /** 重启会话：停掉当前回复、清空临时状态并重新读取 CLI 落盘的历史。 */
+  const restartSession = async () => {
+    if (busy) await stopChat();
+    setError('');
+    setStreamText('');
+    streamRef.current = '';
+    setTools([]);
+    toolsRef.current = [];
+    setBusy(false);
+    if (active?.source) {
+      reloadCanonical(active);
+      show('已重新读取会话历史，下一条消息会重新连接 CLI', 'ok');
+    } else {
+      setMessages([]);
+      show('已清空当前草稿', 'ok');
+    }
+  };
+
+  /// 从手机选文件并上传到电脑；对话里只带路径，不内联正文。
+  const pickFiles = async () => {
+    if (!api) {
+      show('还没有连接桌面端', 'error');
+      return;
+    }
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        multiple: true,
+        copyToCacheDirectory: true,
+        type: '*/*',
+      });
+      if (result.canceled || !result.assets.length) return;
+      setUploading(true);
+      const uploaded: { name: string; path: string }[] = [];
+      for (const asset of result.assets) {
+        try {
+          const info = await uploadFileFromUri(api, {
+            name: asset.name || 'file',
+            uri: asset.uri,
+            size: asset.size,
+          });
+          uploaded.push({ name: info.name || asset.name || 'file', path: info.path });
+        } catch (e) {
+          show(e instanceof Error ? e.message : String(e), 'error');
+        }
+      }
+      if (uploaded.length) {
+        setAttachments((prev) => [...prev, ...uploaded].slice(0, 10));
+      }
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const copyMessage = useCallback(
+    async (text: string) => {
+      try {
+        await Clipboard.setStringAsync(text);
+        show('已复制', 'ok');
+      } catch {
+        show('复制失败，请长按文本手动复制', 'error');
+      }
+    },
+    [show],
+  );
+
+  const copyText = useCallback(
+    (text: string) => {
+      void copyMessage(text);
+    },
+    [copyMessage],
+  );
+
+  const openArtifact = useCallback((name: string, path: string) => {
+    setArtifact({ name, path });
+  }, []);
+
+  /** 这段会话里 Agent 产出的全部文件（右侧附件面板）。 */
+  const artifacts = useMemo(() => {
+    const list: { name: string; path: string }[] = [];
+    const seen = new Set<string>();
+    const push = (path: string) => {
+      if (seen.has(path)) return;
+      seen.add(path);
+      list.push({ name: fileBaseName(path), path });
+    };
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue;
+      extractArtifacts(message.text, active?.cwd ?? '').forEach(push);
+    }
+    if (streamText) extractArtifacts(streamText, active?.cwd ?? '').forEach(push);
+    return list;
+  }, [messages, streamText, active?.cwd]);
+
+  // 只有当前正在看的标签页接管「打开文件面板」入口。
+  useEffect(() => {
+    if (!isActive) {
+      setFilesOpen(false);
+      return;
+    }
+    setChatFilesOpener(() => setFilesOpen(true));
+    return () => setChatFilesOpener(null);
+  }, [isActive]);
+
+  // 后台标签页收到工具审批时，让顶部标签亮起等待标记。
+  const onWaitingChangeRef = useRef(onWaitingChange);
