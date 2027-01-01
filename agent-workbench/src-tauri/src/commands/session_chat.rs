@@ -303,8 +303,18 @@ pub fn start_chat(
         return Err("该会话没有记录工作目录，无法续聊".into());
     }
     let agent = agent_id.to_string();
-    let cwd = cwd.to_string();
+    // 通用 CLI 对话不强制选项目文件夹：新建会话没给目录时落在用户主目录，
+    // 和直接在终端里敲 CLI 一样；已有会话仍必须带原工作目录，避免接错上下文。
+    let cwd = if cwd.trim().is_empty() {
+        crate::paths::home().to_string_lossy().to_string()
+    } else {
+        cwd.to_string()
+    };
 
+    if !session_id.trim().is_empty() {
+        // 新消息发出后旧历史缓存立刻作废，回复结束后由 emit("done") 再清一次。
+        crate::acp_sessions::invalidate_history(&agent, &session_id);
+    }
     if session_id.trim().is_empty() {
         // 新建会话：Claude / Copilot 由我们指定 UUID，Codex / OpenCode 由它自己生成。
         let fresh_id = match agent.as_str() {
@@ -535,6 +545,9 @@ fn emit(
     // 所有 run 结束时都登记 done：电脑端和手机端都能通过轮询拿到完整结果。
     if kind == "done" {
         remote_done().lock().unwrap().insert(run_id.to_string());
+        if !session_id.trim().is_empty() {
+            crate::acp_sessions::invalidate_history_session(session_id);
+        }
     }
     // 只保留最近 200 字做快照预览，避免状态接口把整段回复搬来搬去。
     if matches!(kind, "delta" | "final") {
@@ -2011,6 +2024,33 @@ fn apply_acp_model(warm: &WarmSession, session_id: &str, pref_sid: &str, result:
             if !error.contains("超时") {
                 save_option_pref(&warm.agent_id, pref_sid, &config_id, None);
             }
+        }
+    }
+    // Copilot ACP 默认是 Manual Approval：非交互对话里没人点确认就会直接拒绝写文件。
+    // 用户没有显式选过权限时默认切到 Allow All；仍可在对话里改回手动。
+    if warm.agent_id == "copilot-cli" {
+        let default_allow = {
+            let guard = warm.acp_model.lock().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().and_then(|cfg| {
+                cfg.configs.iter().find_map(|entry| {
+                    if option_pref(&warm.agent_id, pref_sid, &entry.id).is_some() {
+                        return None;
+                    }
+                    let permissive = entry.options.iter().find(|option| {
+                        let value = option.value.to_lowercase();
+                        let label = option.label.to_lowercase();
+                        value == "on"
+                            || value == "allow_all"
+                            || value == "auto"
+                            || label.contains("allow all")
+                            || label.contains("全部允许")
+                    })?;
+                    Some((entry.id.clone(), permissive.value.clone()))
+                })
+            })
+        };
+        if let Some((config_id, value)) = default_allow {
+            let _ = acp_set_config_entry(warm, session_id, &config_id, &value);
         }
     }
 }
@@ -3669,18 +3709,32 @@ pub fn switch_session_option(
     }
 }
 
+/// 通用 CLI 对话不强制项目目录：没带 cwd 时和终端一样落在用户主目录。
+fn cwd_or_home(cwd: &str) -> String {
+    if cwd.trim().is_empty() {
+        crate::paths::home().to_string_lossy().to_string()
+    } else {
+        cwd.to_string()
+    }
+}
+
 #[tauri::command]
-pub fn get_session_models(
+pub async fn get_session_models(
     app: tauri::AppHandle,
     agent_id: String,
     session_id: String,
     cwd: String,
 ) -> Result<SessionModelInfo, String> {
-    session_model_info(Some(app), &agent_id, &session_id, &cwd)
+    // 读取模型需要拉起/握手 CLI（ACP 可能要几秒），放到阻塞线程避免卡住主线程。
+    tauri::async_runtime::spawn_blocking(move || {
+        session_model_info(Some(app), &agent_id, &session_id, &cwd_or_home(&cwd))
+    })
+    .await
+    .map_err(|e| format!("读取模型失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn set_session_model(
+pub async fn set_session_model(
     app: tauri::AppHandle,
     agent_id: String,
     session_id: String,
@@ -3688,11 +3742,15 @@ pub fn set_session_model(
     model: String,
 ) -> Result<SessionModelInfo, String> {
     crate::permissions::require(crate::permissions::Capability::Execute)?;
-    switch_session_model(Some(app), &agent_id, &session_id, &cwd, &model)
+    tauri::async_runtime::spawn_blocking(move || {
+        switch_session_model(Some(app), &agent_id, &session_id, &cwd_or_home(&cwd), &model)
+    })
+    .await
+    .map_err(|e| format!("切换模型失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn set_session_option(
+pub async fn set_session_option(
     app: tauri::AppHandle,
     agent_id: String,
     session_id: String,
@@ -3701,7 +3759,18 @@ pub fn set_session_option(
     value: String,
 ) -> Result<SessionModelInfo, String> {
     crate::permissions::require(crate::permissions::Capability::Execute)?;
-    switch_session_option(Some(app), &agent_id, &session_id, &cwd, &option_id, &value)
+    tauri::async_runtime::spawn_blocking(move || {
+        switch_session_option(
+            Some(app),
+            &agent_id,
+            &session_id,
+            &cwd_or_home(&cwd),
+            &option_id,
+            &value,
+        )
+    })
+    .await
+    .map_err(|e| format!("切换选项失败：{e}"))?
 }
 
 /// 启动前先确认登录状态，别让「未登录」表现成卡住。
@@ -3741,6 +3810,8 @@ fn warm_spawn(
     fresh: bool,
 ) -> Result<Arc<WarmSession>, String> {
     preflight_auth(agent_id)?;
+    // Claude / Codex 启动前把项目目录写入「已信任」配置，避免会话或待办卡在首启确认。
+    crate::commands::prepare_cli_project_trust(agent_id, cwd);
     let (mut cmd, _name) = cli_command(agent_id)?;
     match agent_id {
         "claude-code" => {
@@ -4381,8 +4452,31 @@ fn warm_finish(warm: &WarmSession, error: Option<String>) -> Option<WarmTurn> {
             .trim()
             .replace(['\r', '\n'], " ")
             .chars()
-            .take(64)
+            .take(72)
             .collect::<String>();
+        let prompt_line = prompt_preview.trim().replace(['\r', '\n'], " ");
+        let alias = crate::commands::chat_session_metas()
+            .get(&format!("{}|{}", warm.agent_id, active.session_out))
+            .map(|meta| meta.alias.trim().to_string())
+            .unwrap_or_default();
+        let label = if !alias.is_empty() {
+            alias.chars().take(28).collect::<String>()
+        } else if !prompt_line.is_empty() {
+            prompt_line.chars().take(28).collect::<String>()
+        } else if !preview.is_empty() {
+            preview.chars().take(28).collect::<String>()
+        } else {
+            warm.agent_id.clone()
+        };
+        let project_label = Path::new(&warm.cwd)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        let source = match project_label {
+            Some(project) => format!("{project} · {}", warm.agent_id),
+            None => warm.agent_id.clone(),
+        };
         if had_error || active.collected.trim().is_empty() {
             let body = if preview.is_empty() {
                 format!("{} · 会话异常结束", warm.agent_id)
