@@ -2308,3 +2308,113 @@ export default function ChatScreen() {
           if (list.length) {
             const restored = Math.max(0, Math.min(list.length - 1, Number(data.activeIndex) || 0));
             setTabs(list);
+            setActiveIndex(restored);
+            pendingScrollRef.current = restored;
+          }
+        } catch {
+          // 本地数据损坏时忽略，按空标签启动。
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setHydrated(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const payload = {
+      tabs: tabs.filter((tab) => !tab.session.id.startsWith('draft-')),
+      activeIndex,
+    };
+    void AsyncStorage.setItem(TABS_KEY, JSON.stringify(payload)).catch(() => {});
+  }, [tabs, activeIndex, hydrated]);
+
+  useEffect(() => {
+    void loadSessions();
+  }, [loadSessions]);
+
+  const replaceSession = useCallback((tabId: string, next: AgentSession) => {
+    setTabs((prev) =>
+      prev.map((tab) => (tab.tabId === tabId ? { ...tab, session: next } : tab)),
+    );
+  }, []);
+
+  const closeTab = useCallback((tabId: string) => {
+    const list = tabsRef.current;
+    const index = list.findIndex((tab) => tab.tabId === tabId);
+    if (index < 0) return;
+    const next = list.filter((tab) => tab.tabId !== tabId);
+    let target = activeIndexRef.current;
+    if (index < target) target -= 1;
+    target = Math.max(0, Math.min(target, next.length - 1));
+    setTabs(next);
+    setActiveIndex(target);
+    pendingScrollRef.current = target;
+    setWaiting((prev) => {
+      if (!prev[tabId]) return prev;
+      const copy = { ...prev };
+      delete copy[tabId];
+      return copy;
+    });
+    setBusyTabs((prev) => {
+      if (!prev[tabId]) return prev;
+      const copy = { ...prev };
+      delete copy[tabId];
+      return copy;
+    });
+  }, []);
+
+  const openSession = useCallback((session: AgentSession) => {
+    const tabId = session.id.startsWith('draft-')
+      ? session.id
+      : `${session.agentId}:${session.id}`;
+    const list = tabsRef.current;
+    // 草稿标签拿到真实 id 后 tabId 仍是草稿 id，这里按会话身份再匹配一次，避免开出重复标签。
+    const existing = list.findIndex(
+      (tab) =>
+        tab.tabId === tabId ||
+        (tab.session.id === session.id && tab.session.agentId === session.agentId),
+    );
+    if (existing >= 0) {
+      setActiveIndex(existing);
+      pendingScrollRef.current = existing;
+      return;
+    }
+    const next = [...list, { tabId, session }];
+    setTabs(next);
+    setActiveIndex(next.length - 1);
+    pendingScrollRef.current = next.length - 1;
+  }, []);
+
+  /** 新建标签：不选项目文件夹，直接在电脑主目录起一个普通 CLI 会话。 */
+  const startNew = useCallback((agent: { id: string; label: string }) => {
+    setNewOpen(false);
+    const draft: AgentSession = {
+      id: `draft-${Date.now()}`,
+      agentId: agent.id,
+      agent: agent.label,
+      title: '新对话',
+      project: '',
+      cwd: '',
+      updatedAt: new Date().toISOString(),
+      messageCount: 0,
+      source: '',
+      tokens: 0,
+    };
+    const next = [...tabsRef.current, { tabId: draft.id, session: draft }];
+    setTabs(next);
+    setActiveIndex(next.length - 1);
+    pendingScrollRef.current = next.length - 1;
+  }, []);
+
+  const goTo = (index: number) => {
+    const list = tabsRef.current;
+    if (index < 0 || index >= list.length) return;
+    Keyboard.dismiss();
+    setActiveIndex(index);
+    pagerRef.current?.scrollToOffset({ offset: index * widthRef.current, animated: true });
+  };
