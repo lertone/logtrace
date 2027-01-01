@@ -12963,3 +12963,22 @@ body.widget-body::before {
 @media (max-width: 860px) {
   .ul-row-project,
   .ul-row-session,
+  .ul-row-call { grid-template-columns: minmax(0, 1.4fr) 70px minmax(0, 1fr) 76px; }
+  .ul-row-project > :nth-child(n + 5),
+  .ul-row-session > :nth-child(n + 5),
+  .ul-row-call > :nth-child(n + 5) { display: none; }
+}
+
+/* 技能库列表：简介最多显示两行，完整描述放到右侧详情里看，避免一条技能占满整屏。 */
+.persona-item .skill-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.5;
+  max-height: 3em;
+}

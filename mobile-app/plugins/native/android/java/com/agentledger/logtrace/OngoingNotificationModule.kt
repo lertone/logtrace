@@ -132,6 +132,19 @@ class OngoingNotificationModule(context: ReactApplicationContext) :
     }
   }
 
+  /** 退到后台时启动/停止前台保活服务，确保任务完成通知仍能及时弹出。 */
+  @ReactMethod
+  fun setBackgroundSync(enabled: Boolean) {
+    val context = reactApplicationContext.applicationContext
+    if (enabled) BackgroundSyncService.start(context) else BackgroundSyncService.stop(context)
+  }
+
+  /** 标记当前是否已配对电脑；离开前台时由 Activity 在仍处于前台时拉起保活服务。 */
+  @ReactMethod
+  fun setBackgroundSyncReady(ready: Boolean) {
+    BackgroundSyncService.setReady(reactApplicationContext.applicationContext, ready)
+  }
+
   /** 手机在系统设置里显示的真实设备名称，供电脑端区分是哪台手机连接。 */
   @ReactMethod
   fun getDeviceName(promise: Promise) {

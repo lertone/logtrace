@@ -69,6 +69,28 @@ function withLogTraceAndroid(config) {
         (item) => item.$?.['android:name'] === '.QuickCaptureActivity',
       );
       if (!exists) application.activity.push(QUICK_CAPTURE_ACTIVITY);
+      // 退到后台时用前台保活服务继续接收任务结束通知（需要 dataSync 前台服务权限）。
+      for (const perm of [
+        'android.permission.FOREGROUND_SERVICE',
+        'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
+      ]) {
+        if (!manifest['uses-permission'].some((item) => item.$?.['android:name'] === perm)) {
+          manifest['uses-permission'].push({ $: { 'android:name': perm } });
+        }
+      }
+      application.service = application.service ?? [];
+      const hasSyncService = application.service.some(
+        (item) => item.$?.['android:name'] === '.BackgroundSyncService',
+      );
+      if (!hasSyncService) {
+        application.service.push({
+          $: {
+            'android:name': '.BackgroundSyncService',
+            'android:foregroundServiceType': 'dataSync',
+            'android:exported': 'false',
+          },
+        });
+      }
     }
     return config;
   });
