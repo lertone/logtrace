@@ -1,11 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { runOnJS } from 'react-native-reanimated';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   AppState,
+  Easing,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
@@ -17,7 +17,10 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import type {
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setChatFilesOpener } from '../../lib/chat-files-signal';
@@ -35,7 +38,14 @@ import { ConversationsButton } from '../../components/ConversationsDrawer';
 import { extractArtifacts, fileBaseName } from '../../lib/artifacts';
 import { downloadArtifactToFile, uploadFileFromUri } from '../../lib/file-transfer';
 import { markChatSeen } from '../../lib/chat-seen';
-import { readChatHistory, readSessionCache, writeChatHistory, writeSessionCache } from '../../lib/session-cache';
+import {
+  readChatHistory,
+  readChatHistorySync,
+  readSessionCache,
+  readSessionCacheSync,
+  writeChatHistory,
+  writeSessionCache,
+} from '../../lib/session-cache';
 import * as Clipboard from 'expo-clipboard';
 import { prettySessionTitle, timeAgo } from '../../lib/format';
 import * as DocumentPicker from 'expo-document-picker';
@@ -192,6 +202,68 @@ function formatTokens(count: number): string {
 /** 记住每个会话上次看到的模型显示名，重新进页面时先显示它，点开再刷新。 */
 const modelLabelCache = new Map<string, string>();
 
+/**
+ * 模型与参数（思考强度 / 权限模式 / 子 Agent 等）本地缓存：
+ * 第一次从电脑读到后落盘，之后打开会话直接用本地副本渲染参数行，
+ * 切换模型/开关也先改本地再后台同步，不用每一步都等端到端往返。
+ */
+const MODEL_INFO_KEY = 'logtrace.chat.modelinfo.v1';
+const modelInfoCache = new Map<string, SessionModelInfo>();
+let modelInfoCacheLoaded = false;
+let modelInfoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function modelInfoKeyOf(agentId: string, sessionId: string): string {
+  return `${agentId}:${sessionId || 'draft'}`;
+}
+
+function readModelInfoCache(agentId: string, sessionId: string): SessionModelInfo | null {
+  return modelInfoCache.get(modelInfoKeyOf(agentId, sessionId)) ?? null;
+}
+
+function persistModelInfoCache(): void {
+  if (modelInfoSaveTimer) clearTimeout(modelInfoSaveTimer);
+  modelInfoSaveTimer = setTimeout(() => {
+    modelInfoSaveTimer = null;
+    try {
+      const payload: Record<string, SessionModelInfo> = {};
+      let count = 0;
+      for (const [key, value] of modelInfoCache) {
+        if (count >= 60) break;
+        payload[key] = value;
+        count += 1;
+      }
+      void AsyncStorage.setItem(MODEL_INFO_KEY, JSON.stringify(payload)).catch(() => {});
+    } catch {
+      // 本地缓存写不进去只影响下次进入时的初始显示。
+    }
+  }, 200);
+}
+
+function saveModelInfoCache(agentId: string, sessionId: string, info: SessionModelInfo | null): void {
+  if (!info) return;
+  const key = modelInfoKeyOf(agentId, sessionId);
+  modelInfoCache.delete(key);
+  modelInfoCache.set(key, info);
+  persistModelInfoCache();
+}
+
+async function loadModelInfoCache(): Promise<void> {
+  if (modelInfoCacheLoaded) return;
+  modelInfoCacheLoaded = true;
+  try {
+    const raw = await AsyncStorage.getItem(MODEL_INFO_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, SessionModelInfo>;
+    for (const [key, value] of Object.entries(parsed ?? {})) {
+      if (value && typeof value === 'object' && !modelInfoCache.has(key)) {
+        modelInfoCache.set(key, value);
+      }
+    }
+  } catch {
+    // 缓存损坏时忽略，等联网重新读取。
+  }
+}
+
 /** 模型 id 与显示名实质不同才额外展示 id（例如 Claude 的别名）。 */
 function showModelValue(option: ModelOption): boolean {
   const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -199,7 +271,7 @@ function showModelValue(option: ModelOption): boolean {
 }
 
 
-/** 手机端的会话正文：交给 Markdown 渲染，保留长文与代码块折叠。 */
+/** 手机端的会话正文：交给 Markdown 渲染，全文直出不做折叠。 */
 const MessageBody = memo(function MessageBody({
   text,
   color,
@@ -216,20 +288,6 @@ const MessageBody = memo(function MessageBody({
  * 一条已完成的对话。单独 memo：输入框打字、流式增量刷新时不再重排
  * 整段 Markdown，滑动才不卡。
  */
-const TOOL_NOISE_PATTERNS = [
-  /^\s*\$\s/,
-  /^\s*X\s+(Shell|Search|Read|Write|Edit)/i,
-  /^\s*\/Search\b/,
-  /^\s*(Get-ChildItem|Set-Content|Add-Content|Remove-Item|Select-Object|Test-Path|New-Item)\b/,
-  /"type"\s*:\s*"agent_record"/,
-  /(Add-Content|LiteralPath|Select-Object|Get-ChildItem).*ledger\.jsonl/,
-  /^\s*Approval check\b/i,
-  /session so the user can approve/i,
-  /^\s*git (status|diff)\b/,
-  /^\s*\[(?:cli-chat|tool|debug)\]/i,
-  /^\s*\{"(?:type|sessionId|role|toolUseId|providerData)"\s*:/,
-  /^\s*\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/,
-];
 
 /** 去掉 ANSI 颜色码、回车覆盖与零宽控制字符，避免手机上出现乱码。 */
 function cleanMobileText(text: string): string {
