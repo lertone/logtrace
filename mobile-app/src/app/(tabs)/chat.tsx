@@ -4081,3 +4081,75 @@ let styles = createStyles(TERM_DARK);
 
 /** 已处理过的路由参数指纹：跨页面重挂时保留，避免重复跳回上一次打开的会话。 */
 let handledChatParams = '';
+
+/** 每个会话未发送的输入与附件草稿：切走标签 / 退出对话页后回来还在。 */
+type ChatDraft = { input: string; attachments: { name: string; path: string }[] };
+const draftCache = new Map<string, ChatDraft>();
+const DRAFTS_STORAGE_KEY = 'logtrace.chat.drafts.v1';
+let draftsLoaded = false;
+let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function draftKeyOf(agentId: string, sessionId: string): string {
+  return `${agentId}:${sessionId}`;
+}
+
+async function loadDraftsFromStorage(): Promise<void> {
+  if (draftsLoaded) return;
+  draftsLoaded = true;
+  try {
+    const raw = await AsyncStorage.getItem(DRAFTS_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, ChatDraft>;
+    for (const [key, value] of Object.entries(parsed ?? {})) {
+      if (!value || typeof value !== 'object') continue;
+      if (draftCache.has(key)) continue;
+      const input = typeof value.input === 'string' ? value.input : '';
+      const attachments = Array.isArray(value.attachments)
+        ? value.attachments.filter(
+            (item) => item && typeof item.path === 'string' && typeof item.name === 'string',
+          )
+        : [];
+      if (input.trim() || attachments.length > 0) {
+        draftCache.set(key, { input, attachments });
+      }
+    }
+  } catch {
+    // 本地草稿损坏时忽略，不影响正常对话。
+  }
+}
+
+function persistDrafts(): void {
+  if (draftSaveTimer) clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(() => {
+    const payload: Record<string, ChatDraft> = {};
+    let count = 0;
+    for (const [key, value] of draftCache) {
+      if (count >= 60) break;
+      if (value.input.trim() || value.attachments.length > 0) {
+        payload[key] = value;
+        count += 1;
+      }
+    }
+    void AsyncStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(payload)).catch(() => {});
+  }, 250);
+}
+
+function readDraft(agentId: string, sessionId: string): ChatDraft | null {
+  return draftCache.get(draftKeyOf(agentId, sessionId)) ?? null;
+}
+
+function saveDraft(
+  agentId: string,
+  sessionId: string,
+  input: string,
+  attachments: { name: string; path: string }[],
+): void {
+  const key = draftKeyOf(agentId, sessionId);
+  if (!input.trim() && attachments.length === 0) {
+    if (!draftCache.has(key)) return;
+    draftCache.delete(key);
+  } else {
+    draftCache.set(key, { input, attachments });
+  }
+  persistDrafts();
+}

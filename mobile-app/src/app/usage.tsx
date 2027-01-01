@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { useMemo, useState } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import Svg, { Circle, Line, Polyline, Text as SvgText } from 'react-native-svg';
 import { Text } from '../components/Text';
 import { AgentBadge, Card, Chip, EmptyState, Loading, Screen, SectionTitle } from '../components/ui';
 import { useApp } from '../lib/store';
