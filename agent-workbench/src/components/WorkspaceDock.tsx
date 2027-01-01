@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Loader2, Maximize2, Plus, Settings2 } from "lucide-react";
+import { ChevronDown, CircleHelp, Loader2, Maximize2, Plus, Settings2 } from "lucide-react";
 import type { AgentSession, Snapshot } from "../lib/types";
 import { api } from "../lib/api";
 import { AgentIcon } from "./AgentIcon";
 import { CHAT_AGENT_IDS } from "../lib/chatAgents";
+import { isChatWaiting, subscribeChatWaiting } from "../lib/chat-status";
 import type { Page } from "./Sidebar";
 
 const DOCK_OPEN_KEY = "ws-dock-open.v1";
@@ -50,7 +51,11 @@ export function WorkspaceDock({
   const [open, setOpen] = useState(() => localStorage.getItem(DOCK_OPEN_KEY) !== "0");
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [loading, setLoading] = useState(false);
+  const [, refreshWaiting] = useState(0);
   const panelRef = useRef<HTMLElement | null>(null);
+
+  // 某个会话进入「等你确认」（工具授权 / 抉择）时刷新列表，用琥珀色提示图标代替转圈。
+  useEffect(() => subscribeChatWaiting(() => refreshWaiting((value) => value + 1)), []);
 
   // 面板向上展开时把高度告诉侧栏，让导航区自动让出空间，底部菜单不被盖住。
   useEffect(() => {
@@ -133,7 +138,7 @@ export function WorkspaceDock({
       .filter((session) => session.id && (session.messageCount > 0 || session.source))
       .filter((session) => !meta[`${session.agentId}|${session.id}`]?.hidden)
       .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))
-      .slice(0, 16);
+      .slice(0, 40);
   }, [sessions, snapshot.chatSessionMeta]);
 
   const titleOf = (session: AgentSession) =>
@@ -178,12 +183,17 @@ export function WorkspaceDock({
               items.map((session) => {
                 const key = `${session.agentId}:${session.id}`;
                 const running = runningKeys.has(key);
+                const waiting = isChatWaiting(key);
                 return (
                   <button
                     key={key}
                     type="button"
-                    className={`ws-dock-item${running ? " is-running" : ""}`}
-                    title={`${titleOf(session)} · ${session.agent}`}
+                    className={`ws-dock-item${running ? " is-running" : ""}${
+                      waiting ? " is-waiting" : ""
+                    }`}
+                    title={`${titleOf(session)} · ${session.agent}${
+                      waiting ? " · 等你确认" : running ? " · 回复中" : ""
+                    }`}
                     onClick={() => onOpenWorkspace({ id: session.id, agentId: session.agentId })}
                   >
                     <AgentIcon id={session.agentId} name={session.agent} size={20} />
@@ -193,7 +203,11 @@ export function WorkspaceDock({
                         {session.agent} · {ago(session.updatedAt)}
                       </span>
                     </span>
-                    {running ? <i className="ws-dock-run" aria-label="回复中" /> : null}
+                    {waiting ? (
+                      <CircleHelp size={15} className="ws-dock-wait-icon" aria-label="等你确认" />
+                    ) : running ? (
+                      <i className="ws-dock-run" aria-label="回复中" />
+                    ) : null}
                   </button>
                 );
               })

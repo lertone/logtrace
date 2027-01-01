@@ -218,3 +218,14 @@ export function UsageChartModal({
                   <i style={{ background: item.color }} />
                   <strong>{item.model.model}</strong>
                   <em>
+                    {item.model.provider || "未知来源"} · {compact(item.model.tokens)}
+                  </em>
+                </span>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

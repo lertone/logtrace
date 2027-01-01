@@ -311,6 +311,7 @@ export const api = {
   installAppUpdate: (url: string, sha256: string) =>
     invoke<string>("install_app_update", { url, sha256 }),
   quitApp: () => invoke<void>("quit_app"),
+  quitGracefully: () => invoke<void>("quit_gracefully"),
   exportDiagnostics: () => invoke<string>("export_diagnostics"),
   logsDir: () => invoke<string>("logs_dir_path"),
   logFrontendError: (message: string, stack?: string) =>

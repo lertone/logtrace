@@ -5,26 +5,42 @@
 const FILE_EXT =
   /\.(pdf|md|markdown|html?|png|jpe?g|gif|webp|svg|bmp|mp4|mov|webm|mkv|mp3|wav|m4a|txt|json|jsonl|csv|xlsx?|docx?|pptx?|zip|tar|gz|7z|py|ts|tsx|js|jsx|css|scss|log)$/i;
 
+/** 去掉路径末尾的标点（中英文句读、右括号等）。 */
+function trimPathTail(raw: string): string {
+  return raw.replace(/[),.;:，。；：、）】\]]+$/, "");
+}
+
 export function extractArtifacts(text: string, baseDir = ""): string[] {
-  const found = new Set<string>();
-  const matches = text.match(/[A-Za-z]:\\[^\s"'`<>|?*\n]+/g) ?? [];
+  const found = new Map<string, string>();
+  const add = (path: string) => {
+    const key = path.toLowerCase();
+    if (!found.has(key)) found.set(key, path);
+  };
+  // 绝对路径在中文标点处断开：AI 常用「、，。（）」把多个路径连在一起写。
+  const matches = text.match(/[A-Za-z]:\\[^\s"'`<>|?*\n，。；：、（）【】《》「」！？]+/g) ?? [];
   for (const raw of matches) {
-    const path = raw.replace(/[),.;:]+$/, "");
+    const path = trimPathTail(raw);
     if (!path.includes("\\")) continue;
     if (!FILE_EXT.test(path)) continue;
-    found.add(path);
+    add(path);
   }
   // 相对路径（如 assets/svg/a.svg）按会话工作目录展开，手机端也能直接下载。
   if (baseDir) {
-    const relative = text.match(/[\w.\-()+]+(?:[\\/][\w.\-()+]+)+\.[A-Za-z0-9]{1,8}/g) ?? [];
-    for (const raw of relative) {
-      const path = raw.replace(/[),.;:]+$/, "");
+    const relative = /[\w.\-()+]+(?:[\\/][\w.\-()+]+)+\.[A-Za-z0-9]{1,8}/g;
+    for (const match of text.matchAll(relative)) {
+      const raw = match[0];
+      const index = match.index ?? 0;
+      // 紧挨着盘符或路径分隔符时只是绝对路径的尾巴，避免拼出
+      // `C:\Users\HP\Users\HP\...` 这种重复前缀。
+      const before = index > 0 ? text[index - 1] : "";
+      if (before && /[\w.\-()+\\/:]/.test(before)) continue;
+      const path = trimPathTail(raw);
       if (/^[A-Za-z]:/.test(path)) continue;
       if (!FILE_EXT.test(path)) continue;
-      found.add(`${baseDir.replace(/[\\/]+$/, "")}\\${path.replace(/\//g, "\\")}`);
+      add(`${baseDir.replace(/[\\/]+$/, "")}\\${path.replace(/\//g, "\\")}`);
     }
   }
-  return [...found].slice(0, 8);
+  return [...found.values()].slice(0, 12);
 }
 
 export function fileBaseName(path: string): string {
