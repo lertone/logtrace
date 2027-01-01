@@ -12413,3 +12413,113 @@ body.widget-body::before {
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--text);
+  transition: background 0.12s ease;
+}
+.topbar-notif-item:hover {
+  background: var(--surface-2);
+}
+.topbar-notif-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.topbar-notif-dot.is-error {
+  background: var(--danger);
+}
+.topbar-notif-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.topbar-notif-main strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.topbar-notif-main span {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.topbar-notif-item time {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-3);
+  margin-top: 1px;
+}
+
+/* =====================================================================
+   用量与耗时（统一账本）：实测 / 网关 / 估算 / 未计量
+   ===================================================================== */
+.ul-page {
+  --ul-native: #3fb950;
+  --ul-gateway: #79c0ff;
+  --ul-estimate: #e3b341;
+  --ul-unmetered: #8b949e;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 34px;
+  overflow-y: auto;
+}
+:root[data-theme="light"] .ul-page {
+  --ul-native: #178a4f;
+  --ul-gateway: #0969da;
+  --ul-estimate: #a0660b;
+  --ul-unmetered: #6e7781;
+}
+.ul-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ul-unmetered);
+}
+.ul-dot.is-native { background: var(--ul-native); }
+.ul-dot.is-gateway { background: var(--ul-gateway); }
+.ul-dot.is-estimate { background: var(--ul-estimate); }
+.ul-dot.is-unmetered { background: var(--ul-unmetered); }
+
+.ul-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.ul-eyebrow {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--text-3);
+  font-weight: 700;
+}
+.ul-total {
+  display: block;
+  margin: 6px 0 8px;
+  font-size: 38px;
+  line-height: 1.05;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--text);
+}
+.ul-hero-split {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
