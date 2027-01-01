@@ -2638,3 +2638,113 @@ export default function ChatScreen() {
                     <Ionicons name="close" size={12} color={focused ? TERM.text2 : TERM.text3} />
                   </Pressable>
                 </Pressable>
+              );
+            })
+          )}
+        </ScrollView>
+        <View style={styles.termTabTools}>
+          <Pressable
+            onPress={() => {
+              // 向左展开「项目和对话」抽屉：既能挑老对话加标签，也能从抽屉里新建对话。
+              if (!openChatDrawer()) setNewOpen(true);
+            }}
+            style={styles.termTabTool}
+            hitSlop={6}
+            accessibilityLabel="展开项目和对话，添加标签页"
+          >
+            <Ionicons name="add" size={22} color={TERM.text2} />
+          </Pressable>
+          {tabs.length > 1 ? (
+            <Pressable
+              onPress={() => setTabMenu(true)}
+              style={styles.termTabTool}
+              hitSlop={6}
+              accessibilityLabel="已打开的标签页"
+            >
+              <Ionicons name="chevron-down" size={15} color={TERM.text2} />
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+
+      {tabs.length === 0 ? (
+        <ScrollView
+          style={{ flex: 1, backgroundColor: TERM.bg }}
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 16,
+            paddingBottom: 28,
+            gap: 16,
+          }}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <View style={styles.termLandingLogo}>
+              <Text style={styles.termLandingLogoText}>❯_</Text>
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.termLandingTitle}>Agent 终端</Text>
+              <Text style={styles.termLandingSub}>多标签 CLI 对话 · 左右滑屏切换 · 与电脑端同步</Text>
+            </View>
+            <ConversationsButton size={15} />
+          </View>
+
+          <View style={styles.termCard}>
+            <Text style={styles.termCardTitle}>开始新对话</Text>
+            <Text style={styles.termCardHint}>
+              不指定文件夹，直接在电脑主目录起一个普通 CLI 会话。
+            </Text>
+            <View style={styles.termAgentGrid}>
+              {chatAgents.map((agent) => (
+                <Pressable
+                  key={agent.id}
+                  onPress={() => startNew(agent)}
+                  style={({ pressed }) => [styles.termAgentBtn, { opacity: pressed ? 0.65 : 1 }]}
+                >
+                  <AgentBadge id={agent.id} name={agent.label} size={22} />
+                  <Text numberOfLines={1} style={styles.termAgentLabel}>
+                    {agent.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text style={{ color: TERM.text, fontSize: 13, fontWeight: '700' }}>最近对话</Text>
+            <Text style={{ color: TERM.text3, fontSize: 11 }}>{sessions.length} 个</Text>
+          </View>
+          {loading && sessions.length === 0 ? (
+            <View style={{ paddingVertical: 24, alignItems: 'center' }}>
+              <ActivityIndicator color={TERM.green} />
+            </View>
+          ) : null}
+          {!loading && sessions.length === 0 ? (
+            <Text style={{ color: TERM.text3, fontSize: 12.5, lineHeight: 19 }}>
+              还没有对话，选一个 Agent 开始吧。
+            </Text>
+          ) : null}
+          {groupedSessions.map((group) => (
+            <View key={group.project} style={{ gap: 7 }}>
+              <View style={styles.groupHead}>
+                <Text
+                  numberOfLines={1}
+                  style={{ color: TERM.text2, fontSize: 12, fontWeight: '700', flex: 1 }}
+                >
+                  {group.project}
+                </Text>
+                <Text style={{ color: TERM.text3, fontSize: 11 }}>{group.items.length}</Text>
+              </View>
+              <View style={styles.termListCard}>
+                {group.items.map((session, index) => (
+                  <Pressable
+                    key={`${session.agentId}:${session.id}`}
+                    onPress={() => openSession(session)}
+                    style={({ pressed }) => [
+                      styles.termListRow,
+                      index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: TERM.border },
+                      pressed && { opacity: 0.65 },
+                    ]}
+                  >
+                    <AgentBadge id={session.agentId} name={session.agent} size={28} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
