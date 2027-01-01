@@ -658,3 +658,113 @@ function ChatSessionPane({
     const next = run?.runId ?? '';
     const previous = desktopRunId.current;
     desktopRunId.current = next;
+    if (run) {
+      if (run.runId === finishedRunRef.current) return;
+      if (runRef.current?.runId === run.runId) return;
+      // 另一端发起（或快照先到）的回复：重新接上完整事件流。
+      finishedRunRef.current = '';
+      finishedTextRef.current = '';
+      stopPolling();
+      streamRef.current = '';
+      toolsRef.current = [];
+      setStreamText('');
+      setTools([]);
+      setBusy(true);
+      setError('');
+      activePromptRef.current = run.prompt?.trim() ?? '';
+      runRef.current = { runId: run.runId, since: 0 };
+      startedRef.current = Date.now();
+      timerRef.current = setTimeout(() => void poll(), 30);
+      return;
+    }
+    if (previous && runRef.current === null) {
+      // run 结束但本地还没收到 done（例如切回前台才看到快照）：重读落盘历史兜底。
+      setBusy(false);
+      streamRef.current = '';
+      setStreamText('');
+      skipRevisionReloadRef.current = Date.now();
+      reloadCanonical(active, finishedTextRef.current);
+    }
+  }, [running, active, api, reloadCanonical, stopPolling]);
+
+  // 首次挂载：先用本机缓存铺满历史，长对话打开不空屏；联网拉最新放到 isActive 之后。
+  useEffect(() => {
+    if (!api) return;
+    const current = session;
+    markChatRecent([current.project, current.cwd]);
+    void markChatSeen([current]);
+    if (!current.source) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const cached = await readChatHistory(current.agentId, current.id);
+        if (cancelled) return;
+        if (cached.length > 0) setMessages(cached);
+      } catch {
+        // 缓存读不出来就等联网拉取。
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 较长一段时间没有增量时提示可能是在等电脑端授权，避免用户以为卡死。
+  useEffect(() => {
+    if (!busy) {
+      setSlow(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlow(true), 25000);
+    return () => clearTimeout(timer);
+  }, [busy, streamText, tools.length]);
+
+  const poll = useCallback(async () => {
+    const state = runRef.current;
+    if (!state || !api) return;
+    try {
+      // 长轮询最多等 700ms，有新正文/工具事件时服务端会立刻唤醒返回。
+      const result = await api.chatPoll(state.runId, state.since, 700);
+      // 等待期间用户切到了别的会话/新建对话：这轮进度不再写进当前界面。
+      if (runRef.current !== state) return;
+      state.since += result.events.length;
+      // 服务端把桌面端的工具审批 / 提问一起带回来：只显示当前会话的那一条。
+      const pendingPermissions = result.permissions ?? [];
+      const currentActive = activeRef.current;
+      const sidNow = sessionIdRef.current.startsWith('draft-') ? '' : sessionIdRef.current;
+      const relevantPermissions = pendingPermissions.filter((item) => {
+        if (!currentActive || item.agentId !== currentActive.agentId) return false;
+        if (item.sessionId && sidNow && item.sessionId !== sidNow) return false;
+        return true;
+      });
+      setPermission((prev) => {
+        if (prev && relevantPermissions.some((item) => item.permissionId === prev.permissionId)) {
+          return prev;
+        }
+        if (relevantPermissions.length > 0) return relevantPermissions[0];
+        return prev && !permissionBusyRef.current ? null : prev;
+      });
+      for (const event of result.events) {
+        // 新建会话时，桌面端会在第一个事件里带上真正的 session id。
+        if (!sessionIdRef.current && event.sessionId) {
+          sessionIdRef.current = event.sessionId;
+        }
+        if (event.kind === 'delta') {
+          streamRef.current += event.text;
+          setStreamText(streamRef.current);
+        } else if (event.kind === 'final') {
+          streamRef.current = event.text;
+          setStreamText(event.text);
+        } else if (event.kind === 'tool') {
+          toolsRef.current = [...toolsRef.current, event.text];
+          setTools(toolsRef.current);
+        } else if (event.kind === 'error') {
+          setError(friendlyChatError(event.text));
+        }
+      }
+      if (result.done) {
+        const text = streamRef.current;
+        finishedRunRef.current = state.runId;
+        finishedTextRef.current = text;
+        skipRevisionReloadRef.current = Date.now();
