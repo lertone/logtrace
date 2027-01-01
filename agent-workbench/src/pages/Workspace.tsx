@@ -783,75 +783,55 @@ export function Workspace({
     }
   };
 
-  const createSession = () => {
-    const project = snapshot.projects.find((item) => item.path === newProject);
-    if (!project) {
-      notify("error", "先选择一个项目");
-      return;
-    }
-    const option = agentOptions.find((item) => item.id === newAgent) ?? agentOptions[0];
-    const agent = { id: option?.id ?? newAgent, label: option?.label ?? newAgent };
-    if (option && !option.installed) {
-      notify("info", `${option.label} 还没有安装，已在「发现 CLI」里打开安装入口`);
-      setNewOpen(false);
-      setCatalogOpen(true);
-      return;
-    }
-    const draft: AgentSession = {
-      id: `draft-${Date.now()}`,
-      agentId: agent.id,
-      agent: agent.label,
-      title: `新会话 · ${project.name}`,
-      project: project.name,
-      cwd: project.path,
-      updatedAt: new Date().toISOString(),
-      messageCount: 0,
-      source: "",
-      tokens: 0,
-    };
-    // 立刻进任务栏，不等扫描；真实会话落盘后由 onDone 替换。
-    setSessions((prev) => [draft, ...prev]);
-    setActive(draft);
-    setNewOpen(false);
-  };
-
-  /** 回复结束：强制重扫，并用真实会话替换草稿。 */
+  /** 回复结束：强制重扫，并用真实会话替换草稿标签。 */
   const handleDone = async (sessionId: string, agentId?: string) => {
-    const list = await load(true);
-    if (!sessionId) return;
-    // 必须同时匹配 agentId：不同 CLI/项目可能生成相同 id，只按 id 找会串到别的会话。
-    const real =
+    const findReal = (list: AgentSession[]) =>
       (agentId
         ? list.find((session) => session.id === sessionId && session.agentId === agentId)
         : undefined) ?? list.find((session) => session.id === sessionId);
-    if (real) {
-      // 草稿阶段选过的模型标签迁到真实会话 id 下，替换草稿后按钮不闪回“模型”。
-      try {
-        const raw = JSON.parse(localStorage.getItem("chat-model-labels.v1") || "{}");
-        const cached = raw?.[`${real.agentId}:`];
-        if (cached) {
-          raw[`${real.agentId}:${real.id}`] = cached;
-          localStorage.setItem("chat-model-labels.v1", JSON.stringify(raw));
-        }
-      } catch {
-        // 忽略本地缓存失败，仅影响标签初始显示。
+    if (!sessionId) {
+      await load(true);
+      return;
+    }
+    let real = findReal(await load(true));
+    if (!real) {
+      // CLI 落盘偶尔慢半拍：稍等再扫一次，别让草稿标签一直挂在标签栏上。
+      await new Promise((resolve) => window.setTimeout(resolve, 900));
+      real = findReal(await load(true));
+    }
+    if (!real) return;
+    // 草稿阶段选过的模型标签迁到真实会话 id 下，替换草稿后按钮不闪回“模型”。
+    try {
+      const raw = JSON.parse(localStorage.getItem("chat-model-labels.v1") || "{}");
+      const cached = raw?.[`${real.agentId}:`];
+      if (cached) {
+        raw[`${real.agentId}:${real.id}`] = cached;
+        localStorage.setItem("chat-model-labels.v1", JSON.stringify(raw));
       }
-      migrateDraftSessionControls(real.agentId, real.id);
-      setSessions((prev) =>
-        prev.filter(
-          (item) =>
-            !item.id.startsWith("draft-") ||
-            !(item.agentId === real.agentId || item.id === real.id),
-        ),
-      );
-      setActive((current) => {
-        if (!current) return real;
-        if (current.id.startsWith("draft-")) return real;
-        if (current.id === real.id && current.agentId === real.agentId) return real;
-        return current;
-      });
-      const next = { ...seen, [sessionKey(real)]: real.updatedAt || "" };
-      setSeen(next);
+    } catch {
+      // 忽略本地缓存失败，仅影响标签初始显示。
+    }
+    migrateDraftSessionControls(real.agentId, real.id);
+    const current = tabsRef.current;
+    const draftKeys = current
+      .filter(
+        (tab) =>
+          tab.id.startsWith("draft-") &&
+          (tab.agentId === real.agentId || tab.id === real.id),
+      )
+      .map(sessionKey);
+    const realKey = sessionKey(real);
+    setTabs((prev) =>
+      prev.map((tab) => {
+        const key = sessionKey(tab);
+        if (draftKeys.includes(key)) return real;
+        if (key === realKey) return real;
+        return tab;
+      }),
+    );
+    setActiveKey((prev) => (draftKeys.includes(prev) ? realKey : prev));
+    setSeen((prev) => {
+      const next = { ...prev, [realKey]: real.updatedAt || "" };
       writeJson(SEEN_KEY, next);
     }
   };
