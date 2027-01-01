@@ -258,6 +258,107 @@ pub fn background_sync() {
     // 飞书接入已移除，这里不再做额外同步。
 }
 
+/// 外部 Agent（用户直接在终端 / IDE 里启动，不是 Log Trace 派发）按契约 v6 在
+/// 项目 `.logtrace/todo-<id>.json` 写入进度/结果；慢速 tick 扫一遍合并进账本。
+fn consume_external_todo_results(project: &Project) -> usize {
+    let dir = Path::new(&project.path).join(".logtrace");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut merged = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("todo-") || !name.ends_with(".json") {
+            continue;
+        }
+        let todo_id = name["todo-".len()..name.len() - ".json".len()].to_string();
+        if todo_id.is_empty() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let status = value
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("done");
+        if !matches!(status, "doing" | "done" | "failed") {
+            continue;
+        }
+        let current = todos::build(&ledger::load_entries())
+            .into_iter()
+            .find(|t| t.id == todo_id);
+        let Some(todo) = current else {
+            continue;
+        };
+        if status == "done" || status == "failed" {
+            if status == "done" && todo.status == "done" {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+            if consume_project_result(&todo_id, &project.path, &project.name) {
+                merged += 1;
+            }
+            continue;
+        }
+        // doing：只记一条进度；已在进行中则不重复写账本，文件消费后删除避免每分钟刷屏。
+        let agent = value
+            .get("agent")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Agent")
+            .to_string();
+        let summary = value
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect::<String>();
+        if todo.status != "doing" {
+            let update = LedgerEntry {
+                kind: "todo_update".into(),
+                timestamp: paths::now_iso(),
+                project: project.name.clone(),
+                agent: agent.clone(),
+                todo_id: todo_id.clone(),
+                status: "doing".into(),
+                summary: summary.clone(),
+                source: "workbench".into(),
+                ..Default::default()
+            };
+            if ledger::append_entry(&update).is_ok() {
+                merged += 1;
+            } else {
+                continue;
+            }
+        }
+        if !summary.trim().is_empty() && todo.status != "doing" {
+            let record = LedgerEntry {
+                kind: "agent_record".into(),
+                timestamp: paths::now_iso(),
+                project: project.name.clone(),
+                agent,
+                summary: summary.chars().take(80).collect(),
+                source: "workbench".into(),
+                ..Default::default()
+            };
+            let _ = ledger::append_entry(&record);
+        }
+        let _ = fs::remove_file(&path);
+        let _ = crate::companion::notify_change();
+    }
+    merged
+}
+
 /// Todo cycle time per project: created_at -> done. This is derivable from the
 /// ledger, so it works for every project without extra instrumentation.
 /// Session work time is separate: it is the summed duration of local Agent
@@ -619,12 +720,14 @@ fn emit_todo_done(app: &tauri::AppHandle, todo_id: &str, project: &str, content:
         "todo-done",
         serde_json::json!({ "id": todo_id, "project": project, "content": content }),
     );
+    let title = format!("待办已完成 · {}", project);
+    let body: String = content.chars().take(120).collect();
     crate::notifications::push_and_notify(
         Some(app),
         Some(&format!("todo:done:{todo_id}")),
         "todo_done",
-        "待办已完成",
-        &format!("{project}：{content}"),
+        &title,
+        &body,
         "",
         "",
         "/todos",
@@ -1460,6 +1563,7 @@ fn run_todo_inner(
 
     if agent.category == "cli" {
     if let Some(exe) = &agent.command {
+        prepare_cli_project_trust(&agent.id, &project.path);
         let marker = scripts.join(format!("todo-{stem}.exit"));
         let pid_file = scripts.join(format!("todo-{stem}.pid"));
         let _ = fs::remove_file(&marker);
@@ -1667,7 +1771,7 @@ fn run_todo_inner(
     };
     let dispatched = if opened {
         // 窗口标题通常带项目名，用它避免多开时把任务发到另一个窗口的会话。
-        crate::ide_dispatch::dispatch(&agent.id, &ide_text, &project.name, 6, 1500)
+        crate::ide_dispatch::dispatch(&agent.id, &ide_text, &project.name, 12, 1500)
     } else {
         crate::ide_dispatch::DispatchOutcome::NoWindow
     };
