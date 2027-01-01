@@ -673,7 +673,12 @@ export default function App() {
             <Approvals snapshot={snapshot} refresh={refresh} notify={notify} />
           )}
           {page === "agents" && (
-            <Agents snapshot={snapshot} refresh={refresh} notify={notify} />
+            <Agents
+              snapshot={snapshot}
+              refresh={refresh}
+              notify={notify}
+              onOpenWorkspace={openWorkspaceFromDock}
+            />
           )}
           {page === "personas" && (
             <Personas

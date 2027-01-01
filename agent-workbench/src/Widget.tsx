@@ -278,8 +278,8 @@ export function Widget() {
                 className="island-icon-btn"
                 title="退出 Log Trace（含桌面组件）"
                 onClick={() => {
-                  if (window.confirm("退出 Log Trace？桌面组件也会一起关闭。")) {
-                    void api.quitApp();
+                  if (window.confirm("退出 Log Trace？正在运行的 Agent 会在后台跑完后再退出。")) {
+                    void api.quitGracefully();
                   }
                 }}
               >

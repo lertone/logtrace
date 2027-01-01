@@ -1125,9 +1125,10 @@ pub fn ledger() -> crate::models::UsageLedger {
     let mut all_calls: Vec<LedgerCall> = Vec::new();
     // 1) 网关实测（llm-calls.jsonl）与对话页里 CLI 上报的用量（source = "chat"）。
     for call in load_calls_cached() {
+        let is_chat = call.source == "chat";
         let agent = display_agent(&call.agent);
         let model = if call.model.trim().is_empty() || call.model == "unknown" {
-            "未知模型".to_string()
+            "未记录模型".to_string()
         } else {
             call.model.clone()
         };
@@ -1135,10 +1136,16 @@ pub fn ledger() -> crate::models::UsageLedger {
             .total_tokens
             .max(call.input_tokens + call.output_tokens);
         let observed = call.observed && !call.estimated;
+        let agent_id = if is_chat && !call.provider.trim().is_empty() {
+            call.provider.clone()
+        } else {
+            agent_id_for_name(&agent)
+        };
         all_calls.push(LedgerCall {
             timestamp: call.timestamp.clone(),
-            source: "gateway".into(),
-            agent_id: agent_id_for_name(&agent),
+            // 对话页实测与本地 CLI 日志同属「实测」，不再单独新增来源类型。
+            source: if is_chat { "native".into() } else { "gateway".into() },
+            agent_id,
             agent,
             project: if call.project.trim().is_empty() {
                 "未归属".to_string()
@@ -1158,7 +1165,7 @@ pub fn ledger() -> crate::models::UsageLedger {
             calls: 1,
             latency_ms: call.latency_ms as i64,
             duration_ms: 0,
-            session_id: String::new(),
+            session_id: if is_chat { call.run_id.clone() } else { String::new() },
         });
     }
 
@@ -1365,6 +1372,7 @@ pub fn ledger() -> crate::models::UsageLedger {
     }
     let mut agents: HashMap<String, UsageAgentRow> = HashMap::new();
     let mut models: HashMap<(String, String), UsageModelRow> = HashMap::new();
+    let mut model_daily: HashMap<(String, String), BTreeMap<String, UsageDayRow>> = HashMap::new();
     let mut projects: HashMap<String, UsageProjectRow> = HashMap::new();
     let mut daily_map: BTreeMap<String, UsageDayRow> = BTreeMap::new();
 
@@ -1416,6 +1424,24 @@ pub fn ledger() -> crate::models::UsageLedger {
         model_row.calls += call.calls;
         push_source_unique(&mut model_row.agents, &call.agent);
         push_source_unique(&mut model_row.sources, &call.source);
+        let model_date = ledger_date_key(&call.timestamp);
+        if !model_date.is_empty() {
+            let slot = model_daily
+                .entry((call.model.clone(), call.provider.clone()))
+                .or_default()
+                .entry(model_date.clone())
+                .or_insert_with(|| UsageDayRow {
+                    date: model_date,
+                    ..Default::default()
+                });
+            slot.tokens += call.tokens;
+            if call.estimated {
+                slot.estimated_tokens += call.tokens;
+            } else {
+                slot.observed_tokens += call.tokens;
+            }
+            slot.calls += call.calls;
+        }
 
         let project_row = projects
             .entry(call.project.clone())
@@ -1547,6 +1573,11 @@ pub fn ledger() -> crate::models::UsageLedger {
     let mut agent_list: Vec<UsageAgentRow> = agents.into_values().collect();
     agent_list.sort_by(|a, b| b.tokens.cmp(&a.tokens).then(b.sessions.cmp(&a.sessions)));
     let mut model_list: Vec<UsageModelRow> = models.into_values().collect();
+    for model in &mut model_list {
+        if let Some(map) = model_daily.remove(&(model.model.clone(), model.provider.clone())) {
+            model.daily = map.into_values().collect();
+        }
+    }
     model_list.sort_by(|a, b| b.tokens.cmp(&a.tokens));
     let mut project_list: Vec<UsageProjectRow> = projects.into_values().collect();
     for project in &mut project_list {
