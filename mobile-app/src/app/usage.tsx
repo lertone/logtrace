@@ -7,7 +7,61 @@ import { AgentBadge, Card, Chip, EmptyState, Loading, Screen, SectionTitle } fro
 import { useApp } from '../lib/store';
 import { radius, space, type Palette } from '../lib/theme';
 import { prettySessionTitle, timeAgo } from '../lib/format';
-import type { UsageLedger } from '../lib/types';
+import type { UsageDayRow, UsageLedger, UsageModelRow } from '../lib/types';
+
+/** 把某个模型的稀疏按天数据对齐到账本日期轴（没有消耗的日期补 0）。 */
+function modelSeries(model: UsageModelRow, days: UsageDayRow[]): number[] {
+  const map = new Map((model.daily ?? []).map((day) => [day.date, day.tokens]));
+  return days.map((day) => map.get(day.date) ?? 0);
+}
+
+const CHART_COLORS = [
+  '#5ea0ff',
+  '#7ee787',
+  '#e3b341',
+  '#ff7b72',
+  '#c297ff',
+  '#56d4dd',
+  '#f0883e',
+  '#db61a2',
+];
+
+/** 模型行里的小折线：不占额外高度，只显示近期走势。 */
+function Sparkline({ values, color }: { values: number[]; color: string }) {
+  const width = 62;
+  const height = 22;
+  const points = useMemo(() => {
+    if (values.length === 0) return '';
+    const max = Math.max(1, ...values);
+    const step = values.length > 1 ? width / (values.length - 1) : width;
+    return values
+      .map((value, index) => `${(index * step).toFixed(1)},${(height - 2 - (value / max) * (height - 4)).toFixed(1)}`)
+      .join(' ');
+  }, [values]);
+  if (!points) return null;
+  return (
+    <Svg width={width} height={height} style={{ overflow: 'visible' }}>
+      <Polyline points={points} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+/** 全屏折线统计图：所有模型按天 token 走势，可切换 7 / 30 / 60 天。 */
+function UsageChartModal({
+  visible,
+  models,
+  days,
+  rangeDays,
+  onRange,
+  onClose,
+  palette,
+}: {
+  visible: boolean;
+  models: UsageModelRow[];
+  days: UsageDayRow[];
+  rangeDays: number;
+  onRange: (days: number) => void;
+  onClose: () => void;
 
 function compact(n: number): string {
   if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
