@@ -56,11 +56,19 @@ pub(crate) fn interactive_invocation(agent_id: &str, task_file: &str) -> Option<
             "--add-dir".into(),
             ledger,
         ]),
-        "codex" => Some(vec!["--add-dir".into(), ledger, pointer]),
+        "codex" => Some(vec![
+            // 自动待办不能停在「Trust this folder?」或命令审批提示上。
+            "--dangerously-bypass-approvals-and-sandbox".into(),
+            "--add-dir".into(),
+            ledger,
+            pointer,
+        ]),
         "opencode" => Some(vec!["--auto".into(), "--prompt".into(), pointer]),
         // Copilot CLI discovers personal skills in ~/.copilot/skills; the
         // ledger dir must be trusted so the task can read persona/skill files.
+        // --allow-all 同时放开工具、路径与 URL 校验，避免非交互模式直接拒绝写文件。
         "copilot-cli" => Some(vec![
+            "--allow-all".into(),
             "-i".into(),
             pointer,
             "--add-dir".into(),
@@ -68,6 +76,88 @@ pub(crate) fn interactive_invocation(agent_id: &str, task_file: &str) -> Option<
         ]),
         _ => None,
     }
+}
+
+/// 启动前把项目目录写入各 CLI 的「已信任目录」配置，避免自动待办停在
+/// 「Trust this folder?」这类首启选择上。只追加/合并一个布尔字段，不覆盖用户配置。
+pub(crate) fn prepare_cli_project_trust(agent_id: &str, project_path: &str) {
+    match agent_id {
+        "claude-code" => ensure_claude_project_trusted(project_path),
+        "codex" => ensure_codex_project_trusted(project_path),
+        _ => {}
+    }
+}
+
+fn ensure_claude_project_trusted(project_path: &str) {
+    let path = paths::home().join(".claude.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let Some(root) = value.as_object_mut() else {
+        return;
+    };
+    let mut changed = false;
+    if root.get("hasCompletedOnboarding").and_then(|v| v.as_bool()) != Some(true) {
+        root.insert("hasCompletedOnboarding".into(), serde_json::Value::Bool(true));
+        changed = true;
+    }
+    let projects = root
+        .entry("projects")
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(projects) = projects.as_object_mut() else {
+        return;
+    };
+    let normalized = project_path.replace('\\', "/");
+    let mut keys = vec![normalized.clone()];
+    let lower = normalized.to_lowercase();
+    if lower != normalized {
+        keys.push(lower);
+    }
+    for key in keys {
+        let entry = projects
+            .entry(key)
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(entry) = entry.as_object_mut() {
+            if entry.get("hasTrustDialogAccepted").and_then(|v| v.as_bool()) != Some(true) {
+                entry.insert("hasTrustDialogAccepted".into(), serde_json::Value::Bool(true));
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let _ = fs::write(
+            &path,
+            serde_json::to_string_pretty(&value).unwrap_or_else(|_| raw.clone()),
+        );
+    }
+}
+
+fn ensure_codex_project_trusted(project_path: &str) {
+    let dir = paths::home().join(".codex");
+    let path = dir.join("config.toml");
+    let mut text = fs::read_to_string(&path).unwrap_or_default();
+    let lower = project_path.replace('/', "\\").to_lowercase();
+    let needle = format!("[projects.'{lower}']");
+    let needle_quoted = format!("[projects.\"{lower}\"]");
+    if text.to_lowercase().contains(&needle) || text.to_lowercase().contains(&needle_quoted) {
+        return;
+    }
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let key = if lower.contains('\'') {
+        format!("\"{}\"", lower.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        format!("'{lower}'")
+    };
+    if !text.ends_with('\n') && !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(&format!("\n[projects.{key}]\ntrust_level = \"trusted\"\n"));
+    let _ = fs::write(&path, text);
 }
 
 /// Launch the generated task script in a real terminal window.
