@@ -2418,3 +2418,113 @@ export default function ChatScreen() {
     setActiveIndex(index);
     pagerRef.current?.scrollToOffset({ offset: index * widthRef.current, animated: true });
   };
+
+  // 已经在对话页时，抽屉/其它入口通过轻量信号直接开标签或弹新建面板。
+  useEffect(() => {
+    setChatOpenHandler((request) => {
+      if (request.isNew) {
+        setNewOpen(true);
+        return;
+      }
+      if (request.session) openSession(request.session);
+    });
+    return () => setChatOpenHandler(null);
+  }, [openSession]);
+
+  // 抽屉/搜索/通知带着会话参数跳进来时，打开对应标签。
+  // 处理完立刻清掉路由参数并用模块级指纹去重：重挂或切回导航栏时不会又跳回上一次的会话。
+  useEffect(() => {
+    const sid = typeof params.sessionId === 'string' ? params.sessionId : '';
+    const newToken = typeof params.new === 'string' ? params.new : '';
+    const nonce = typeof params.t === 'string' ? params.t : '';
+    const clearParams = () => {
+      try {
+        router.setParams({ sessionId: '', agentId: '', new: '', t: '' } as never);
+      } catch {
+        // 路由参数清理失败不影响已打开的标签，模块级指纹仍会阻止重复跳转。
+      }
+    };
+    if (sid) {
+      const token = `s:${sid}:${params.agentId ?? ''}:${nonce}`;
+      if (handledChatParams === token) return;
+      const match = sessions.find(
+        (session) =>
+          session.id === sid && (!params.agentId || session.agentId === params.agentId),
+      );
+      if (match) {
+        handledChatParams = token;
+        openSession(match);
+        clearParams();
+        return;
+      }
+      // 列表还没加载完就等下一次；已有列表但没找到（会话较旧/不在前 60 条）时扩大范围再拉一次。
+      if (sessions.length > 0 && api) {
+        handledChatParams = token;
+        clearParams();
+        void api
+          .sessions(200, true)
+          .then((list) => {
+            const found = list.find(
+              (session) =>
+                session.id === sid &&
+                (!params.agentId || session.agentId === params.agentId),
+            );
+            if (found) {
+              setSessions(list);
+              openSession(found);
+            }
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+    if (newToken) {
+      const token = `n:${newToken}:${nonce}`;
+      if (handledChatParams === token) return;
+      handledChatParams = token;
+      setNewOpen(true);
+      clearParams();
+    }
+  }, [params.sessionId, params.agentId, params.new, params.t, sessions, openSession, api, router]);
+
+  // 新增/关闭标签或宽度变化后，把横向分页对齐到当前标签（无动画，避免跳动）。
+  useEffect(() => {
+    if (pendingScrollRef.current === null) return;
+    const target = pendingScrollRef.current;
+    pendingScrollRef.current = null;
+    const timer = setTimeout(() => {
+      pagerRef.current?.scrollToOffset({ offset: target * widthRef.current, animated: false });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [tabs, pageWidth]);
+
+  useEffect(() => {
+    pagerRef.current?.scrollToOffset({
+      offset: activeIndexRef.current * pageWidth,
+      animated: false,
+    });
+  }, [pageWidth]);
+
+  // 当前标签始终滚进可视区。
+  useEffect(() => {
+    const tab = tabs[activeIndex];
+    if (!tab) return;
+    const layout = tabLayoutsRef.current[tab.tabId];
+    if (layout) {
+      tabScrollRef.current?.scrollTo({ x: Math.max(0, layout.x - 48), animated: true });
+    }
+  }, [activeIndex, tabs]);
+
+  const onPagerEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const width = widthRef.current || 1;
+    const index = Math.round(event.nativeEvent.contentOffset.x / width);
+    if (index >= 0 && index < tabsRef.current.length && index !== activeIndexRef.current) {
+      setActiveIndex(index);
+    }
+  };
+
+  const runningKeys = useMemo(
+    () => new Set((snapshot?.chatRuns ?? []).map((run) => `${run.agentId}:${run.sessionId}`)),
+    [snapshot?.chatRuns],
+  );
+
