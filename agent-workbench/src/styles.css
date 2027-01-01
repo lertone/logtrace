@@ -11093,3 +11093,113 @@ body.widget-body::before {
   border-color: var(--border-strong);
   background: var(--surface);
 }
+.ws-dock-btn.is-open {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+.ws-dock-btn .ws-logo i {
+  background: var(--text-3);
+}
+.ws-dock-btn .ws-logo i:first-child,
+.ws-dock-btn.is-open .ws-logo i {
+  background: var(--text);
+}
+.ws-dock-settings {
+  flex: 0 0 42px;
+  padding: 0;
+}
+.ws-dock-badge {
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 9.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--bg-elev);
+}
+.ws-dock-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(50vh, 430px);
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+  transform-origin: bottom left;
+  animation: ws-dock-up 0.18s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+@keyframes ws-dock-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.ws-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 8px 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.ws-dock-head strong {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+.ws-dock-head-actions {
+  display: flex;
+  gap: 2px;
+}
+.ws-dock-icon {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--text-2);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.ws-dock-icon:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.ws-dock-list {
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ws-dock-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--text);
+  transition: background 0.12s ease;
+}
+.ws-dock-item:hover {
+  background: var(--surface);
+}
+.ws-dock-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
