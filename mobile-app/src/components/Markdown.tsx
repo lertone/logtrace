@@ -261,25 +261,88 @@ export const Markdown = memo(function Markdown({
               </Text>
             );
           }
-          return (
-            <Text key={index} selectable style={stylesCode}>
-              {block.text || ' '}
-            </Text>
-          );
-        }
-        if (block.kind === 'quote') {
-          return (
+          if (block.kind === 'list') {
+            return (
+              <Text key={i}>
+                {sep}
+                {'   '.repeat(block.depth)}
+                <Text style={{ color: palette.faint }}>
+                  {block.ordered ? `${block.index}. ` : '• '}
+                </Text>
+                {inlineNodes(block.text, color, 13, palette)}
+              </Text>
+            );
+          }
+          if (block.kind === 'quote') {
+            return (
+              <Text key={i} style={{ color: palette.muted }}>
+                {sep}│ {inlineNodes(block.text, palette.muted, 12.5, palette)}
+              </Text>
+            );
+          }
+          if (block.kind === 'paragraph') {
+            return (
+              <Text key={i}>
+                {sep}
+                {inlineNodes(block.text, color, 13, palette)}
+              </Text>
+            );
+          }
+          return null;
+        })}
+      </Text>,
+    );
+  };
+
+  visible.forEach((block, index) => {
+    if (
+      block.kind === 'heading' ||
+      block.kind === 'paragraph' ||
+      block.kind === 'list' ||
+      block.kind === 'quote'
+    ) {
+      run.push(block);
+      return;
+    }
+    flushRun();
+    if (block.kind === 'table') {
+      groups.push(
+        <View
+          key={`b-${index}`}
+          style={{
+            borderWidth: 1,
+            borderColor: palette.border,
+            borderRadius: 8,
+            overflow: 'hidden',
+          }}
+        >
+          {block.rows.map((row, rowIndex) => (
             <View
-              key={index}
+              key={rowIndex}
               style={{
-                borderLeftWidth: 2,
-                borderLeftColor: palette.borderStrong,
-                paddingLeft: 8,
+                flexDirection: 'row',
+                borderTopWidth: rowIndex === 0 ? 0 : StyleSheet.hairlineWidth,
+                borderTopColor: palette.border,
+                backgroundColor: rowIndex === 0 ? palette.surface3 : 'transparent',
               }}
             >
-              <Text selectable={selectable} style={{ color: palette.muted, fontSize: 12.5, lineHeight: 19 }}>
-                {inlineNodes(block.text, palette.muted, 12.5, palette)}
-              </Text>
+              {row.map((cell, cellIndex) => (
+                <Text
+                  key={cellIndex}
+                  selectable={selectable}
+                  style={{
+                    flex: 1,
+                    paddingHorizontal: 7,
+                    paddingVertical: 5,
+                    color,
+                    fontSize: 11.5,
+                    lineHeight: 16,
+                    fontWeight: rowIndex === 0 ? '700' : '400',
+                  }}
+                >
+                  {inlineNodes(cell, color, 11.5, palette)}
+                </Text>
+              ))}
             </View>
           );
         }
