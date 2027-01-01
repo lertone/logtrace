@@ -12982,3 +12982,113 @@ body.widget-body::before {
   line-height: 1.5;
   max-height: 3em;
 }
+
+/* ---------- 对话工具步骤、运行提示与等待确认动效 ---------- */
+.chat-steps {
+  margin: 2px 0 4px;
+  display: flex;
+  flex-direction: column;
+}
+.chat-steps-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 4px 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-steps-head:hover {
+  color: var(--text);
+}
+.chat-steps-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  animation: chat-pulse 1.1s ease-in-out infinite;
+  flex: none;
+}
+.chat-steps-title {
+  font-weight: 700;
+  flex: none;
+  color: var(--text);
+}
+.chat-steps-latest {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+.chat-steps-caret {
+  flex: none;
+  color: var(--text-3);
+  transition: transform 0.15s ease;
+}
+.chat-steps-caret.is-open {
+  transform: rotate(180deg);
+}
+.chat-steps-list {
+  margin: 2px 0 4px 8px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+.chat-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 3px 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  border: none;
+  background: transparent;
+}
+details.chat-step {
+  display: block;
+}
+.chat-step summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.chat-step summary::-webkit-details-marker {
+  display: none;
+}
+.chat-step-index {
+  flex: none;
+  color: var(--text-3);
+  font-size: 9.5px;
+  padding-top: 1px;
+  min-width: 16px;
+}
+.chat-step-label {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+  color: var(--text-2);
+}
+.chat-step[open] .chat-step-label {
+  color: var(--text);
+}
+.chat-step pre {
+  margin: 4px 0 6px 24px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-family: var(--mono);
+  font-size: 10px;
