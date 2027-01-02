@@ -15,7 +15,16 @@ import {
   useDetail,
 } from '../components/ui';
 import { statusLabel, timeAgo } from '../lib/format';
-import { useApp } from '../lib/store';
+import {
+  useActions,
+  useApi,
+  useAppSelector,
+  useEntries,
+  useNotifications,
+  usePalette,
+  useProposals,
+  useTodos,
+} from '../lib/store';
 
 type NoticeTone = 'ok' | 'warn' | 'danger' | 'muted';
 interface Notice {
@@ -33,7 +42,14 @@ interface Notice {
 
 export default function InboxScreen() {
   const router = useRouter();
-  const { snapshot, palette, api, syncing, refresh, patchSnapshot } = useApp();
+  const palette = usePalette();
+  const api = useApi();
+  const proposals = useProposals();
+  const todos = useTodos();
+  const entries = useEntries();
+  const notifications = useNotifications();
+  const hasSnapshot = useAppSelector((state) => state.snapshot !== null);
+  const { refresh, patchSnapshot } = useActions();
   const { open: openDetail } = useDetail();
   const [busyId, setBusyId] = useState('');
 
@@ -55,13 +71,13 @@ export default function InboxScreen() {
     }
   };
   const sharedNotices = useMemo(
-    () => [...(snapshot?.notifications ?? [])].reverse().slice(0, 30),
-    [snapshot?.notifications],
+    () => [...notifications].reverse().slice(0, 30),
+    [notifications],
   );
 
-  const proposals = useMemo(
+  const sortedProposals = useMemo(
     () =>
-      [...(snapshot?.proposals ?? [])].sort((a, b) => {
+      [...proposals].sort((a, b) => {
         const rank: Record<string, number> = {
           pending: 0,
           approved: 1,
@@ -71,13 +87,12 @@ export default function InboxScreen() {
         const diff = (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
         return diff !== 0 ? diff : (b.createdAt || '').localeCompare(a.createdAt || '');
       }),
-    [snapshot?.proposals],
+    [proposals],
   );
 
   const notices = useMemo<Notice[]>(() => {
-    if (!snapshot) return [];
     const list: Notice[] = [];
-    for (const todo of snapshot.todos) {
+    for (const todo of todos) {
       if (todo.status !== 'done' && todo.status !== 'failed') continue;
       list.push({
         id: `todo-${todo.id}`,
@@ -91,7 +106,7 @@ export default function InboxScreen() {
         agentId: todo.executorAgent,
       });
     }
-    for (const item of proposals) {
+    for (const item of sortedProposals) {
       if (item.status === 'pending') continue;
       list.push({
         id: `proposal-${item.id}`,
@@ -105,7 +120,7 @@ export default function InboxScreen() {
         agentName: item.sourceAgent,
       });
     }
-    for (const entry of snapshot.entries) {
+    for (const entry of entries) {
       if (!/security|agent_record|task_summary|commit/i.test(entry.kind)) continue;
       list.push({
         id: `entry-${entry.id}`,
@@ -122,15 +137,15 @@ export default function InboxScreen() {
     return list
       .sort((a, b) => (b.time || '').localeCompare(a.time || ''))
       .slice(0, 40);
-  }, [snapshot, proposals]);
+  }, [todos, sortedProposals, entries]);
 
-  if (!snapshot) return <Loading label="正在同步通知…" />;
+  if (!hasSnapshot) return <Loading label="正在同步通知…" />;
 
   const pending = proposals.filter((item) => item.status === 'pending');
 
   const decide = async (id: string, action: 'approve' | 'reject') => {
     if (!api) return;
-    const previous = snapshot?.proposals.find((item) => item.id === id);
+    const previous = proposals.find((item) => item.id === id);
     // 先让这条审批从待处理里消失，再后台通知电脑执行。
     patchSnapshot((current) => ({
       ...current,
@@ -177,7 +192,7 @@ export default function InboxScreen() {
   };
 
   return (
-    <Screen refreshing={syncing} onRefresh={() => refresh()}>
+    <Screen onRefresh={() => refresh()}>
       <View style={{ paddingTop: 10 }}>
         <Text style={[styles.subtitle, { color: palette.muted }]}>
           {pending.length} 条待审批 · 其余为电脑端动态，只读
