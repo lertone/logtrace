@@ -667,74 +667,53 @@ const UsageRowView = memo(function UsageRowView({
                 >
                   {SOURCE_LABEL[session.source] ?? session.source}
                 </Text>
-                {session.metered ? (
-                  <Text
-                    style={{
-                      fontSize: 8.5,
-                      fontWeight: '700',
-                      color: sourceColor(session.source, palette),
-                    }}
-                  >
-                    {SOURCE_LABEL[session.source] ?? session.source}
-                  </Text>
-                ) : (
-                  <Chip label="无本地 token" tone="muted" />
-                )}
-              </View>
+              ) : (
+                <Chip label="无本地 token" tone="muted" />
+              )}
             </View>
-          ))}
+          </View>
         </Card>
-
-        <SectionTitle title="最近调用" icon="list-outline" hint={`${ledger.recent.length} 条`} />
-        <Card style={{ padding: 0 }}>
-          {ledger.recent.slice(0, 20).map((call, index) => (
-            <View
-              key={`${call.timestamp}-${index}`}
-              style={[
-                styles.row,
-                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
-              ]}
-            >
-              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: sourceColor(call.source, palette) }} />
-              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text style={{ color: palette.text, fontSize: 11.5, fontWeight: '600' }} numberOfLines={1}>
-                  {call.agent} · {call.model}
-                </Text>
-                <Text style={{ color: palette.faint, fontSize: 9.5 }} numberOfLines={1}>
-                  {call.project} · {call.timestamp ? timeAgo(call.timestamp) : '—'}
-                  {call.durationMs > 0 ? ` · ${(call.durationMs / 1000).toFixed(1)}s` : call.latencyMs > 0 ? ` · ${(call.latencyMs / 1000).toFixed(1)}s` : ''}
-                </Text>
-              </View>
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={{ color: palette.text, fontSize: 12, fontWeight: '700' }}>
-                  {compact(call.tokens)}
-                </Text>
-                <Text style={{ color: sourceColor(call.source, palette), fontSize: 8.5, fontWeight: '700' }}>
-                  {SOURCE_LABEL[call.source] ?? call.source}
-                </Text>
-              </View>
+      );
+    }
+    case 'recent': {
+      const { call } = row;
+      return (
+        <Card style={{ padding: 12 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: sourceColor(call.source, palette) }} />
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text style={{ color: palette.text, fontSize: 11.5, fontWeight: '600' }} numberOfLines={1}>
+                {call.agent} · {call.model}
+              </Text>
+              <Text style={{ color: palette.faint, fontSize: 9.5 }} numberOfLines={1}>
+                {call.project} · {call.timestamp ? timeAgo(call.timestamp) : '—'}
+                {call.durationMs > 0 ? ` · ${(call.durationMs / 1000).toFixed(1)}s` : call.latencyMs > 0 ? ` · ${(call.latencyMs / 1000).toFixed(1)}s` : ''}
+              </Text>
             </View>
-          ))}
+            <View style={{ alignItems: 'flex-end' }}>
+              <Text style={{ color: palette.text, fontSize: 12, fontWeight: '700' }}>
+                {compact(call.tokens)}
+              </Text>
+              <Text style={{ color: sourceColor(call.source, palette), fontSize: 8.5, fontWeight: '700' }}>
+                {SOURCE_LABEL[call.source] ?? call.source}
+              </Text>
+            </View>
+          </View>
         </Card>
-
+      );
+    }
+    case 'note':
+      return (
         <Text style={{ color: palette.faint, fontSize: 10, lineHeight: 16, paddingHorizontal: 4 }}>
           口径：本地日志实测来自各 CLI 自己写入磁盘的 usage 记录；网关实测来自
           ~/.agent-ledger/llm-calls.jsonl；文本粗估只在没有 usage 记录时按可见正文字数估算（不含上下文重发）；Trae
           IDE / 豆包等云端会话本地拿不到正文与 token，只计入未计量会话。网关与本地日志是两套独立来源，同一请求同时经过两者时可能重复计入。
         </Text>
-      </ScrollView>
-      <UsageChartModal
-        visible={chartOpen}
-        models={ledger.models}
-        days={daily}
-        rangeDays={rangeDays}
-        onRange={setRangeDays}
-        onClose={() => setChartOpen(false)}
-        palette={palette}
-      />
-    </Screen>
-  );
-}
+      );
+    default:
+      return null;
+  }
+});
 
 function Legend({ color, label, palette }: { color: string; label: string; palette: Palette }) {
   return (
@@ -777,19 +756,15 @@ function MiniStat({
 }
 
 const styles = StyleSheet.create({
+  listContent: { paddingTop: 10, paddingBottom: 36, gap: 12 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 11,
   },
-  tag: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 5,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-  },
+  tag: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, borderWidth: 1 },
   agentPill: {
     flexDirection: 'row',
     alignItems: 'center',
