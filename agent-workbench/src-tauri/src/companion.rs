@@ -1103,11 +1103,23 @@ where
 }
 
 fn respond_json(request: tiny_http::Request, code: u16, auth: Option<&Auth>, value: Value) {
+    let text = value.to_string();
+    respond_json_text(request, code, auth, &text, &[]);
+}
+
+/// 已经序列化好的 JSON 直接加密返回，避免大响应（手机快照 / 用量账本）再序列化一遍。
+fn respond_json_text(
+    request: tiny_http::Request,
+    code: u16,
+    auth: Option<&Auth>,
+    plain: &str,
+    extra_headers: &[(&str, &str)],
+) {
     // 写操作（全部为 POST）成功后推进版本号，唤醒正在长轮询的手机。
     if code == 200 && request.method().as_str().eq_ignore_ascii_case("POST") {
         bump_revision();
     }
-    let plain = value.to_string().into_bytes();
+    let plain = plain.as_bytes().to_vec();
     let (body, nonce) = match auth {
         Some(auth) => match encrypt_response(&auth.secret, &plain) {
             Some((nonce, data)) => (data.into_bytes(), Some(nonce)),
@@ -1125,6 +1137,19 @@ fn respond_json(request: tiny_http::Request, code: u16, auth: Option<&Auth>, val
     if let Some(nonce) = nonce {
         add_header(&mut response, "x-lt-res-nonce", &nonce);
         add_header(&mut response, "x-lt-res-enc", "aes-gcm-256");
+    }
+    for (name, value) in extra_headers {
+        add_header(&mut response, name, value);
+    }
+    let _ = request.respond(response);
+}
+
+/// 304/204 无正文响应：条件请求命中时手机直接跳过下载、解密与解析。
+fn respond_empty(request: tiny_http::Request, code: u16, extra_headers: &[(&str, &str)]) {
+    let mut response = tiny_http::Response::empty(tiny_http::StatusCode(code));
+    add_header(&mut response, "cache-control", "no-store");
+    for (name, value) in extra_headers {
+        add_header(&mut response, name, value);
     }
     let _ = request.respond(response);
 }
@@ -1518,14 +1543,59 @@ fn dispatch(
                 respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
                 return;
             }
-            // 手机快照复用桌面端 3 秒缓存，并去掉手机不消费的技能全文数组，
-            // 避免流式期间反复冷算快照、传输大 JSON 和写 AsyncStorage。
-            match commands::companion_snapshot() {
-                Ok(mut snapshot) => {
-                    if let Some(obj) = snapshot.as_object_mut() {
-                        obj.remove("skills");
+            // 精简后的手机快照复用桌面端 3 秒缓存；带上 x-lt-snap-ver 时若版本一致
+            // 直接返回 204，手机端跳过下载、解密、解析和整页重渲染。
+            match commands::mobile_snapshot_payload() {
+                Ok(payload) => {
+                    let version = payload.version.as_str();
+                    if header(&request, "x-lt-snap-ver").as_deref() == Some(version) {
+                        respond_empty(request, 204, &[("x-lt-snap-ver", version)]);
+                    } else {
+                        respond_json_text(
+                            request,
+                            200,
+                            Some(auth),
+                            &payload.json,
+                            &[("x-lt-snap-ver", version)],
+                        );
                     }
-                    respond_json(request, 200, Some(auth), snapshot)
+                }
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("GET", "/companion/v1/snapshot/meta") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            // 手机后台低频轮询只拿版本号（几十字节），版本没变就不拉整份快照。
+            match commands::mobile_snapshot_payload() {
+                Ok(payload) => {
+                    respond_json(request, 200, Some(auth), json!({ "version": payload.version }))
+                }
+                Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
+            }
+        }
+        ("GET", "/companion/v1/usage") => {
+            if !auth.allows("read") {
+                respond_json(request, 403, Some(auth), json!({ "error": "device is read-only" }));
+                return;
+            }
+            // 统一用量账本体积大，拆成按需接口；手机打开用量页时先显示本地缓存再按版本刷新。
+            match commands::mobile_usage_payload() {
+                Ok(payload) => {
+                    let version = payload.version.as_str();
+                    if header(&request, "x-lt-usage-ver").as_deref() == Some(version) {
+                        respond_empty(request, 204, &[("x-lt-usage-ver", version)]);
+                    } else {
+                        respond_json_text(
+                            request,
+                            200,
+                            Some(auth),
+                            &payload.json,
+                            &[("x-lt-usage-ver", version)],
+                        );
+                    }
                 }
                 Err(e) => respond_json(request, 500, Some(auth), json!({ "error": e })),
             }

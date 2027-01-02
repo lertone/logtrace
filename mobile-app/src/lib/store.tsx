@@ -1,11 +1,11 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { AppState, NativeModules, Platform } from 'react-native';
@@ -23,7 +23,22 @@ import {
   type PendingAction,
   type PendingInput,
 } from './pending';
-import type { Snapshot } from './types';
+import type {
+  AgentRef,
+  AppNotification,
+  ChatRunView,
+  ChatSessionMeta,
+  DetectedAgent,
+  LedgerEntry,
+  ProjectTiming,
+  ProjectUsage,
+  ProjectView,
+  ProposalView,
+  SkillView,
+  Snapshot,
+  Stats,
+  TodoView,
+} from './types';
 import { detectSnapshotEvents, ensureNotifications } from './notifications';
 import {
   DEFAULT_APPEARANCE,
