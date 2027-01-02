@@ -894,16 +894,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   // Keep the Android home-screen widget fed with the latest snapshot.
-  // 快照在回复过程中会频繁变化：防抖 + 内容指纹去重，避免每次都重绘桌面组件拖慢 JS 线程。
+  // 只在项目/速记/待办内容变化时才重绘桌面组件，聊天流式输出或状态变化不再触发。
+  const widgetProjects = snapshot?.projects;
+  const widgetEntries = snapshot?.entries;
+  const widgetTodos = snapshot?.todos;
   useEffect(() => {
-    if (!snapshot || Platform.OS !== 'android') return;
+    const current = snapshotRef.current;
+    if (!current || Platform.OS !== 'android') return;
     let alive = true;
     const timer = setTimeout(() => {
       (async () => {
         try {
           const { buildWidgetData, writeWidgetData, WIDGET_NAME } = await import('../widget/data');
           const tab = (await AsyncStorage.getItem(WIDGET_TAB_KEY)) === 'todos' ? 'todos' : 'notes';
-          const data = buildWidgetData(snapshot, pending.length, tab);
+          const data = buildWidgetData(current, pending.length, tab);
           const fingerprint = JSON.stringify({ ...data, updatedAt: 0 });
           if (fingerprint === widgetFingerprintRef.current) return;
           widgetFingerprintRef.current = fingerprint;
@@ -926,12 +930,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [snapshot, pending.length]);
+  }, [widgetProjects, widgetEntries, widgetTodos, pending.length]);
 
   // 组件原生「+」弹窗读取这份项目列表；alias 优先，方便快速选项目。
   useEffect(() => {
-    if (!snapshot || Platform.OS !== 'android') return;
-    const list = snapshot.projects.map((project) => ({
+    if (!widgetProjects || Platform.OS !== 'android') return;
+    const list = widgetProjects.map((project) => ({
       id: project.id,
       label: project.alias || project.name,
     }));
@@ -947,7 +951,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // 组件弹窗是可选能力，写文件失败不影响主流程。
       }
     })();
-  }, [snapshot]);
+  }, [widgetProjects]);
 
   useEffect(() => {
     mounted.current = true;
@@ -1037,7 +1041,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
               if (cached && Array.isArray(cached.projects)) {
                 // 缓存里可能没有最近几条离线速记，用队列补齐后再显示。
                 const initial = applyPendingToSnapshot(cached, queued);
-                lastSerializedRef.current = JSON.stringify(initial);
                 snapshotRef.current = initial;
                 setSnapshot(initial);
               }
@@ -1098,13 +1101,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(
     async (silent = false) => {
       if (!api) return;
-      setSyncing(true);
+      // 后台静默刷新不翻转 syncing：避免每 20 秒让所有下拉刷新指示器和状态条重绘。
+      if (!silent) setSyncing(true);
       try {
-        const next = await api.snapshot();
+        const next = await api.snapshotIfChanged(snapshotRef.current?.version);
         if (!mounted.current) return;
-        applySnapshot(next);
+        const applied = next ? applySnapshot(next) : false;
         setOnline(true);
-        setLastSync(Date.now());
+        if (applied) setLastSync(Date.now());
         setActiveUrl(api.baseUrl);
         setError('');
       } catch (e) {
@@ -1114,7 +1118,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!snapshotRef.current) applySnapshot(EMPTY_SNAPSHOT);
         if (!silent) setError(e instanceof Error ? e.message : String(e));
       } finally {
-        if (mounted.current) setSyncing(false);
+        if (!silent && mounted.current) setSyncing(false);
       }
     },
     [api, applySnapshot],
@@ -1224,10 +1228,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (closed) return;
         revision = result.revision;
         if (result.changed) {
-          const next = await api.snapshot();
+          // 带上本地版本号：服务端内容没变时直接 204，跳过下载/解密/解析。
+          const next = await api.snapshotIfChanged(snapshotRef.current?.version);
           if (closed) return;
-          applySnapshot(next);
-          setLastSync(Date.now());
+          if (next && applySnapshot(next)) setLastSync(Date.now());
           setActiveUrl(api.baseUrl);
         } else {
           // 桌面端没有变化（或事件等待名额已满）：稍等再重新挂起，避免空转。
@@ -1261,9 +1265,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             const current = snapshotRef.current;
             if (current && changed) {
               const next = applyPendingToSnapshot(current, queued);
-              const serialized = JSON.stringify(next);
-              if (serialized !== lastSerializedRef.current) {
-                lastSerializedRef.current = serialized;
+              if (next !== current) {
                 snapshotRef.current = next;
                 setSnapshot(next);
                 schedulePersist(next);
@@ -1273,6 +1275,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             // 队列读取失败不影响后面的刷新。
           }
           if (!closed) {
+            // 回到前台：重置线路偏好（在家重新优先局域网），再按版本条件刷新快照。
+            api.resetNetworkPreference?.();
             revision = 0;
             void refresh(true);
           }
@@ -1287,14 +1291,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [api, refresh, applySnapshot, schedulePersist]);
 
   // 原生 Agent 会话日志（Claude/Codex/Gemini 等）更新不会触发桌面端账本事件，
-  // 前台每 20 秒补拉一次快照，保证手机上的 Token 用量与原生日志统计和电脑一致。
+  // 前台每 20 秒先问一次快照版本（几十字节），版本没变就不拉整份快照。
   useEffect(() => {
     if (!api || !online) return;
     const timer = setInterval(() => {
-      if (AppState.currentState === 'active') void refresh(true);
+      if (AppState.currentState !== 'active') return;
+      void (async () => {
+        try {
+          const meta = await api.snapshotMeta();
+          if (meta?.version && meta.version === snapshotRef.current?.version) return;
+          const next = await api.snapshotIfChanged(snapshotRef.current?.version);
+          if (next && mounted.current && applySnapshot(next)) setLastSync(Date.now());
+          if (mounted.current) setOnline(true);
+        } catch (e) {
+          // 旧版桌面端没有 /snapshot/meta：退回条件拉取完整快照。
+          if ((e as { status?: number } | null)?.status === 404) {
+            void refresh(true);
+          }
+        }
+      })();
     }, 20_000);
     return () => clearInterval(timer);
-  }, [api, online, refresh]);
+  }, [api, online, applySnapshot, refresh]);
 
   const pair = useCallback(async (payload: PairPayload) => {
     const primary = payload.urls[0];
