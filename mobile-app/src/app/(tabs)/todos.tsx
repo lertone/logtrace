@@ -370,56 +370,60 @@ export default function TodosScreen() {
         </View>
       </View>
 
-      <Sheet
-        visible={Boolean(agentPick)}
-        onClose={() => setAgentPick(null)}
-        title="选择执行 Agent"
-      >
-        <Text style={{ color: palette.muted, fontSize: 11.5, lineHeight: 17, marginBottom: 6 }}>
-          {agentPick?.content || ''}
-        </Text>
-        <Text style={{ color: palette.faint, fontSize: 10.5, lineHeight: 16, marginBottom: 8 }}>
-          选一个 Agent 直接启动；也可以先让电脑端 AI 拆解成执行说明，再交给项目 Agent 并自动监督。
-        </Text>
-        <ScrollView style={{ maxHeight: 400 }} contentContainerStyle={{ paddingBottom: 12 }}>
-          <Pressable
-            onPress={() => {
-              const todo = agentPick;
-              setAgentPick(null);
-              if (todo) void dispatchWithAi(todo);
-            }}
-            style={[styles.pickRow, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border }]}
-          >
-            <Ionicons name="sparkles-outline" size={16} color={palette.accent} />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.pickName, { color: palette.text }]}>AI 拆解并派发</Text>
-              <Text style={{ color: palette.faint, fontSize: 10.5 }}>
-                先让内部 AI 生成执行说明，再启动项目 Agent 并监督到回写完成
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={15} color={palette.faint} />
-          </Pressable>
-          <Pressable
-            onPress={() => startWithAgent('')}
-            style={[styles.pickRow, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border }]}
-          >
-            <Ionicons name="sparkles-outline" size={16} color={palette.muted} />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.pickName, { color: palette.text }]}>自动选择</Text>
-              <Text style={{ color: palette.faint, fontSize: 10.5 }}>
-                按项目登记的 Agent 与已安装的 CLI 依次尝试
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={15} color={palette.faint} />
-          </Pressable>
-          {installedAgents.map((agent) => (
-            <Pressable key={agent.id} onPress={() => startWithAgent(agent.id)} style={styles.pickRow}>
-              <AgentBadge id={agent.id} name={agent.name} size={18} />
+      <FlatList
+        data={todos}
+        keyExtractor={(item) => item.id}
+        renderItem={renderItem}
+        contentContainerStyle={styles.listContent}
+        initialNumToRender={8}
+        maxToRenderPerBatch={6}
+        windowSize={5}
+        refreshControl={
+          <RefreshControl
+            refreshing={Boolean(syncing)}
+            onRefresh={() => refresh()}
+            tintColor={palette.muted}
+            colors={[palette.accent]}
+          />
+        }
+        ListEmptyComponent={
+          <EmptyState
+            title="这里还没有待办"
+            hint="点右下角的 + 速记一条，或在桌面端分配。"
+            icon="checkbox-outline"
+          />
+        }
+      />
+
+      {agentPick ? (
+        <Sheet
+          visible={Boolean(agentPick)}
+          onClose={() => setAgentPick(null)}
+          title="选择执行 Agent"
+        >
+          <Text style={{ color: palette.muted, fontSize: 11.5, lineHeight: 17, marginBottom: 6 }}>
+            {agentPick.content || ''}
+          </Text>
+          <Text style={{ color: palette.faint, fontSize: 10.5, lineHeight: 16, marginBottom: 8 }}>
+            选一个 Agent 直接启动；也可以先让电脑端 AI 拆解成执行说明，再交给项目 Agent 并自动监督。
+          </Text>
+          <ScrollView style={{ maxHeight: 400 }} contentContainerStyle={{ paddingBottom: 12 }}>
+            <Pressable
+              onPress={() => {
+                const todo = agentPick;
+                setAgentPick(null);
+                if (todo) void dispatchWithAi(todo);
+              }}
+              style={[
+                styles.pickRow,
+                { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border },
+              ]}
+            >
+              <Ionicons name="sparkles-outline" size={16} color={palette.accent} />
               <View style={{ flex: 1 }}>
-                <Text style={[styles.pickName, { color: palette.text }]}>{agent.name}</Text>
+                <Text style={[styles.pickName, { color: palette.text }]}>AI 拆解并派发</Text>
                 <Text style={{ color: palette.faint, fontSize: 10.5 }}>
-                  {agent.command ? 'CLI · 可直接执行' : 'IDE · 需在电脑上确认'}
-                  {agentId === agent.id ? ' · 已选为默认' : ''}
+                  先让内部 AI 生成执行说明，再启动项目 Agent 并监督到回写完成
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={15} color={palette.faint} />
