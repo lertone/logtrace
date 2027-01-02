@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { api, errText } from "./api";
+import { speakIfEnabled } from "./speech";
 import type {
   AssistantChatMessage,
   AssistantConversation,
@@ -197,6 +198,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
           messages: [...c.messages, reply],
           updatedAt: Date.now(),
         }));
+        if (result.reply.trim()) {
+          speakIfEnabled(result.reply);
+        }
       } catch (e) {
         patch(id, (c) => ({
           ...c,

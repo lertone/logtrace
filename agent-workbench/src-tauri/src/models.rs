@@ -574,6 +574,12 @@ pub struct Config {
     /// 收到提醒（对话结束、待办完成等）时播放提示音。默认开启。
     #[serde(default = "default_true")]
     pub notification_sound: bool,
+    /// AI 助手与 Agent 对话回复是否用 TTS 朗读。默认关闭。
+    #[serde(default)]
+    pub tts_enabled: bool,
+    /// TTS 朗读语速（0.5–2.0），默认 1.0。
+    #[serde(default = "default_tts_rate")]
+    pub tts_rate: f32,
 }
 
 fn default_companion_port() -> u16 {
@@ -602,6 +608,10 @@ fn default_assistant_base() -> String {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_tts_rate() -> f32 {
+    1.0
 }
 
 fn default_backup_keep() -> i64 {
@@ -647,6 +657,8 @@ impl Default for Config {
             relay_remote_base: String::new(),
             widget_mini: false,
             notification_sound: true,
+            tts_enabled: false,
+            tts_rate: 1.0,
         }
     }
 }

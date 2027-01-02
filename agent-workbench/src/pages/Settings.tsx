@@ -3404,6 +3404,47 @@ export function Settings({
                       启用
                     </label>
                   </div>
+                  <div className="divider" />
+                  <div className="switch-row">
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>语音朗读（TTS）</strong>
+                      <p className="muted small" style={{ marginTop: 2 }}>
+                        AI 助手与 Agent 对话的回复用语音合成朗读出来。默认关闭，随时可在这里开关。
+                      </p>
+                    </div>
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={draft.ttsEnabled}
+                        onChange={(e) =>
+                          setDraft({ ...draft, ttsEnabled: e.target.checked })
+                        }
+                      />
+                      启用
+                    </label>
+                  </div>
+                  {draft.ttsEnabled && (
+                    <div className="field" style={{ marginTop: 10, marginBottom: 0 }}>
+                      <label>
+                        朗读语速{" "}
+                        <span className="muted">{draft.ttsRate.toFixed(2)}×</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={2}
+                        step={0.05}
+                        value={draft.ttsRate}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            ttsRate: Number(e.target.value),
+                          })
+                        }
+                        style={{ width: 220 }}
+                      />
+                    </div>
+                  )}
                 </div>
               </section>
 

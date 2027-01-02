@@ -32,6 +32,7 @@ import { markProjectOpened } from "./lib/recent-projects";
 import { useWorkspaceUnread } from "./lib/workspace-prefs";
 import { stabilizeSnapshot } from "./lib/snapshot-stability";
 import { playChime } from "./lib/sound";
+import { configureSpeech } from "./lib/speech";
 import type { AppNotification, ProjectView, Snapshot } from "./lib/types";
 
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
@@ -264,6 +265,13 @@ export default function App() {
 
   // 收到提醒时是否播放提示音，跟随设置里的开关（默认开启）。
   const soundEnabled = snapshot?.config.notificationSound !== false;
+
+  // TTS 朗读开关与语速跟随设置；关闭时立即停止正在进行的朗读。
+  const ttsEnabled = snapshot?.config.ttsEnabled === true;
+  const ttsRate = snapshot?.config.ttsRate ?? 1;
+  useEffect(() => {
+    configureSpeech(ttsEnabled, ttsRate);
+  }, [ttsEnabled, ttsRate]);
 
   useEffect(() => {
     const unlisten = listen<{ id: string; project: string; content: string }>(

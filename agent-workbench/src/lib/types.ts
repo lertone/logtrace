@@ -293,6 +293,10 @@ export interface Config {
   meshUrl: string;
   widgetMini: boolean;
   notificationSound: boolean;
+  /** AI 助手与 Agent 对话回复是否用 TTS 朗读。默认关闭。 */
+  ttsEnabled: boolean;
+  /** TTS 朗读语速（0.5–2.0）。 */
+  ttsRate: number;
 }
 
 export interface CompanionStatus {

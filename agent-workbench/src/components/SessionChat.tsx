@@ -40,6 +40,7 @@ import { AgentIcon } from "./AgentIcon";
 import { useAttachmentIntake } from "./Attachments";
 import { Markdown } from "./Markdown";
 import { setChatWaiting } from "../lib/chat-status";
+import { speakIfEnabled, stopSpeaking } from "../lib/speech";
 
 /** 未发送的输入与附件草稿：按会话保存在本机，切换标签 / 关闭工作台后恢复。 */
 const DRAFT_KEY = "chat-drafts.v1";
@@ -899,6 +900,7 @@ export function SessionChat({
           setPending(false);
           if (text.trim()) {
             setHistory((prev) => [...prev, { role: "assistant", text: text.trim() }]);
+            speakIfEnabled(text);
           } else if (!errorRef.current) {
             // CLI 正常退出但一个字都没产出：不能静默收场，否则用户只看到
             // 思考气泡消失，不知道到底发生了什么。
@@ -906,6 +908,7 @@ export function SessionChat({
               ...prev,
               { role: "assistant", text: EMPTY_REPLY_HINT },
             ]);
+            speakIfEnabled(EMPTY_REPLY_HINT);
           }
           streamRef.current = "";
           setStreamText("");
@@ -954,6 +957,8 @@ export function SessionChat({
     return () => {
       cancelled = true;
       unlisten?.();
+      // 切换/关闭会话时停掉正在朗读的 TTS，避免旧会话的声音串到新会话。
+      stopSpeaking();
       // 关闭面板不再中断正在运行的 CLI：回复继续，任务栏与手机端仍显示
       // 「回复中」，回来还能看到完整结果。需要停止时用「停止」按钮。
     };
