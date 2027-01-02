@@ -3,6 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AclStatus,
   ActionResult,
+  AgentAdapter,
   AgentSession,
   AppInfo,
   AppUpdate,
@@ -66,6 +67,25 @@ export const api = {
       injectContract: options?.injectContract ?? false,
     }),
   discoverProjects: () => invoke<DiscoveredProject[]>("discover_projects"),
+  agentAdapters: () => invoke<AgentAdapter[]>("agent_adapters"),
+  addAcpAdapter: (input: {
+    agentId: string;
+    name: string;
+    vendor?: string;
+    command: string;
+    args?: string[];
+    listSessions?: boolean;
+  }) =>
+    invoke<AgentAdapter[]>("add_acp_adapter", {
+      agentId: input.agentId,
+      name: input.name,
+      vendor: input.vendor ?? "",
+      command: input.command,
+      args: input.args ?? [],
+      listSessions: input.listSessions ?? false,
+    }),
+  removeAcpAdapter: (agentId: string) =>
+    invoke<AgentAdapter[]>("remove_acp_adapter", { agentId }),
   searchProjectFiles: (query: string, limit = 80) =>
     invoke<ProjectFileHit[]>("search_project_files", { query, limit }),
   removeContract: (projectId: string, agentId: string) =>

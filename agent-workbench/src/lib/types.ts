@@ -166,6 +166,28 @@ export interface DiscoveredProject {
   registered: boolean;
 }
 
+export type AdapterFamily = "claude" | "codex" | "acp";
+
+export interface AdapterCapabilities {
+  chat: boolean;
+  oneShot: boolean;
+  listSessions: boolean;
+  nativeUsage: boolean;
+  instructionFile: boolean;
+  hooks: boolean;
+}
+
+export interface AgentAdapter {
+  agentId: string;
+  name: string;
+  vendor: string;
+  family: AdapterFamily;
+  commands: string[];
+  args: string[];
+  capabilities: AdapterCapabilities;
+  cataloged: boolean;
+}
+
 export interface DetectedAgent {
   id: string;
   name: string;
