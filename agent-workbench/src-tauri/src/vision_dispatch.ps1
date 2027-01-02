@@ -115,17 +115,21 @@ if ($Action -eq "fill") {
   if (-not (Test-Path -LiteralPath $TextFile)) { Write-Output "RESULT=NO_TEXT"; exit 3 }
   $text = Get-Content -LiteralPath $TextFile -Raw -Encoding UTF8
   if ([string]::IsNullOrWhiteSpace($text)) { Write-Output "RESULT=NO_TEXT"; exit 3 }
+  # 点击激活窗口与点击聚焦输入框可能是两次点击：先点一次确保窗口激活，
+  # 稍等片刻再点一次输入框，避免第一次点击被 Electron 窗口吞掉导致粘贴落空。
   Click-At $px $py
-  Start-Sleep -Milliseconds 380
+  Start-Sleep -Milliseconds 250
+  Click-At $px $py
+  Start-Sleep -Milliseconds 450
   try {
     Set-Clipboard -Value $text
-    Start-Sleep -Milliseconds 160
+    Start-Sleep -Milliseconds 220
     [System.Windows.Forms.SendKeys]::SendWait("^v")
   } catch {
     Write-Output ("RESULT=PASTE_FAIL " + $_.Exception.Message)
     exit 4
   }
-  Start-Sleep -Milliseconds 800
+  Start-Sleep -Milliseconds 900
 } elseif ($Action -eq "submit") {
   if (-not $foreground) { Write-Output "RESULT=NOT_FOREGROUND"; exit 6 }
   Click-At $px $py

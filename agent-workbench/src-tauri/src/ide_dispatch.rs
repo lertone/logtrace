@@ -450,29 +450,39 @@ fn vision_dispatch_inner(
         return Err("视觉模型给出的输入框坐标无效".into());
     };
     std::fs::write(text_file, text).map_err(|e| format!("写入任务文本失败：{e}"))?;
-    run_vision_script(
-        script,
-        "fill",
-        proc_name,
-        title_hint,
-        Some(text_file),
-        ix,
-        iy,
-        shot_filled,
-    )
-    .map_err(|e| format!("点击输入框并粘贴失败（{e}）"))?;
-    log_dispatch(&format!(
-        "vision[{proc_name}] filled at ({ix:.3},{iy:.3})"
-    ));
     let verify_prompt = "这是点击聊天输入框并粘贴任务文字后的窗口截图。请判断：那段待发送的任务文字是否已经出现在聊天输入框里（不是占位提示，也不是贴到代码编辑器、搜索框或其他位置）。只返回严格 JSON：{\"filled\":true/false,\"reason\":\"简短说明\"}。";
-    let filled_raw = ask_vision(verify_prompt, shot_filled)
-        .map_err(|e| format!("视觉复核是否写入时调用模型失败：{e}"))?;
-    let filled_json = extract_json(&filled_raw);
-    let filled = filled_json
-        .as_ref()
-        .and_then(|v| v.get("filled").and_then(|b| b.as_bool()))
-        .unwrap_or(false);
-    if !filled {
+    // 第一次点击可能只是激活窗口（Electron 类应用会吞掉激活点击），或焦点
+    // 还没落进输入框导致粘贴没生效。视觉复核失败时再试一次：第二次点击时
+    // 窗口已在前台，粘贴成功率明显更高。
+    let mut last_verify_error = String::new();
+    let mut pasted = false;
+    for attempt in 0..2 {
+        run_vision_script(
+            script,
+            "fill",
+            proc_name,
+            title_hint,
+            Some(text_file),
+            ix,
+            iy,
+            shot_filled,
+        )
+        .map_err(|e| format!("点击输入框并粘贴失败（{e}）"))?;
+        log_dispatch(&format!(
+            "vision[{proc_name}] filled at ({ix:.3},{iy:.3}){}",
+            if attempt == 0 { "" } else { " retry" }
+        ));
+        let filled_raw = ask_vision(verify_prompt, shot_filled)
+            .map_err(|e| format!("视觉复核是否写入时调用模型失败：{e}"))?;
+        let filled_json = extract_json(&filled_raw);
+        let filled = filled_json
+            .as_ref()
+            .and_then(|v| v.get("filled").and_then(|b| b.as_bool()))
+            .unwrap_or(false);
+        if filled {
+            pasted = true;
+            break;
+        }
         let reason = filled_json
             .as_ref()
             .and_then(|v| v.get("reason"))
@@ -481,11 +491,17 @@ fn vision_dispatch_inner(
             .trim()
             .to_string();
         log_dispatch(&format!("vision[{proc_name}] verify failed: {reason}"));
-        return Err(if reason.is_empty() {
+        last_verify_error = if reason.is_empty() {
             "视觉复核未确认任务文字已写入输入框".into()
         } else {
             format!("视觉复核未确认任务文字已写入输入框：{reason}")
-        });
+        };
+        if attempt == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    if !pasted {
+        return Err(last_verify_error);
     }
     // 发送按钮应在输入框附近的右下方向；坐标离谱时不盲点，直接用 Enter 兜底。
     let send = match (
