@@ -13,12 +13,20 @@ import {
   useToast,
 } from '../components/ui';
 import { AttachmentPicker, type PickedAttachment } from '../components/AttachmentPicker';
-import { useApp } from '../lib/store';
+import {
+  useActions,
+  useApi,
+  useAppSelector,
+  usePalette,
+  useSkills,
+} from '../lib/store';
 import { radius } from '../lib/theme';
 import type { AgentRef, SkillFile, SkillView } from '../lib/types';
 import {
   readPersonaCache,
+  readPersonaCacheSync,
   readSkillCache,
+  readSkillCacheSync,
   writePersonaCache,
   writeSkillCache,
 } from '../lib/content-cache';
@@ -34,11 +42,17 @@ interface Draft {
 const EMPTY: Draft = { original: null, name: '', description: '', triggers: '', content: '' };
 
 export default function SkillsScreen() {
-  const { palette, api, queueAction, online, snapshot } = useApp();
+  const palette = usePalette();
+  const api = useApi();
+  const online = useAppSelector((state) => state.sync.online);
+  const skillsSnapshot = useSkills();
+  const { queueAction } = useActions();
   const { show } = useToast();
-  const [skills, setSkills] = useState<SkillView[]>([]);
-  const [agents, setAgents] = useState<AgentRef[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [skills, setSkills] = useState<SkillView[]>(() => readSkillCacheSync() ?? []);
+  const [agents, setAgents] = useState<AgentRef[]>(
+    () => readPersonaCacheSync()?.agents ?? [],
+  );
+  const [loading, setLoading] = useState(() => readSkillCacheSync() === null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [draftFiles, setDraftFiles] = useState<SkillFile[]>([]);
@@ -90,13 +104,13 @@ export default function SkillsScreen() {
     };
   }, [api, refreshKey, show]);
 
-  // 快照里带着技能库：桌面端新增/修改技能后，手机不用重进页面就会跟着刷新。
+  // 快照里带着技能库时跟着刷新（新版桌面端把技能库拆出快照，这里为空时走 api.skills）。
   useEffect(() => {
-    if (!snapshot?.skills) return;
-    setSkills(snapshot.skills);
-    void writeSkillCache(snapshot.skills);
+    if (skillsSnapshot.length === 0) return;
+    setSkills(skillsSnapshot);
+    void writeSkillCache(skillsSnapshot);
     setLoading(false);
-  }, [snapshot?.skills]);
+  }, [skillsSnapshot]);
 
   const reload = () => setRefreshKey((value) => value + 1);
 

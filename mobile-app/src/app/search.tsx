@@ -12,7 +12,14 @@ import {
 import { Text } from '../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Card, EmptyState, useDetail, useToast } from '../components/ui';
-import { useApp } from '../lib/store';
+import {
+  useApi,
+  useAppSelector,
+  useEntries,
+  usePalette,
+  useProjects,
+  useTodos,
+} from '../lib/store';
 import { radius, space } from '../lib/theme';
 import type { SearchHit } from '../lib/types';
 
@@ -27,7 +34,12 @@ const GROUPS: { kind: string; label: string }[] = [
 export default function SearchScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { api, palette, online, snapshot } = useApp();
+  const api = useApi();
+  const palette = usePalette();
+  const online = useAppSelector((state) => state.sync.online);
+  const projects = useProjects();
+  const todos = useTodos();
+  const entries = useEntries();
   const { show } = useToast();
   const { open: openDetail } = useDetail();
   const [query, setQuery] = useState('');
@@ -79,14 +91,14 @@ export default function SearchScreen() {
     if (hit.kind === 'project') {
       const id =
         hit.projectId ||
-        snapshot?.projects.find((project) => project.name === hit.project)?.id ||
+        projects.find((project) => project.name === hit.project)?.id ||
         '';
       if (id) router.push({ pathname: '/project/[id]', params: { id } });
       else router.push('/(tabs)/projects');
       return;
     }
     if (hit.kind === 'todo') {
-      const todo = snapshot?.todos.find((item) => item.id === hit.todoId);
+      const todo = todos.find((item) => item.id === hit.todoId);
       if (todo) {
         openDetail({
           title: '待办详情',
@@ -105,7 +117,7 @@ export default function SearchScreen() {
       router.push('/(tabs)/todos');
       return;
     }
-    const entry = snapshot?.entries.find((item) => item.id === hit.entryId);
+    const entry = entries.find((item) => item.id === hit.entryId);
     if (entry) {
       openDetail({
         title: '账本详情',

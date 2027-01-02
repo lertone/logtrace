@@ -10,7 +10,17 @@ import { Btn, Card, Chip, Divider, Field, Screen, Sheet } from '../components/ui
 import { VersionHistory } from '../components/VersionHistory';
 import { timeAgo } from '../lib/format';
 import { normalizeBaseUrl } from '../lib/api';
-import { useApp } from '../lib/store';
+import {
+  useActions,
+  useActiveHostId,
+  useApi,
+  useAppearance,
+  useAppSelector,
+  useHosts,
+  usePalette,
+  useSession,
+  useUpdateState,
+} from '../lib/store';
 import {
   COLOR_FAMILIES,
   FONT_OPTIONS,
@@ -39,7 +49,7 @@ function linkKind(url: string): string {
 
 /** 卡片标题 + 可选问号：冗长说明收进问号里，点一下展开，默认收起。 */
 function CardTitle({ title, help }: { title: string; help?: string }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   const [open, setOpen] = useState(false);
   return (
     <View style={{ gap: 6 }}>
@@ -82,19 +92,21 @@ function CardTitle({ title, help }: { title: string; help?: string }) {
 export default function SettingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { palette, appearance, setAppearance, session, activeUrl, lastSync, disconnect,
-    api,
-    hosts,
-    activeHostId,
-    updateHost,
-    updateInfo,
-    updateChecking,
-    updateProgress,
-    updateInstalling,
-    updateError,
-    checkUpdate,
-    installUpdate,
-  } = useApp();
+  const palette = usePalette();
+  const appearance = useAppearance();
+  const session = useSession();
+  const api = useApi();
+  const hosts = useHosts();
+  const activeHostId = useActiveHostId();
+  const activeUrl = useAppSelector((state) => state.sync.activeUrl);
+  const lastSync = useAppSelector((state) => state.sync.lastSync);
+  const update = useUpdateState();
+  const updateInfo = update.info;
+  const updateChecking = update.checking;
+  const updateProgress = update.progress;
+  const updateInstalling = update.installing;
+  const updateError = update.error;
+  const { setAppearance, disconnect, updateHost, checkUpdate, installUpdate } = useActions();
   const [customOpen, setCustomOpen] = useState(false);
   const [customHex, setCustomHex] = useState(appearance.custom);
   const [primaryDraft, setPrimaryDraft] = useState('');
