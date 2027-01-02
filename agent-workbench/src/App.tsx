@@ -31,6 +31,7 @@ import { readTheme } from "./lib/theme";
 import { markProjectOpened } from "./lib/recent-projects";
 import { useWorkspaceUnread } from "./lib/workspace-prefs";
 import { stabilizeSnapshot } from "./lib/snapshot-stability";
+import { playChime } from "./lib/sound";
 import type { AppNotification, ProjectView, Snapshot } from "./lib/types";
 
 const PAGE_META: Record<Page, { title: string; subtitle: string }> = {
@@ -261,10 +262,14 @@ export default function App() {
     };
   }, [notify]);
 
+  // 收到提醒时是否播放提示音，跟随设置里的开关（默认开启）。
+  const soundEnabled = snapshot?.config.notificationSound !== false;
+
   useEffect(() => {
     const unlisten = listen<{ id: string; project: string; content: string }>(
       "todo-supervised-done",
       (event) => {
+        if (soundEnabled) playChime();
         notify("ok", `AI 监督完成：${event.payload.project} · ${event.payload.content}`);
         refresh();
       },
@@ -272,12 +277,13 @@ export default function App() {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, [notify, refresh]);
+  }, [notify, refresh, soundEnabled]);
 
   useEffect(() => {
     const unlisten = listen<{ id: string; project: string; content: string }>(
       "todo-done",
       (event) => {
+        if (soundEnabled) playChime();
         notify("ok", `待办完成：${event.payload.project} · ${event.payload.content}`);
         refresh();
       },
@@ -285,7 +291,7 @@ export default function App() {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, [notify, refresh]);
+  }, [notify, refresh, soundEnabled]);
 
   const openNotification = useCallback(
     (item: AppNotification) => {
@@ -316,6 +322,7 @@ export default function App() {
       // 这里只补 Agent 对话结束/失败的即时消息，所有通知都刷新一次快照。
       if (event.payload.kind.startsWith("chat_")) {
         const payload = event.payload;
+        if (soundEnabled) playChime(payload.kind === "chat_failed");
         notify(
           payload.kind === "chat_failed" ? "error" : "ok",
           `${payload.title}：${payload.body}`,
@@ -332,7 +339,7 @@ export default function App() {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, [notify, refresh, openNotification]);
+  }, [notify, refresh, openNotification, soundEnabled]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

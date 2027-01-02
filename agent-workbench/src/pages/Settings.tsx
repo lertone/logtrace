@@ -3324,6 +3324,28 @@ export function Settings({
                       启用
                     </label>
                   </div>
+                  <div className="divider" />
+                  <div className="switch-row">
+                    <div>
+                      <strong style={{ fontSize: 12.5 }}>通知提示音</strong>
+                      <p className="muted small" style={{ marginTop: 2 }}>
+                        收到对话结束、待办完成等提醒时播放提示音。关闭后仍然显示弹窗与系统通知。
+                      </p>
+                    </div>
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={draft.notificationSound}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            notificationSound: e.target.checked,
+                          })
+                        }
+                      />
+                      启用
+                    </label>
+                  </div>
                 </div>
               </section>
 

@@ -1652,6 +1652,19 @@ export function SessionChat({
           <button
             type="button"
             className="icon-btn"
+            title={session.cwd ? `打开工作目录：${session.cwd}` : "这个会话没有记录工作目录"}
+            aria-label="打开工作目录"
+            disabled={!session.cwd}
+            onClick={() => {
+              if (!session.cwd) return;
+              void api.openPath(session.cwd).catch((e) => notify("error", errText(e)));
+            }}
+          >
+            <FolderOpen size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
             onClick={() => void restartSession()}
             title="重启会话：停止当前回复、清掉临时状态并重新读取历史"
             aria-label="重启会话"

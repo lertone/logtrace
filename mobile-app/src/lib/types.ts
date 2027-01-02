@@ -173,6 +173,7 @@ export interface Config {
   companionPort: number;
   companionLan: boolean;
   widgetMini: boolean;
+  notificationSound?: boolean;
 }
 
 export interface GatewayHijackStatus {

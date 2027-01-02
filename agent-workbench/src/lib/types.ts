@@ -285,6 +285,7 @@ export interface Config {
   relayRemoteBase: string;
   meshUrl: string;
   widgetMini: boolean;
+  notificationSound: boolean;
 }
 
 export interface CompanionStatus {

@@ -561,6 +561,9 @@ pub struct Config {
     /// 桌面组件上次是否处于迷你模式；显示/启动时沿用。
     #[serde(default)]
     pub widget_mini: bool,
+    /// 收到提醒（对话结束、待办完成等）时播放提示音。默认开启。
+    #[serde(default = "default_true")]
+    pub notification_sound: bool,
 }
 
 fn default_companion_port() -> u16 {
@@ -631,6 +634,7 @@ impl Default for Config {
             relay_remote_enabled: false,
             relay_remote_base: String::new(),
             widget_mini: false,
+            notification_sound: true,
         }
     }
 }
