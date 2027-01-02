@@ -1,8 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import {
   Alert,
+  FlatList,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   View,
@@ -16,15 +18,22 @@ import {
   Chip,
   EmptyState,
   Loading,
-  Screen,
   Sheet,
   useDetail,
   useToast,
 } from '../../components/ui';
 import { statusLabel, timeAgo } from '../../lib/format';
 import { ConversationsButton } from '../../components/ConversationsDrawer';
-import { useApp } from '../../lib/store';
-import { radius, space } from '../../lib/theme';
+import {
+  useActions,
+  useAgents,
+  useApi,
+  useAppSelector,
+  usePalette,
+  usePending,
+  useTodos,
+} from '../../lib/store';
+import { radius } from '../../lib/theme';
 import type { TodoStatus, TodoView } from '../../lib/types';
 
 const FILTERS: { key: 'all' | TodoStatus; label: string }[] = [
@@ -36,8 +45,15 @@ const FILTERS: { key: 'all' | TodoStatus; label: string }[] = [
 
 export default function TodosScreen() {
   const insets = useSafeAreaInsets();
-  const { snapshot, palette, api, syncing, refresh, online, pending, queueAction, patchSnapshot } =
-    useApp();
+  const todosAll = useTodos();
+  const agents = useAgents();
+  const palette = usePalette();
+  const api = useApi();
+  const pending = usePending();
+  const online = useAppSelector((state) => state.sync.online);
+  const syncing = useAppSelector((state) => state.sync.syncing);
+  const hasSnapshot = useAppSelector((state) => state.snapshot !== null);
+  const { refresh, queueAction, patchSnapshot } = useActions();
   const { show } = useToast();
   const { open: openDetail } = useDetail();
   const [filter, setFilter] = useState<'all' | TodoStatus>('all');
@@ -46,47 +62,68 @@ export default function TodosScreen() {
   const [agentPick, setAgentPick] = useState<TodoView | null>(null);
 
   const installedAgents = useMemo(
-    () => (snapshot?.agents ?? []).filter((agent) => agent.installed),
-    [snapshot?.agents],
+    () => agents.filter((agent) => agent.installed),
+    [agents],
   );
 
   const todos = useMemo(() => {
-    const list = snapshot?.todos ?? [];
-    const filtered = filter === 'all' ? list : list.filter((todo) => todo.status === filter);
+    const filtered =
+      filter === 'all' ? todosAll : todosAll.filter((todo) => todo.status === filter);
     const rank: Record<string, number> = { doing: 0, open: 1, failed: 2, done: 3 };
     return [...filtered].sort((a, b) => {
       const diff = (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
       if (diff !== 0) return diff;
       return (b.updatedAt || '').localeCompare(a.updatedAt || '');
     });
-  }, [snapshot?.todos, filter]);
+  }, [todosAll, filter]);
 
-  if (!snapshot) return <Loading label="正在同步待办…" />;
+  const counts = useMemo(
+    () => ({
+      open: todosAll.filter((item) => item.status === 'open').length,
+      doing: todosAll.filter((item) => item.status === 'doing').length,
+      done: todosAll.filter((item) => item.status === 'done').length,
+    }),
+    [todosAll],
+  );
 
-  const counts = {
-    open: snapshot.todos.filter((item) => item.status === 'open').length,
-    doing: snapshot.todos.filter((item) => item.status === 'doing').length,
-    done: snapshot.todos.filter((item) => item.status === 'done').length,
-  };
-
-  const runAction = async (
-    todo: TodoView,
-    action: 'run' | 'stop' | 'done' | 'open',
-    agent = '',
-  ) => {
-    if (!api) return;
-    if (!online) {
-      const isLocal = todo.id.startsWith('local-todo-');
-      if (action === 'run') {
-        if (!isLocal) queueAction({ kind: 'run', todoId: todo.id, agentId: agent || undefined });
-        show(isLocal ? '这条待办还没同步，联网后才能执行' : '已记录，联网后自动执行', 'ok');
+  const runAction = useCallback(
+    async (todo: TodoView, action: 'run' | 'stop' | 'done' | 'open', agent = '') => {
+      if (!api) return;
+      if (!online) {
+        const isLocal = todo.id.startsWith('local-todo-');
+        if (action === 'run') {
+          if (!isLocal) queueAction({ kind: 'run', todoId: todo.id, agentId: agent || undefined });
+          show(isLocal ? '这条待办还没同步，联网后才能执行' : '已记录，联网后自动执行', 'ok');
+          return;
+        }
+        const status = action === 'stop' ? 'failed' : action === 'done' ? 'done' : 'open';
+        patchSnapshot((current) => ({
+          ...current,
+          todos: current.todos.map((item) =>
+            item.id === todo.id ? { ...item, status, updatedAt: new Date().toISOString() } : item,
+          ),
+        }));
+        // 本地待办也照样入队：回放 capture 拿到真实 id 后会自动映射这条状态动作。
+        if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
+        else queueAction({ kind: 'todo_status', todoId: todo.id, status });
+        show('已离线记录，联网后同步', 'ok');
         return;
       }
-      const status = action === 'stop' ? 'failed' : action === 'done' ? 'done' : 'open';
+      // 先改本地状态让触控立即有反馈，再后台通知电脑；失败时恢复原状态。
+      const optimisticStatus: TodoStatus =
+        action === 'run'
+          ? 'doing'
+          : action === 'stop'
+            ? 'failed'
+            : action === 'done'
+              ? 'done'
+              : 'open';
       patchSnapshot((current) => ({
         ...current,
         todos: current.todos.map((item) =>
-          item.id === todo.id ? { ...item, status, updatedAt: new Date().toISOString() } : item,
+          item.id === todo.id
+            ? { ...item, status: optimisticStatus, updatedAt: new Date().toISOString() }
+            : item,
         ),
       }));
       // 本地待办也照样入队：回放 capture 拿到真实 id 后会自动映射这条状态动作。
