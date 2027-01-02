@@ -564,18 +564,108 @@ const UsageRowView = memo(function UsageRowView({
                 <Text style={{ color: palette.warn, fontSize: 9 }}>
                   估算 {compact(agent.estimatedTokens)}
                 </Text>
-                <Text style={{ color: palette.faint, fontSize: 9.5 }} numberOfLines={1}>
-                  {session.agent} · {session.project || '未归属'}
-                  {session.model ? ` · ${session.model}` : ''}
+              ) : (
+                <Text style={{ color: palette.ok, fontSize: 9 }}>实测</Text>
+              )}
+            </View>
+          </View>
+        </Card>
+      );
+    }
+    case 'model': {
+      const { model, values } = row;
+      return (
+        <Card style={{ padding: 12 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '700' }} numberOfLines={1}>
+                {model.model}
+              </Text>
+              <Text style={{ color: palette.faint, fontSize: 10 }} numberOfLines={1}>
+                {model.provider || '未知来源'} · {model.agents.join('、') || '—'}
+              </Text>
+              <Text style={{ color: palette.faint, fontSize: 9.5 }}>
+                输入 {compact(model.inputTokens)} / 输出 {compact(model.outputTokens)} · {model.calls} 次
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Sparkline values={values} color={palette.accent} />
+              <Text style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>
+                {compact(model.tokens)}
+              </Text>
+            </View>
+          </View>
+        </Card>
+      );
+    }
+    case 'project': {
+      const { project } = row;
+      return (
+        <Card style={{ padding: 12, gap: 6 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700', flex: 1 }} numberOfLines={1}>
+              {project.project}
+            </Text>
+            <Text style={{ color: palette.text, fontSize: 15, fontWeight: '800' }}>
+              {compact(project.tokens)}
+            </Text>
+          </View>
+          <Text style={{ color: palette.faint, fontSize: 10 }}>
+            {project.sessions} 个会话
+            {project.unmeteredSessions > 0 ? `（${project.unmeteredSessions} 个未计量）` : ''} ·{' '}
+            {fmtMinutes(project.minutes)} · 最近 {project.lastAt ? timeAgo(project.lastAt) : '—'}
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+            {project.agents.slice(0, 6).map((agent) => (
+              <View
+                key={agent.agent}
+                style={[styles.agentPill, { borderColor: palette.border, backgroundColor: palette.surface2 }]}
+              >
+                <AgentBadge id={agent.agentId || agent.agent} name={agent.agent} size={15} />
+                <Text style={{ color: palette.muted, fontSize: 9.5 }} numberOfLines={1}>
+                  {agent.agent}
                 </Text>
-                <Text style={{ color: palette.faint, fontSize: 9.5 }}>
-                  {session.messageCount} 条消息 · {fmtMinutes(session.minutes)} ·{' '}
-                  {session.updatedAt ? timeAgo(session.updatedAt) : '—'}
+                <Text style={{ color: palette.text, fontSize: 9.5, fontWeight: '700' }}>
+                  {compact(agent.tokens)}
                 </Text>
               </View>
-              <View style={{ alignItems: 'flex-end', gap: 3 }}>
-                <Text style={{ color: session.metered ? palette.text : palette.faint, fontSize: 13, fontWeight: '800' }}>
-                  {session.metered ? compact(session.tokens) : '未计量'}
+            ))}
+          </View>
+        </Card>
+      );
+    }
+    case 'session': {
+      const { session } = row;
+      return (
+        <Card style={{ padding: 12 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <AgentBadge id={session.agentId} name={session.agent} size={26} />
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text style={{ color: palette.text, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
+                {prettySessionTitle(session.title) || '（无标题会话）'}
+              </Text>
+              <Text style={{ color: palette.faint, fontSize: 9.5 }} numberOfLines={1}>
+                {session.agent} · {session.project || '未归属'}
+                {session.model ? ` · ${session.model}` : ''}
+              </Text>
+              <Text style={{ color: palette.faint, fontSize: 9.5 }}>
+                {session.messageCount} 条消息 · {fmtMinutes(session.minutes)} ·{' '}
+                {session.updatedAt ? timeAgo(session.updatedAt) : '—'}
+              </Text>
+            </View>
+            <View style={{ alignItems: 'flex-end', gap: 3 }}>
+              <Text style={{ color: session.metered ? palette.text : palette.faint, fontSize: 13, fontWeight: '800' }}>
+                {session.metered ? compact(session.tokens) : '未计量'}
+              </Text>
+              {session.metered ? (
+                <Text
+                  style={{
+                    fontSize: 8.5,
+                    fontWeight: '700',
+                    color: sourceColor(session.source, palette),
+                  }}
+                >
+                  {SOURCE_LABEL[session.source] ?? session.source}
                 </Text>
                 {session.metered ? (
                   <Text
