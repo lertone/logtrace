@@ -113,31 +113,47 @@ export default function OverviewScreen() {
       timing.reduce((sum, item) => sum + (item.sessionMinutes || item.ledgerMinutes || 0), 0),
     [timing],
   );
-  const timingWithData = timing.filter((item) => item.doneTodos > 0);
-  const avgMinutes = timingWithData.length
-    ? Math.round(
-        timingWithData.reduce((sum, item) => sum + item.avgMinutes, 0) /
-          timingWithData.length,
-      )
-    : 0;
-  const totalSessionCount = timing.reduce((sum, item) => sum + item.sessionCount, 0);
-  const activeTodos = snapshot.todos.filter(
-    (item) => item.status === 'open' || item.status === 'doing',
+  const avgMinutes = useMemo(() => {
+    const withData = timing.filter((item) => item.doneTodos > 0);
+    return withData.length
+      ? Math.round(
+          withData.reduce((sum, item) => sum + item.avgMinutes, 0) / withData.length,
+        )
+      : 0;
+  }, [timing]);
+  const totalSessionCount = useMemo(
+    () => timing.reduce((sum, item) => sum + item.sessionCount, 0),
+    [timing],
   );
-  // 速记不截断：概览页整页可滚动，有多少条就展示多少条。
-  const notes = [...snapshot.entries]
-    .filter((entry) => entry.kind === 'quick_note')
-    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
-  const noteDone = new Map<string, boolean>();
-  snapshot.entries
-    .filter((entry) => entry.kind === 'note_update' && entry.todoId)
-    .forEach((entry) => noteDone.set(String(entry.todoId), entry.status === 'done'));
+  const activeCount = useMemo(
+    () => todos.filter((item) => item.status === 'open' || item.status === 'doing').length,
+    [todos],
+  );
+  const doneCount = useMemo(
+    () => todos.filter((item) => item.status === 'done').length,
+    [todos],
+  );
+  // 速记不截断：概览页整页可滚动，先渲染前 25 条，其余点「显示更多」按需展开。
+  const notes = useMemo(
+    () =>
+      [...entries]
+        .filter((entry) => entry.kind === 'quick_note')
+        .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || '')),
+    [entries],
+  );
+  const noteDone = useMemo(() => {
+    const map = new Map<string, boolean>();
+    entries
+      .filter((entry) => entry.kind === 'note_update' && entry.todoId)
+      .forEach((entry) => map.set(String(entry.todoId), entry.status === 'done'));
+    return map;
+  }, [entries]);
 
   // 离线优先：所有速记操作先改本地快照并入待同步队列，联网后由 store 统一回放。
   // 不依赖 online 标志做分支——断网瞬间 online 可能还没翻成 false，照样不会丢数据。
   const submitNote = () => {
     const text = noteText.trim();
-    if (!text || !snapshot) return;
+    if (!text) return;
     const id = `local-${Date.now()}`;
     const now = new Date().toISOString();
     patchSnapshot((current) => ({
