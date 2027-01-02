@@ -560,6 +560,55 @@ export const useChatRevision = (): number | undefined =>
   useMirror((state) => state.snapshot?.chatRevision);
 export const useSkills = (): SkillView[] =>
   useMirror((state) => state.snapshot?.skills ?? EMPTY_SKILLS);
+export const useChatSessionMeta = (): Record<string, ChatSessionMeta> =>
+  useMirror((state) => state.snapshot?.chatSessionMeta ?? EMPTY_META);
+export const useNotifications = (): AppNotification[] =>
+  useMirror((state) => state.snapshot?.notifications ?? EMPTY_NOTIFICATIONS);
+export const useStats = (): Stats =>
+  useMirror((state) => state.snapshot?.stats ?? EMPTY_STATS);
+export const useRunningCount = (): number =>
+  useMirror((state) => state.snapshot?.chatRuns?.length ?? 0);
+export const useHasSnapshot = (): boolean =>
+  useMirror((state) => state.snapshot !== null);
+
+/** 桌面端快照带分区版本号：版本一致的分区沿用旧对象，选择器就不会误触发重渲染。 */
+function reconcileSnapshot(previous: Snapshot | null, incoming: Snapshot): Snapshot {
+  const nextVersions = incoming.sectionVersions;
+  if (!previous || !nextVersions || !previous.sectionVersions) return incoming;
+  const prevVersions = previous.sectionVersions;
+  const next: Snapshot = { ...incoming };
+  let changed = false;
+  const keys = [
+    'projects',
+    'agents',
+    'entries',
+    'proposals',
+    'todos',
+    'stats',
+    'config',
+    'usage',
+    'timing',
+    'chatRuns',
+    'skills',
+    'chatSessionMeta',
+    'notifications',
+  ] as const;
+  for (const key of keys) {
+    const incomingValue = (incoming as unknown as Record<string, unknown>)[key];
+    const previousValue = (previous as unknown as Record<string, unknown>)[key];
+    if (incomingValue === undefined && previousValue === undefined) continue;
+    const version = nextVersions[key];
+    if (version && prevVersions[key] === version && previousValue !== undefined) {
+      (next as unknown as Record<string, unknown>)[key] = previousValue;
+    } else {
+      changed = true;
+    }
+  }
+  if (previous.chatRevision !== incoming.chatRevision) changed = true;
+  // 全部一致时直接沿用旧快照对象，避免任何订阅者重渲染。
+  if (!changed && previous.version === incoming.version) return previous;
+  return next;
+}
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
@@ -583,8 +632,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const updateCheckingRef = useRef(false);
   const mounted = useRef(true);
   const snapshotRef = useRef<Snapshot | null>(null);
-  // 上次落地快照的序列化指纹：内容完全一致时跳过 setState / 事件检测 / 写盘。
-  const lastSerializedRef = useRef<string | null>(null);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const persistLatestRef = useRef<Snapshot | null>(null);
   const persistWroteRef = useRef(false);
@@ -691,7 +738,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [snapshot?.chatRuns]);
 
-  /// 落盘 AsyncStorage：首次立即写入保证离线冷启动缓存就绪，后续变更加 1200ms 尾随防抖。
+  /// 落盘 AsyncStorage：首次立即写入保证离线冷启动缓存就绪，后续变更加 2200ms 尾随防抖，
+  /// 避免对话流式期间频繁整份序列化写盘阻塞 JS 线程。
   const schedulePersist = useCallback((next: Snapshot) => {
     if (Platform.OS === 'web') return;
     persistLatestRef.current = next;
@@ -711,7 +759,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (latest) {
         AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(latest)).catch(() => {});
       }
-    }, 1200);
+    }, 2200);
   }, []);
 
   /// 切换/断开电脑时清空快照指纹与待写盘内容，避免旧主机的数据串台或被延迟写回。
@@ -722,24 +770,54 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     persistLatestRef.current = null;
     persistWroteRef.current = false;
-    lastSerializedRef.current = null;
   }, []);
 
   /// Single write path for snapshots: React state, offline cache and the
   /// Android widget all follow the same data.
   const applySnapshot = useCallback(
     (incoming: Snapshot) => {
+      const previous = snapshotRef.current;
+      // 版本号一致且没有待同步的离线动作：服务端内容没变，直接跳过，
+      // 不再整份 JSON.stringify / 事件检测 / 触发界面更新。
+      if (
+        incoming.version &&
+        previous?.version === incoming.version &&
+        pendingRef.current.length === 0
+      ) {
+        return false;
+      }
       // 服务端快照里没有那些还在队列里的离线速记；先合并再落地，
       // 否则每次刷新都会把它们从界面上抹掉，看起来就像丢了。
-      const next = applyPendingToSnapshot(incoming, pendingRef.current);
-      const serialized = JSON.stringify(next);
-      if (serialized === lastSerializedRef.current) return;
-      lastSerializedRef.current = serialized;
-      const previous = snapshotRef.current;
+      const merged = applyPendingToSnapshot(incoming, pendingRef.current);
+      // 队列里还有本地速记/待办时，entries/todos 不能沿用旧分区引用，否则会盖掉刚合并进来的离线内容。
+      const versioned =
+        pendingRef.current.length > 0 && merged.sectionVersions
+          ? {
+              ...merged,
+              sectionVersions: { ...merged.sectionVersions, entries: '', todos: '' },
+            }
+          : merged;
+      const next = reconcileSnapshot(previous, versioned);
+      if (next === previous) return false;
       snapshotRef.current = next;
       if (previous) detectSnapshotEvents(previous, next);
       setSnapshot(next);
-      schedulePersist(next);
+      // 只有正在回复的会话预览（chatRuns）等临时字段变化时不写盘，避免流式期间反复序列化大快照。
+      const ephemeralOnly =
+        previous !== null &&
+        next.projects === previous.projects &&
+        next.agents === previous.agents &&
+        next.entries === previous.entries &&
+        next.proposals === previous.proposals &&
+        next.todos === previous.todos &&
+        next.stats === previous.stats &&
+        next.config === previous.config &&
+        next.usage === previous.usage &&
+        next.timing === previous.timing &&
+        next.chatSessionMeta === previous.chatSessionMeta &&
+        next.notifications === previous.notifications;
+      if (!ephemeralOnly) schedulePersist(next);
+      return true;
     },
     [schedulePersist],
   );
@@ -748,10 +826,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (update: (current: Snapshot) => Snapshot) => {
       const current = snapshotRef.current;
       if (!current) return;
-      const next = update(current);
-      const serialized = JSON.stringify(next);
-      if (serialized === lastSerializedRef.current) return;
-      lastSerializedRef.current = serialized;
+      const updated = update(current);
+      if (updated === current) return;
+      // 本地乐观修改后清掉服务端版本号：下一次服务端快照即使版本没变也要重新落地，
+      // 把本地临时状态与服务端对齐。
+      const next: Snapshot = updated.version ? { ...updated, version: undefined } : updated;
       snapshotRef.current = next;
       setSnapshot(next);
       schedulePersist(next);
