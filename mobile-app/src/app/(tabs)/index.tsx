@@ -252,28 +252,10 @@ export default function OverviewScreen() {
           queueAction({ kind: 'note_edit', noteId: note.id, content: text });
           show(online ? '已保存' : '已离线保存修改，联网后同步', 'ok');
         },
-      ],
-    }));
-    queueAction({ kind: 'note_status', noteId: note.id, done: nextDone });
-    show(
-      online ? (nextDone ? '已标记完成' : '已恢复未完成') : '已离线标记，联网后同步',
-      'ok',
-    );
-  };
-
-  const removeNote = (note: LedgerEntry) => {
-    patchSnapshot((current) => ({
-      ...current,
-      entries: current.entries.filter(
-        (entry) =>
-          entry.id !== note.id &&
-          !(entry.id.startsWith('local-status-') && String(entry.todoId) === note.id),
-      ),
-    }));
-    setDeletedNote(note);
-    queueAction({ kind: 'delete_entry', entryId: note.id });
-    show(online ? '速记已删除，可撤销' : '已离线删除，可撤销', 'ok');
-  };
+      });
+    },
+    [online, openDetail, patchSnapshot, queueAction, show],
+  );
 
   const undoRemoveNote = async () => {
     if (!deletedNote) return;
@@ -317,15 +299,37 @@ export default function OverviewScreen() {
       });
   };
 
+  if (!hasSnapshot) {
+    return (
+      <Screen onRefresh={() => refresh()}>
+        <View style={{ paddingTop: insets.top + 18 }}>
+          <BrandHeader unread={chatUnread} />
+          {error ? (
+            <Card style={{ marginTop: 18 }}>
+              <EmptyState
+                icon="cloud-offline-outline"
+                title="暂时连不上桌面端"
+                hint={error}
+              />
+            </Card>
+          ) : (
+            <Loading label="正在从桌面同步数据…" />
+          )}
+        </View>
+      </Screen>
+    );
+  }
+
+  const shownNotes = notes.slice(0, visibleNotes);
+
   return (
-    <>
-    <Screen refreshing={syncing} onRefresh={() => refresh()}>
+    <Screen onRefresh={() => refresh()}>
       <View style={{ paddingTop: insets.top + 14 }}>
-        <BrandHeader online={online} syncing={syncing} lastSync={lastSync} unread={chatUnread} />
+        <BrandHeader unread={chatUnread} />
         <Text style={[styles.eyebrow, { color: palette.muted }]}>WORKBENCH</Text>
         <Text style={[styles.title, { color: palette.text }]}>工作台概览</Text>
         <Text style={[styles.subtitle, { color: palette.muted }]}>
-          {snapshot.projects.length} 个项目 · {activeTodos.length} 条待处理
+          {projects.length} 个项目 · {activeCount} 条待处理
         </Text>
 
         {!online && error ? (
@@ -340,12 +344,12 @@ export default function OverviewScreen() {
             </Text>
           </Card>
         ) : null}
-        {updateInfo ? (
+        {update.info ? (
           <Pressable
             onPress={() => void installUpdate()}
-            disabled={updateInstalling}
+            disabled={update.installing}
             accessibilityRole="button"
-            accessibilityLabel={`发现新版本 ${updateInfo.version}，点击下载并安装`}
+            accessibilityLabel={`发现新版本 ${update.info.version}，点击下载并安装`}
             style={[
               styles.updateBanner,
               { backgroundColor: palette.accentSoft, borderColor: palette.accent },
@@ -356,16 +360,16 @@ export default function OverviewScreen() {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }}>
-                发现新版本 v{updateInfo.version}
+                发现新版本 v{update.info.version}
               </Text>
               <Text style={{ color: palette.muted, fontSize: 10.5, marginTop: 2 }}>
-                {updateInstalling
+                {update.installing
                   ? '正在下载安装包，请稍候…'
                   : '点击一键下载并安装，更新手机端'}
               </Text>
             </View>
             <Ionicons
-              name={updateInstalling ? 'hourglass-outline' : 'download-outline'}
+              name={update.installing ? 'hourglass-outline' : 'download-outline'}
               size={17}
               color={palette.accent}
             />
@@ -401,7 +405,7 @@ export default function OverviewScreen() {
             compact
             label="平均待办周期"
             value={fmtDuration(avgMinutes)}
-            foot={`${snapshot.todos.filter((item) => item.status === 'done').length} 条已完成待办`}
+            foot={`${doneCount} 条已完成待办`}
             icon="pulse-outline"
           />
           <Stat
@@ -460,12 +464,12 @@ export default function OverviewScreen() {
             />
             <Pressable
               onPress={submitNote}
-              disabled={savingNote || !noteText.trim()}
+              disabled={!noteText.trim()}
               style={[
                 styles.noteSend,
                 {
                   backgroundColor: palette.accent,
-                  opacity: savingNote || !noteText.trim() ? 0.35 : 1,
+                  opacity: !noteText.trim() ? 0.35 : 1,
                 },
               ]}
             >
