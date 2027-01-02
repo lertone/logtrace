@@ -1432,6 +1432,106 @@ fn ledger_date_key(timestamp: &str) -> String {
     }
 }
 
+/// 统一的 Token 口径（用于展示总量）：输入 + 输出 + 缓存读 + 缓存写。
+///
+/// 0.14.0 之前 Claude 的 `claude_native_calls` 用 `input + output + cache_write`
+/// 作为总量，不含缓存读；而 Codex 的 `total_tokens` 含缓存读。两者对比时会
+/// 出现「同一次调用 Codex 数字更大」的错觉。这里把口径统一为包含缓存读，
+/// 并且在各明细行里仍然保留 input/output/cacheRead/cacheWrite 四项拆分。
+pub(crate) fn unified_tokens(input: i64, output: i64, cache_read: i64, cache_write: i64) -> i64 {
+    input + output + cache_read + cache_write
+}
+
+/// 每 100 万 token 的美元单价（输入 / 输出 / 缓存读 / 缓存写）。
+struct ModelPrice {
+    input: f64,
+    output: f64,
+    cache_read: f64,
+    cache_write: f64,
+}
+
+/// 内置模型价格表（USD / 1M tokens），用于在没有用户自定义价格时估算金额。
+/// 只覆盖常见模型，匹配不到时返回 None，不瞎猜。
+fn model_price(model: &str) -> Option<ModelPrice> {
+    let m = model.trim().to_lowercase();
+    if m.is_empty() || m == "未记录模型" || m == "unknown" {
+        return None;
+    }
+    // 按最长前缀匹配，避免 gpt-4o-mini 被 gpt-4o 先命中。
+    const TABLE: &[(&str, f64, f64, f64, f64)] = &[
+        ("claude-opus-4", 15.0, 75.0, 1.5, 18.75),
+        ("claude-sonnet-4", 3.0, 15.0, 0.3, 3.75),
+        ("claude-haiku-4", 1.0, 5.0, 0.1, 1.25),
+        ("claude-3-7-sonnet", 3.0, 15.0, 0.3, 3.75),
+        ("claude-3-5-sonnet", 3.0, 15.0, 0.3, 3.75),
+        ("claude-3-5-haiku", 0.8, 4.0, 0.08, 1.0),
+        ("claude-3-opus", 15.0, 75.0, 1.5, 18.75),
+        ("gpt-4o-mini", 0.15, 0.6, 0.075, 0.0),
+        ("gpt-4o", 2.5, 10.0, 1.25, 0.0),
+        ("gpt-4.1-mini", 0.4, 1.6, 0.1, 0.0),
+        ("gpt-4.1", 2.0, 8.0, 0.5, 0.0),
+        ("o4-mini", 1.1, 4.4, 0.275, 0.0),
+        ("o3-mini", 1.1, 4.4, 0.55, 0.0),
+        ("o3", 2.0, 8.0, 0.5, 0.0),
+        ("deepseek-chat", 0.27, 1.1, 0.07, 0.0),
+        ("deepseek-reasoner", 0.55, 2.19, 0.14, 0.0),
+        ("gemini-2.5-pro", 1.25, 10.0, 0.31, 0.0),
+        ("gemini-2.5-flash", 0.3, 2.5, 0.075, 0.0),
+        ("gemini-2.0-flash", 0.1, 0.4, 0.025, 0.0),
+        ("qwen-max", 1.6, 6.4, 0.0, 0.0),
+        ("qwen-plus", 0.4, 1.2, 0.0, 0.0),
+        ("kimi-k2", 0.6, 2.5, 0.15, 0.0),
+        ("glm-4.5", 0.6, 2.2, 0.11, 0.0),
+        ("glm-4.6", 0.6, 2.2, 0.11, 0.0),
+    ];
+    let mut best: Option<(&str, f64, f64, f64, f64)> = None;
+    for &(prefix, input, output, cache_read, cache_write) in TABLE {
+        if m.starts_with(prefix) {
+            if best.map(|b| prefix.len() > b.0.len()).unwrap_or(true) {
+                best = Some((prefix, input, output, cache_read, cache_write));
+            }
+        }
+    }
+    best.map(|(_, input, output, cache_read, cache_write)| ModelPrice {
+        input,
+        output,
+        cache_read,
+        cache_write,
+    })
+}
+
+/// 估算一次调用的美元金额。模型没有内置价格时返回 0（不估算）。
+pub(crate) fn estimate_cost(
+    model: &str,
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+) -> f64 {
+    let Some(price) = model_price(model) else {
+        return 0.0;
+    };
+    let per_million = 1_000_000.0;
+    (input as f64 * price.input
+        + output as f64 * price.output
+        + cache_read as f64 * price.cache_read
+        + cache_write as f64 * price.cache_write)
+        / per_million
+}
+
+/// 会话日志里去掉缓存读与网关记录的近似匹配键：
+/// (agent 显示名, 时间窗口(10 秒), 输入 token, 输出 token)。
+/// 用来识别「同一次调用既被网关记了一笔、又被本地日志解析了一遍」。
+fn dedup_key(agent: &str, timestamp: &str, input: i64, output: i64) -> Option<(String, i64, i64, i64)> {
+    let agent = agent.trim().to_lowercase();
+    if agent.is_empty() || (input <= 0 && output <= 0) {
+        return None;
+    }
+    let dt = chrono::DateTime::parse_from_rfc3339(timestamp).ok()?;
+    let bucket = dt.timestamp() / 10;
+    Some((agent, bucket, input, output))
+}
+
 fn push_source_unique(list: &mut Vec<String>, value: &str) {
     if !value.is_empty() && !list.iter().any(|item| item == value) {
         list.push(value.to_string());
