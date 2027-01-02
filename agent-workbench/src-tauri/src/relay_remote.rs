@@ -145,13 +145,27 @@ pub fn ensure_room(base: &str) -> Result<String, String> {
 /// 构建时注入的额外根证书（base64 的 PEM 文本）。
 /// 官方安装包通过 `LOGTRACE_RELAY_CA_B64` 写入自建公共中继的私有 CA，
 /// 公开仓库与源码里不保存服务器证书。
+///
+/// 兜底：本机构建若漏注入该变量，仍可复用手机端仓库里已内置的同一份 CA
+/// （`mobile-app/android/app/src/main/res/raw/logtrace_ca.pem`），否则连接
+/// 自有服务器会一直报 TLS 握手失败。
 fn embedded_ca_pem() -> Option<String> {
-    let raw = option_env!("LOGTRACE_RELAY_CA_B64")?.trim();
-    if raw.is_empty() {
-        return None;
+    if let Some(raw) = option_env!("LOGTRACE_RELAY_CA_B64") {
+        let raw = raw.trim();
+        if !raw.is_empty() {
+            if let Ok(bytes) = B64.decode(raw) {
+                if let Ok(text) = String::from_utf8(bytes) {
+                    return Some(text);
+                }
+            }
+        }
     }
-    let bytes = B64.decode(raw).ok()?;
-    String::from_utf8(bytes).ok()
+    let bundled = include_str!("../../../mobile-app/android/app/src/main/res/raw/logtrace_ca.pem");
+    if bundled.contains("BEGIN CERTIFICATE") {
+        Some(bundled.to_string())
+    } else {
+        None
+    }
 }
 
 fn add_pem_certs(roots: &mut rustls::RootCertStore, pem: &str) -> Result<(), String> {
