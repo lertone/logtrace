@@ -126,71 +126,46 @@ export default function TodosScreen() {
             : item,
         ),
       }));
-      // 本地待办也照样入队：回放 capture 拿到真实 id 后会自动映射这条状态动作。
-      if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
-      else queueAction({ kind: 'todo_status', todoId: todo.id, status });
-      show('已离线记录，联网后同步', 'ok');
-      return;
-    }
-    // 先改本地状态让触控立即有反馈，再后台通知电脑；失败时恢复原状态。
-    const optimisticStatus: TodoStatus =
-      action === 'run'
-        ? 'doing'
-        : action === 'stop'
-          ? 'failed'
-          : action === 'done'
-            ? 'done'
-            : 'open';
-    patchSnapshot((current) => ({
-      ...current,
-      todos: current.todos.map((item) =>
-        item.id === todo.id
-          ? { ...item, status: optimisticStatus, updatedAt: new Date().toISOString() }
-          : item,
-      ),
-    }));
-    setBusyId(todo.id);
-    show(
-      action === 'run'
-        ? '已在电脑上启动'
-        : action === 'stop'
-          ? '已标记失败'
-          : action === 'done'
-            ? '已完成'
-            : '已重开',
-      'ok',
-    );
-    try {
-      if (action === 'run') await api.runTodo(todo.id, agent || undefined);
-      if (action === 'stop') await api.stopTodo(todo.id);
-      if (action === 'done') await api.setTodoStatus(todo.id, 'done');
-      if (action === 'open') await api.setTodoStatus(todo.id, 'open');
-      void refresh(true);
-    } catch (e) {
-      if (action !== 'run') {
-        // 断网瞬间（online 可能还没翻成 false）：保留本地状态并排队，联网后补发。
-        if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
-        else queueAction({ kind: 'todo_status', todoId: todo.id, status: optimisticStatus });
-        show('网络不稳定，已先记录，联网后自动同步', 'ok');
-      } else {
-        patchSnapshot((current) => ({
-          ...current,
-          todos: current.todos.map((item) =>
-            item.id === todo.id
-              ? { ...item, status: todo.status, updatedAt: todo.updatedAt }
-              : item,
-          ),
-        }));
-        show(e instanceof Error ? e.message : String(e), 'error');
+      setBusyId(todo.id);
+      show(
+        action === 'run'
+          ? '已在电脑上启动'
+          : action === 'stop'
+            ? '已标记失败'
+            : action === 'done'
+              ? '已完成'
+              : '已重开',
+        'ok',
+      );
+      try {
+        if (action === 'run') await api.runTodo(todo.id, agent || undefined);
+        if (action === 'stop') await api.stopTodo(todo.id);
+        if (action === 'done') await api.setTodoStatus(todo.id, 'done');
+        if (action === 'open') await api.setTodoStatus(todo.id, 'open');
+        void refresh(true);
+      } catch (e) {
+        if (action !== 'run') {
+          // 断网瞬间（online 可能还没翻成 false）：保留本地状态并排队，联网后补发。
+          if (action === 'stop') queueAction({ kind: 'stop', todoId: todo.id });
+          else queueAction({ kind: 'todo_status', todoId: todo.id, status: optimisticStatus });
+          show('网络不稳定，已先记录，联网后自动同步', 'ok');
+        } else {
+          patchSnapshot((current) => ({
+            ...current,
+            todos: current.todos.map((item) =>
+              item.id === todo.id
+                ? { ...item, status: todo.status, updatedAt: todo.updatedAt }
+                : item,
+            ),
+          }));
+          show(e instanceof Error ? e.message : String(e), 'error');
+        }
+      } finally {
+        setBusyId('');
       }
-    } finally {
-      setBusyId('');
-    }
-  };
-
-  const confirmRun = (todo: TodoView) => {
-    setAgentPick(todo);
-  };
+    },
+    [api, online, patchSnapshot, queueAction, refresh, show],
+  );
 
   /** 让电脑端内部 AI 先拆解任务说明，再派发并监督执行（与桌面「AI 拆解并派发」一致）。 */
   const dispatchWithAi = async (todo: TodoView) => {
