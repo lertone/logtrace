@@ -168,23 +168,30 @@ export default function TodosScreen() {
   );
 
   /** 让电脑端内部 AI 先拆解任务说明，再派发并监督执行（与桌面「AI 拆解并派发」一致）。 */
-  const dispatchWithAi = async (todo: TodoView) => {
-    if (!api) return;
-    if (!online) {
-      show('AI 拆解并派发需要连接电脑端后使用', 'info');
-      return;
-    }
-    setBusyId(todo.id);
-    try {
-      const result = await api.dispatchTodo(todo.id);
-      show(result.message || 'AI 已接手，正在拆解并派发', 'ok');
-      void refresh(true);
-    } catch (e) {
-      show(e instanceof Error ? e.message : String(e), 'error');
-    } finally {
-      setBusyId('');
-    }
-  };
+  const dispatchWithAi = useCallback(
+    async (todo: TodoView) => {
+      if (!api) return;
+      if (!online) {
+        show('AI 拆解并派发需要连接电脑端后使用', 'info');
+        return;
+      }
+      setBusyId(todo.id);
+      try {
+        const result = await api.dispatchTodo(todo.id);
+        show(result.message || 'AI 已接手，正在拆解并派发', 'ok');
+        void refresh(true);
+      } catch (e) {
+        show(e instanceof Error ? e.message : String(e), 'error');
+      } finally {
+        setBusyId('');
+      }
+    },
+    [api, online, refresh, show],
+  );
+
+  const confirmRun = useCallback((todo: TodoView) => {
+    setAgentPick(todo);
+  }, []);
 
   const startWithAgent = (agent: string) => {
     const todo = agentPick;
@@ -192,12 +199,63 @@ export default function TodosScreen() {
     if (todo) void runAction(todo, 'run', agent);
   };
 
-  const confirmStop = (todo: TodoView) => {
-    Alert.alert('停止待办', '将把待办标记为失败；系统终端里的进程需要你在电脑上手动关闭。', [
-      { text: '取消', style: 'cancel' },
-      { text: '标记失败', style: 'destructive', onPress: () => runAction(todo, 'stop') },
-    ]);
-  };
+  const confirmStop = useCallback(
+    (todo: TodoView) => {
+      Alert.alert('停止待办', '将把待办标记为失败；系统终端里的进程需要你在电脑上手动关闭。', [
+        { text: '取消', style: 'cancel' },
+        { text: '标记失败', style: 'destructive', onPress: () => void runAction(todo, 'stop') },
+      ]);
+    },
+    [runAction],
+  );
+
+  const openTodoDetail = useCallback(
+    (todo: TodoView) => {
+      openDetail({
+        title: '待办详情',
+        subtitle: `${todo.project} · ${statusLabel(todo.status)}`,
+        text: todo.content,
+        kind: 'todo',
+        id: todo.id,
+        attachments: todo.attachments ?? [],
+        onSave: async (text) => {
+          if (!api) throw new Error('还没有连接桌面端');
+          patchSnapshot((current) => ({
+            ...current,
+            todos: current.todos.map((item) =>
+              item.id === todo.id ? { ...item, content: text } : item,
+            ),
+          }));
+          try {
+            await api.editTodoContent(todo.id, text);
+          } catch (e) {
+            void refresh(true);
+            throw e;
+          }
+          void refresh(true);
+        },
+      });
+    },
+    [api, openDetail, patchSnapshot, refresh],
+  );
+
+  const renderItem = useCallback(
+    ({ item }: { item: TodoView }) => (
+      <TodoRow
+        todo={item}
+        busy={busyId === item.id}
+        onRun={confirmRun}
+        onStop={confirmStop}
+        onDone={runAction}
+        onOpen={runAction}
+        onDispatch={dispatchWithAi}
+        onDetail={openTodoDetail}
+      />
+    ),
+    [busyId, confirmRun, confirmStop, runAction, dispatchWithAi, openTodoDetail],
+  );
+
+  if (!hasSnapshot) return <Loading label="正在同步待办…" />;
 
   return (
     <>
