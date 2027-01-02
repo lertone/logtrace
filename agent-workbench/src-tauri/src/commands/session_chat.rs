@@ -12,63 +12,28 @@ use std::sync::{Arc, Mutex, OnceLock};
 const CHAT_EVENT: &str = "session-chat";
 
 /// 支持在对话窗口里续聊的 Agent；桌面、手机与 companion 共用这一份白名单。
-/// Claude Code 用 `stream-json`，Codex 用 `app-server`；其余走 ACP（Agent Client
-/// Protocol）的 CLI 共用同一套常驻实现，只要登记命令与参数即可接入。
+/// 三个适配器族（Claude / Codex / ACP）统一收在 `adapters.rs`。
 pub fn is_chattable(agent_id: &str) -> bool {
-    matches!(agent_id, "claude-code" | "codex") || acp_spec(agent_id).is_some()
+    crate::adapters::is_chattable(agent_id)
 }
 
-/// ACP 协议的 CLI 登记表：命令（可多个候选名）+ 启动参数。
-/// 新增支持时在这里加一行，再补会话扫描/历史解析即可接入工作台。
-struct AcpSpec {
-    agent_id: &'static str,
-    commands: &'static [&'static str],
-    args: &'static [&'static str],
-    /// 支持 ACP `session/list`，可以直接向 CLI 要会话列表（不用扫本地文件）。
-    list_sessions: bool,
-}
-
-const ACP_AGENTS: &[AcpSpec] = &[
-    AcpSpec { agent_id: "opencode", commands: &["opencode"], args: &["acp"], list_sessions: false },
-    AcpSpec { agent_id: "copilot-cli", commands: &["copilot"], args: &["--acp"], list_sessions: false },
-    AcpSpec { agent_id: "gemini-cli", commands: &["gemini"], args: &["--acp"], list_sessions: false },
-    AcpSpec { agent_id: "qwen-code", commands: &["qwen"], args: &["--acp"], list_sessions: false },
-    AcpSpec { agent_id: "kimi-cli", commands: &["kimi"], args: &["acp"], list_sessions: false },
-    AcpSpec { agent_id: "iflow", commands: &["iflow"], args: &["--experimental-acp"], list_sessions: false },
-    AcpSpec { agent_id: "cursor", commands: &["cursor-agent"], args: &["acp"], list_sessions: false },
-    AcpSpec { agent_id: "doubao", commands: &["doubao"], args: &["acp", "serve"], list_sessions: true },
-    AcpSpec { agent_id: "minimax-code", commands: &["mcode"], args: &["acp"], list_sessions: true },
-    AcpSpec { agent_id: "qoder-cli", commands: &["qodercli", "qoder"], args: &["--acp"], list_sessions: true },
-    AcpSpec { agent_id: "codebuddy-code", commands: &["codebuddy", "cbc"], args: &["--acp"], list_sessions: false },
-    AcpSpec { agent_id: "trae-cli", commands: &["traecli", "traex"], args: &["acp", "serve"], list_sessions: true },
-    AcpSpec { agent_id: "cline", commands: &["cline"], args: &["--acp"], list_sessions: false },
-    AcpSpec { agent_id: "kilo-code", commands: &["kilo"], args: &["acp"], list_sessions: false },
-    AcpSpec { agent_id: "auggie", commands: &["auggie"], args: &["--acp"], list_sessions: false },
-    AcpSpec { agent_id: "goose", commands: &["goose"], args: &["acp"], list_sessions: false },
-    AcpSpec { agent_id: "openhands", commands: &["openhands"], args: &["acp"], list_sessions: false },
-];
-
-fn acp_spec(agent_id: &str) -> Option<&'static AcpSpec> {
-    ACP_AGENTS.iter().find(|spec| spec.agent_id == agent_id)
-}
-
-/// 供 CLI 目录/会话扫描复用：返回 ACP CLI 的候选命令与参数。
-pub(crate) fn acp_launch_spec(agent_id: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
-    acp_spec(agent_id).map(|spec| (spec.commands, spec.args))
+/// ACP 族的启动命令与参数。
+pub(crate) fn acp_launch_spec(agent_id: &str) -> Option<(Vec<String>, Vec<String>)> {
+    crate::adapters::acp_launch(agent_id)
 }
 
 pub(crate) fn acp_supports_list(agent_id: &str) -> bool {
-    acp_spec(agent_id).map(|spec| spec.list_sessions).unwrap_or(false)
+    crate::adapters::acp_supports_list(agent_id)
 }
 
 /// 只有这四个 CLI 有一次性进程解析器；其余接入的 CLI 只走常驻 ACP 进程。
 fn supports_one_shot(agent_id: &str) -> bool {
-    matches!(agent_id, "claude-code" | "codex" | "opencode" | "copilot-cli")
+    crate::adapters::supports_one_shot(agent_id)
 }
 
 /// 走 ACP 协议的常驻会话。
 pub(crate) fn is_acp_agent(agent_id: &str) -> bool {
-    acp_spec(agent_id).is_some()
+    crate::adapters::is_acp(agent_id)
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -3867,8 +3832,8 @@ fn warm_spawn(
             }
         }
         _ => {
-            if let Some(spec) = acp_spec(agent_id) {
-                for arg in spec.args {
+            if let Some((_, args)) = crate::commands::acp_launch_spec(agent_id) {
+                for arg in &args {
                     cmd.arg(arg);
                 }
             } else {
@@ -6470,18 +6435,36 @@ pub(crate) fn resolve_cli_any(names: &[&'static str]) -> Option<(&'static str, P
     None
 }
 
+/// 接受 `String` 命令列表的版本（自定义适配器/用户输入的命令名不是 'static）。
+pub(crate) fn resolve_cli_list(names: &[String]) -> Option<(PathBuf, CliKind)> {
+    for name in names {
+        if let Some((target, kind)) = resolve_cli(name) {
+            return Some((target, kind));
+        }
+    }
+    None
+}
+
 /// 按 Agent id 拼启动命令（不附加任何子命令参数）。
 pub(crate) fn agent_cli_command(agent_id: &str) -> Result<(Command, &'static str), String> {
-    let names: &[&str] = if let Some(spec) = acp_spec(agent_id) {
-        spec.commands
-    } else if agent_id == "claude-code" {
-        &["claude"]
-    } else {
-        &["codex"]
+    let spec_commands: Vec<&'static str> = match crate::adapters::adapter_for(agent_id) {
+        Some(adapter) => adapter
+            .commands
+            .iter()
+            .filter_map(|c| leak_command(c))
+            .collect(),
+        None => vec!["codex"],
     };
-    let (name, target, kind) = resolve_cli_any(names)
-        .ok_or_else(|| format!("没有找到 {} 命令，请先确认它已安装并在 PATH 里", names.join(" / ")))?;
+    let (name, target, kind) = resolve_cli_any(&spec_commands)
+        .ok_or_else(|| format!("没有找到 {} 命令，请先确认它已安装并在 PATH 里", spec_commands.join(" / ")))?;
     Ok((cli_target_command(&target, kind), name))
+}
+
+/// 把命令名转成 `'static` 字符串，供 `resolve_cli_any` 使用。
+/// 适配器目录是有限的（内置 + 用户自定义），泄漏量可忽略。
+fn leak_command(name: &str) -> Option<&'static str> {
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    Some(leaked)
 }
 
 /// 解析 CLI 并拼好启动命令（Node / .cmd / exe 三种形态）。

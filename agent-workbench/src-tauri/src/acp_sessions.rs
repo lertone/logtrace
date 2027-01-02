@@ -232,7 +232,7 @@ impl AcpProc {
         }
         let (mut cmd, _) = crate::commands::agent_cli_command(agent_id)?;
         if let Some((_, args)) = crate::commands::acp_launch_spec(agent_id) {
-            for arg in args {
+            for arg in &args {
                 cmd.arg(arg);
             }
         }
@@ -374,13 +374,10 @@ pub fn list_sessions(agent_id: &str) -> Vec<AcpSessionMeta> {
     if !crate::commands::acp_supports_list(agent_id) {
         return Vec::new();
     }
-    if crate::commands::resolve_cli_any(
-        crate::commands::acp_launch_spec(agent_id)
-            .map(|(commands, _)| commands)
-            .unwrap_or(&[]),
-    )
-    .is_none()
-    {
+    let commands = crate::commands::acp_launch_spec(agent_id)
+        .map(|(commands, _)| commands)
+        .unwrap_or_default();
+    if commands.is_empty() || crate::commands::resolve_cli_list(&commands).is_none() {
         return Vec::new();
     }
     let Ok(mut proc) = AcpProc::start(agent_id) else {
@@ -557,13 +554,10 @@ pub fn load_messages(agent_id: &str, session_id: &str, cwd: &str, limit: usize) 
     if session_id.trim().is_empty() || cwd.trim().is_empty() {
         return Vec::new();
     }
-    if crate::commands::resolve_cli_any(
-        crate::commands::acp_launch_spec(agent_id)
-            .map(|(commands, _)| commands)
-            .unwrap_or(&[]),
-    )
-    .is_none()
-    {
+    let commands = crate::commands::acp_launch_spec(agent_id)
+        .map(|(commands, _)| commands)
+        .unwrap_or_default();
+    if commands.is_empty() || crate::commands::resolve_cli_list(&commands).is_none() {
         return Vec::new();
     }
     let key = (agent_id.to_string(), session_id.to_string());
