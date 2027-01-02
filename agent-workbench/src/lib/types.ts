@@ -282,6 +282,9 @@ export interface Config {
   relayKey: string;
   relayRemotePort: number;
   relayPublicUrl: string;
+  relayOfficial: boolean;
+  relayRemoteUrl: string;
+  relayRemoteEnabled: boolean;
   relayRemoteBase: string;
   meshUrl: string;
   widgetMini: boolean;
@@ -508,6 +511,7 @@ export interface SyncRepoInfo {
 export interface RemoteRelayStatus {
   url: string;
   connected: boolean;
+  enabled?: boolean;
   detail: string;
 }
 

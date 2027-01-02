@@ -4557,6 +4557,17 @@ pub fn update_config(config: Config) -> Result<Config, String> {
     if config.gateway_port < 1024 {
         config.gateway_port = 8787;
     }
+    // 公共中继的房间地址和开关由后端生成/维护，前端只读；若保存设置时
+    // 传来的配置里是空的（旧版前端类型没有这两个字段），沿用已落盘的值，
+    // 避免保存一次设置就把公网配对地址清掉。
+    let existing = ledger::load_config();
+    if config.relay_remote_url.trim().is_empty() && !existing.relay_remote_url.trim().is_empty() {
+        config.relay_remote_url = existing.relay_remote_url;
+        config.relay_remote_enabled = config.relay_remote_enabled || existing.relay_remote_enabled;
+    }
+    if !config.relay_remote_enabled && !config.relay_remote_url.trim().is_empty() {
+        config.relay_remote_enabled = true;
+    }
     let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     fs::write(paths::config_file(), json).map_err(|e| format!("保存配置失败：{e}"))?;
     // 「推送拦截策略」写在 pre-push 钩子里，改完配置必须重写各项目的钩子，

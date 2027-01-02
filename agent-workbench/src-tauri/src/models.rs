@@ -552,6 +552,8 @@ pub struct Config {
     pub relay_remote_url: String,
     /// 是否启用公共中继。默认关闭：首次启动不会生成房间地址，也不会主动
     /// 连接任何外部中继；用户在「连接手机」或设置里显式开启后才建房并连接。
+    /// 老版本配置里已有房间地址（`relay_remote_url` 非空）时视为已开启，
+    /// 否则升级后公网配对会静默失效（0.14.1 回归）。
     #[serde(default)]
     pub relay_remote_enabled: bool,
     /// 公共中继服务地址（可留空）。留空用构建内置的官方地址；

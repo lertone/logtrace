@@ -14,6 +14,10 @@
 
 - 新增 `relay_remote_enabled` 配置项，**默认 `false`**
 - 启动时（`lib.rs`）只有在 `relay_remote_enabled == true` 才 `ensure_room` 并连接
+- 兼容老配置：`relay_remote_url` 非空（0.14.0 及以前启动即建房）视为已开启，
+  启动时回填 `relay_remote_enabled = true` 并继续连接，避免升级后公网配对静默失效
+- 保存设置（`update_config`）时若前端传来的 `relay_remote_url` 为空而磁盘上已有
+  房间地址，沿用磁盘上的值，避免旧版前端保存设置时清掉公网配对地址
 - 首次启动不会生成房间地址，也不会主动连接任何外部中继
 - 只有用户点击「生成公网配对二维码」或在设置里开启开关后，才建房并连接
 

@@ -123,7 +123,18 @@ fn start_background_services(app: &tauri::AppHandle) {
     };
     // 公共中继默认关闭：只有用户在「连接手机」或设置里显式开启后，才生成
     // 房间地址并连接；首次启动不会向外部中继暴露任何房间。
-    if config.companion_enabled && config.relay_remote_enabled && !relay_base.is_empty() {
+    // 老配置里已经保存过房间地址（0.14.0 及以前启动即建房）说明用户用过公网
+    // 配对，升级后必须继续连接，否则手机端会一直连不上。
+    let relay_url = config.relay_remote_url.trim().to_string();
+    let relay_wanted = config.relay_remote_enabled || !relay_url.is_empty();
+    if config.companion_enabled && relay_wanted && !relay_base.is_empty() {
+        if !config.relay_remote_enabled {
+            let mut next = config.clone();
+            next.relay_remote_enabled = true;
+            if let Ok(json) = serde_json::to_string_pretty(&next) {
+                let _ = std::fs::write(paths::config_file(), json);
+            }
+        }
         if let Ok(url) = relay_remote::ensure_room(&relay_base) {
             let _ = relay_remote::start(&url);
         }

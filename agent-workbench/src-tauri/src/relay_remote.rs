@@ -25,6 +25,8 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 pub struct RemoteRelayStatus {
     pub url: String,
     pub connected: bool,
+    /// 配置里是否明确启用了公共中继；老配置只有房间地址时也算启用。
+    pub enabled: bool,
     pub detail: String,
 }
 
@@ -49,6 +51,7 @@ pub fn status() -> RemoteRelayStatus {
     RemoteRelayStatus {
         url: config.relay_remote_url.clone(),
         connected: connected_slot().load(Ordering::SeqCst),
+        enabled: config.relay_remote_enabled || !config.relay_remote_url.trim().is_empty(),
         detail: detail_slot()
             .lock()
             .map(|guard| guard.clone())
@@ -119,6 +122,13 @@ pub fn ensure_room(base: &str) -> Result<String, String> {
         return Err("中继地址为空".into());
     }
     let existing = config.relay_remote_url.trim().trim_end_matches('/').to_string();
+    // 构建时漏注入 `LOGTRACE_RELAY_BASE` 会回退到已废弃的 workers.dev；此时
+    // 不能把配置里已有的正确房间地址（自有服务器）反向迁移回 workers.dev，
+    // 否则原本能用的公网地址会被覆盖成连不上的旧地址。
+    let deprecated_fallback = crate::DEFAULT_RELAY_BASE.contains("workers.dev");
+    if deprecated_fallback && !existing.is_empty() && !under_base(&existing, base) {
+        return Ok(existing);
+    }
     let (url, changed) = match migrated_room_url(base, &existing) {
         Some(result) => result,
         None => (build_url(base, &random_hex(8), &random_hex(16)), true),
