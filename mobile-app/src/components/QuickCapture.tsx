@@ -7,7 +7,7 @@ import { Text } from './Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Btn, Sheet, useToast } from './ui';
 import { AttachmentPicker, type PickedAttachment } from './AttachmentPicker';
-import { useApp } from '../lib/store';
+import { useActions, useAppSelector, usePalette, useProjects } from '../lib/store';
 import { radius } from '../lib/theme';
 
 type Kind = 'quick_note' | 'todo';
@@ -20,7 +20,11 @@ type Kind = 'quick_note' | 'todo';
 export function QuickCaptureFab() {
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
-  const { snapshot, palette, online, queueAction, patchSnapshot } = useApp();
+  const projects = useProjects();
+  const palette = usePalette();
+  const online = useAppSelector((state) => state.sync.online);
+  const hasSnapshot = useAppSelector((state) => state.snapshot !== null);
+  const { queueAction, patchSnapshot } = useActions();
   const { show } = useToast();
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<Kind>('todo');
@@ -31,14 +35,14 @@ export function QuickCaptureFab() {
   const scrollRef = useRef<ScrollViewInstance | null>(null);
 
   const project = useMemo(
-    () => snapshot?.projects.find((item) => item.id === projectId) ?? snapshot?.projects[0],
-    [snapshot?.projects, projectId],
+    () => projects.find((item) => item.id === projectId) ?? projects[0],
+    [projects, projectId],
   );
 
-  if (!snapshot || pathname.startsWith('/pair') || pathname.startsWith('/chat')) return null;
+  if (!hasSnapshot || pathname.startsWith('/pair') || pathname.startsWith('/chat')) return null;
 
   const start = () => {
-    setProjectId(snapshot.projects[0]?.id || '');
+    setProjectId(projects[0]?.id || '');
     setText('');
     setFiles([]);
     setOpen(true);
@@ -146,6 +150,7 @@ export function QuickCaptureFab() {
         <Ionicons name="add" size={27} color={palette.accentText} />
       </Pressable>
 
+      {open ? (
       <Sheet visible={open} onClose={() => setOpen(false)} title="快速登记">
         <ScrollView
           ref={scrollRef}
@@ -199,7 +204,7 @@ export function QuickCaptureFab() {
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={{ gap: 7, paddingBottom: 2 }}
               >
-                {snapshot.projects.map((item) => {
+                {projects.map((item) => {
                   const active = item.id === project?.id;
                   return (
                     <Pressable
@@ -261,6 +266,7 @@ export function QuickCaptureFab() {
           />
         </ScrollView>
       </Sheet>
+      ) : null}
     </>
   );
 }

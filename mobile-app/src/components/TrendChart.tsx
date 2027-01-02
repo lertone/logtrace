@@ -2,7 +2,7 @@ import { View } from 'react-native';
 import { Text } from './Text';
 import Svg, { Circle, Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { fmtTokens } from '../lib/format';
-import { useApp } from '../lib/store';
+import { usePalette } from '../lib/store';
 import { monoFont } from '../lib/theme';
 
 export interface TrendPoint {
@@ -27,7 +27,7 @@ export function TrendChart({
   height?: number;
   unit?: string;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   const pad = { top: 12, right: 8, bottom: 8, left: 8 };
   const chartW = Math.max(1, width - pad.left - pad.right);
   const chartH = Math.max(1, height - pad.top - pad.bottom);

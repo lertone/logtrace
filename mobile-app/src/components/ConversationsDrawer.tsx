@@ -501,62 +501,10 @@ export function ConversationsDrawer() {
                 ? '没有匹配的对话。'
                 : '还没有可续聊的会话。先在电脑端跑一次 Claude Code、Codex、OpenCode 或 Copilot，这里就会出现。'}
             </Text>
-          ) : (
-            groups.map((group) => (
-              <View key={group.name} style={{ gap: 4 }}>
-                <Text style={[styles.groupName, { color: palette.faint }]} numberOfLines={1}>
-                  {group.name}
-                </Text>
-                {group.sessions.map((session) => (
-                  <Pressable
-                    key={`${session.agentId}-${session.id}`}
-                    onPress={() => openSession(session)}
-                    onLongPress={() => openRename(session)}
-                    delayLongPress={320}
-                    style={({ pressed }) => [
-                      styles.row,
-                      pressed && { backgroundColor: palette.surface2 },
-                    ]}
-                  >
-                    <AgentBadge id={session.agentId} name={session.agent} />
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text
-                        numberOfLines={1}
-                        style={{ color: palette.text, fontSize: 12.5, fontWeight: '600' }}
-                      >
-                        {titleOf(session)}
-                      </Text>
-                      <Text numberOfLines={1} style={{ color: palette.faint, fontSize: 9.5 }}>
-                        {session.agent}
-                        {session.messageCount > 0 ? ` · ${session.messageCount} 条` : ''}
-                        {session.updatedAt ? ` · ${timeAgo(session.updatedAt)}` : ''}
-                      </Text>
-                    </View>
-                    <View style={styles.rowActions}>
-                      <Pressable
-                        onPress={() => openRename(session)}
-                        hitSlop={8}
-                        accessibilityLabel="重命名"
-                        style={[styles.rowAction, { borderColor: palette.border }]}
-                      >
-                        <Ionicons name="pencil-outline" size={13} color={palette.muted} />
-                      </Pressable>
-                      <Pressable
-                        onPress={() => openDelete(session)}
-                        hitSlop={8}
-                        accessibilityLabel="删除"
-                        style={[styles.rowAction, { borderColor: palette.border }]}
-                      >
-                        <Ionicons name="trash-outline" size={13} color={palette.muted} />
-                      </Pressable>
-                    </View>
-                  </Pressable>
-                ))}
-              </View>
-            ))
-          )}
-        </ScrollView>
+          }
+        />
 
+        {manage ? (
         <Sheet
           visible={!!manage}
           onClose={() => setManage(null)}
@@ -604,6 +552,7 @@ export function ConversationsDrawer() {
             </>
           )}
         </Sheet>
+        ) : null}
       </Animated.View>
     </View>
   );

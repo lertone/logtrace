@@ -1,7 +1,7 @@
 import { memo, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Text } from './Text';
-import { useApp } from '../lib/store';
+import { usePalette } from '../lib/store';
 import type { Palette } from '../lib/theme';
 
 /** 去掉终端 ANSI 控制序列，避免出现乱码方块。 */
@@ -191,7 +191,7 @@ export const Markdown = memo(function Markdown({
   live?: boolean;
   selectable?: boolean;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   const clean = stripAnsi(text);
   const blocks = parseBlocks(clean);
   const visible: Block[] = blocks;
