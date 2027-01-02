@@ -57,7 +57,7 @@ Log Trace 不替代 IDE / 终端，也不做 Orca 这类「Agent IDE」式全家
 
 ## 契约版本
 
-当前记账契约为 **v5**。Log Trace 只在项目登记、注入或启动时写入契约段落，内容以 `<!-- agent-ledger:contract v5 -->` 标记；Agent 完成后只需在项目根目录写 `.logtrace/todo-<id>.json`，由 Log Trace 合并为 `todo_update`。
+当前记账契约为 **v6**。Log Trace 只在项目登记（且用户在登记界面显式勾选）、手动注入或启动时写入契约段落，内容以 `<!-- agent-ledger:contract v6 -->` 标记；Agent 完成后只需在项目根目录写 `.logtrace/todo-<id>.json`，由 Log Trace 合并为 `todo_update`。
 
 ## 架构
 
@@ -332,6 +332,8 @@ GitHub Actions：
 - IDE 派单只写入目标程序当前打开的输入框，不会自动切换工作区或历史会话
 - 纯云端会话没有本地 Token 日志，只能统计账本时长，不会伪造 Token
 - 只能计量支持自定义 Base URL 的客户端
+- **Token 口径**：总量统一为「输入 + 输出 + 缓存读 + 缓存写」（与 Codex `total_tokens` 一致），明细里仍拆分四项；同一笔调用如果网关和本地日志都记了，账本会按「同 Agent、10 秒窗口、同输入/输出」去重
+- **金额**：用量页的「估算成本」按内置模型价格表（USD / 1M token）估算，未匹配价格的模型不计入，仅供横向对比，不代表账单金额
 - 依赖图只做「谁阻塞谁」的调度，不做跨 Agent 的自动冲突合并
 
 ## 路线图
