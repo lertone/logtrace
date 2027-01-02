@@ -158,7 +158,61 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 fn build_mobile_payloads() -> Result<(MobileSnapshotPayload, MobileUsagePayload), String> {
     let snapshot = cached_snapshot()?;
-    serde_json::to_value(snapshot).map_err(|e| format!("序列化快照失败：{e}"))
+    let mut value =
+        serde_json::to_value(&snapshot).map_err(|e| format!("序列化快照失败：{e}"))?;
+    if let Some(obj) = value.as_object_mut() {
+        for key in [
+            "usageLedger",
+            "modelUsage",
+            "tokenDaily",
+            "taskUsage",
+            "gatewayCalls",
+            "skills",
+            "ledgerPath",
+            "gatewayHijack",
+        ] {
+            obj.remove(key);
+        }
+    }
+    // 每个分区单独算版本号：未变化的分区手机端直接沿用旧对象，界面不用重算。
+    let section_keys = [
+        "projects",
+        "agents",
+        "entries",
+        "proposals",
+        "todos",
+        "stats",
+        "config",
+        "usage",
+        "timing",
+        "chatRuns",
+        "chatSessionMeta",
+        "notifications",
+    ];
+    let mut versions = serde_json::Map::new();
+    let mut combined: u64 = 0xcbf29ce484222325;
+    for key in section_keys {
+        if let Some(section) = value.get(key) {
+            let text = section.to_string();
+            let hash = fnv1a64(text.as_bytes());
+            versions.insert(
+                key.to_string(),
+                serde_json::Value::String(format!("{hash:016x}")),
+            );
+            combined ^= hash;
+            combined = combined.wrapping_mul(0x100000001b3);
+        }
+    }
+    if let Some(revision) = value.get("chatRevision").and_then(|v| v.as_u64()) {
+        combined ^= revision;
+        combined = combined.wrapping_mul(0x100000001b3);
+    }
+    let version = format!("{combined:016x}");
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "sectionVersions".into(),
+            serde_json::Value::Object(versions),
+        );
 }
 
 #[tauri::command]
