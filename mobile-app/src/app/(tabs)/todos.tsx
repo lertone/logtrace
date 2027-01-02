@@ -302,107 +302,43 @@ export default function TodosScreen() {
               >
                 自动选择
               </Text>
-            </View>
-            <ConversationsButton />
-          </View>
-          {!online && pending.length > 0 ? (
-            <Text style={{ color: palette.warn, fontSize: 10.5, marginTop: 6 }}>
-              离线保存了 {pending.length} 条，联网后自动同步
-            </Text>
-          ) : null}
-
-          <View style={styles.agentBar}>
-            <Text style={[styles.agentBarLabel, { color: palette.faint }]}>执行 Agent</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 6, paddingRight: 8 }}
-            >
-              <Pressable
-                onPress={() => setAgentId('')}
-                style={[
-                  styles.agentChip,
-                  {
-                    backgroundColor: agentId ? palette.surface : palette.accent,
-                    borderColor: agentId ? palette.border : palette.accent,
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: agentId ? palette.muted : palette.accentText,
-                    fontSize: 10.5,
-                    fontWeight: '600',
-                  }}
-                >
-                  自动选择
-                </Text>
-              </Pressable>
-              {installedAgents.map((agent) => {
-                const active = agentId === agent.id;
-                return (
-                  <Pressable
-                    key={agent.id}
-                    onPress={() => setAgentId(agent.id)}
-                    style={[
-                      styles.agentChip,
-                      {
-                        backgroundColor: active ? palette.accent : palette.surface,
-                        borderColor: active ? palette.accent : palette.border,
-                      },
-                    ]}
-                  >
-                    <AgentBadge id={agent.id} name={agent.name} size={13} />
-                    <Text
-                      style={{
-                        color: active ? palette.accentText : palette.muted,
-                        fontSize: 10.5,
-                        fontWeight: '600',
-                      }}
-                    >
-                      {agent.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
-          {agentId ? (
-            <Text style={[styles.agentHint, { color: palette.faint }]}>
-              {installedAgents.find((agent) => agent.id === agentId)?.command
-                ? '将用选中的 Agent 执行；启动前仍会确认。'
-                : '该 Agent 是 IDE 类，可能只打开对话，需要你在电脑上确认后才会开始。'}
-            </Text>
-          ) : null}
-
-          <View style={styles.filters}>
-            {FILTERS.map((item) => {
-              const active = filter === item.key;
+            </Pressable>
+            {installedAgents.map((agent) => {
+              const active = agentId === agent.id;
               return (
                 <Pressable
-                  key={item.key}
-                  onPress={() => setFilter(item.key)}
+                  key={agent.id}
+                  onPress={() => setAgentId(agent.id)}
                   style={[
-                    styles.filter,
+                    styles.agentChip,
                     {
                       backgroundColor: active ? palette.accent : palette.surface,
                       borderColor: active ? palette.accent : palette.border,
                     },
                   ]}
                 >
+                  <AgentBadge id={agent.id} name={agent.name} size={13} />
                   <Text
                     style={{
                       color: active ? palette.accentText : palette.muted,
-                      fontSize: 11.5,
+                      fontSize: 10.5,
                       fontWeight: '600',
                     }}
                   >
-                    {item.label}
+                    {agent.name}
                   </Text>
                 </Pressable>
               );
             })}
-          </View>
+          </ScrollView>
+        </View>
+        {agentId ? (
+          <Text style={[styles.agentHint, { color: palette.faint }]}>
+            {installedAgents.find((agent) => agent.id === agentId)?.command
+              ? '将用选中的 Agent 执行；启动前仍会确认。'
+              : '该 Agent 是 IDE 类，可能只打开对话，需要你在电脑上确认后才会开始。'}
+          </Text>
+        ) : null}
 
           {todos.length === 0 ? (
             <EmptyState
