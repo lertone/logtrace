@@ -5,7 +5,13 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ComponentProps } from 'react';
 import { Text } from '../../components/Text';
-import { useApp } from '../../lib/store';
+import {
+  useAppSelector,
+  useChatRuns,
+  useHasSnapshot,
+  usePalette,
+  useTodos,
+} from '../../lib/store';
 import { useToast } from '../../components/ui';
 import {
   getChatNavHidden,
@@ -14,11 +20,11 @@ import {
 } from '../../lib/chat-chrome';
 
 export default function TabsLayout() {
-  const { palette, snapshot } = useApp();
+  const palette = usePalette();
+  const runningCount = useAppSelector((state) => state.snapshot?.chatRuns?.length ?? 0);
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const pathname = usePathname();
-  const running = snapshot?.chatRuns ?? [];
   // 对话页参数行的「全屏」开关隐藏底部导航栏；离开对话页自动恢复。
   const [chatNavHidden, setChatNavHiddenState] = useState(getChatNavHidden());
   useEffect(() => subscribeChatNavHidden(setChatNavHiddenState), []);
@@ -28,7 +34,6 @@ export default function TabsLayout() {
     }
   }, [pathname]);
   const hideTabBar = chatNavHidden && pathname === '/chat';
-  const runningCount = running.length;
 
   // 所有 Tab 用同一套图标样式：选中项用强调色圆角底 + 反色图标（黑白颠倒），
   // 未选中项是普通描边图标，一眼能看出当前在哪一栏；对话不再单独用突兀的大圆底。
@@ -144,26 +149,26 @@ export default function TabsLayout() {
  * "待办完成 / 执行失败" even when the user is on another tab.
  */
 function NoticeWatcher() {
-  const { snapshot } = useApp();
+  const chatRuns = useChatRuns();
+  const todos = useTodos();
+  const hasSnapshot = useHasSnapshot();
   const { show } = useToast();
   const seen = useRef<Set<string> | null>(null);
   const runningPrev = useRef<number | null>(null);
+  const runningCount = chatRuns.length;
 
   // 对话回复结束时（无论是手机还是桌面发起）给一个完成提醒。
   useEffect(() => {
-    if (!snapshot) return;
-    const count = snapshot.chatRuns?.length ?? 0;
-    if (runningPrev.current !== null && runningPrev.current > 0 && count === 0) {
+    if (!hasSnapshot) return;
+    if (runningPrev.current !== null && runningPrev.current > 0 && runningCount === 0) {
       show('Agent 回复完成', 'ok');
     }
-    runningPrev.current = count;
-  }, [snapshot?.chatRuns?.length, show]);
+    runningPrev.current = runningCount;
+  }, [runningCount, hasSnapshot, show]);
 
   useEffect(() => {
-    if (!snapshot) return;
-    const events = snapshot.todos.filter(
-      (todo) => todo.status === 'done' || todo.status === 'failed',
-    );
+    if (!hasSnapshot) return;
+    const events = todos.filter((todo) => todo.status === 'done' || todo.status === 'failed');
     if (seen.current === null) {
       seen.current = new Set(events.map((event) => `${event.id}:${event.status}`));
       return;
@@ -179,7 +184,7 @@ function NoticeWatcher() {
         latest.status === 'done' ? 'ok' : 'error',
       );
     }
-  }, [snapshot, show]);
+  }, [todos, hasSnapshot, show]);
 
   return null;
 }
