@@ -428,10 +428,43 @@ export default function TodosScreen() {
               </View>
               <Ionicons name="chevron-forward" size={15} color={palette.faint} />
             </Pressable>
-          ))}
-        </ScrollView>
-      </Sheet>
-    </>
+            <Pressable
+              onPress={() => startWithAgent('')}
+              style={[
+                styles.pickRow,
+                { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border },
+              ]}
+            >
+              <Ionicons name="sparkles-outline" size={16} color={palette.muted} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.pickName, { color: palette.text }]}>自动选择</Text>
+                <Text style={{ color: palette.faint, fontSize: 10.5 }}>
+                  按项目登记的 Agent 与已安装的 CLI 依次尝试
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={15} color={palette.faint} />
+            </Pressable>
+            {installedAgents.map((agent) => (
+              <Pressable
+                key={agent.id}
+                onPress={() => startWithAgent(agent.id)}
+                style={styles.pickRow}
+              >
+                <AgentBadge id={agent.id} name={agent.name} size={18} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.pickName, { color: palette.text }]}>{agent.name}</Text>
+                  <Text style={{ color: palette.faint, fontSize: 10.5 }}>
+                    {agent.command ? 'CLI · 可直接执行' : 'IDE · 需在电脑上确认'}
+                    {agentId === agent.id ? ' · 已选为默认' : ''}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={15} color={palette.faint} />
+              </Pressable>
+            ))}
+          </ScrollView>
+        </Sheet>
+      ) : null}
+    </View>
   );
 }
 
