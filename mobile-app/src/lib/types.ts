@@ -204,6 +204,10 @@ export interface Snapshot {
   notifications?: AppNotification[];
   /** 统一用量账本：本地日志实测 + 网关实测 + 文本粗估 + 未计量会话。 */
   usageLedger?: UsageLedger;
+  /** 桌面端生成的整份快照版本号：一致时手机跳过处理。 */
+  version?: string;
+  /** 各分区版本号：未变化的分区沿用旧对象，减少界面重渲染。 */
+  sectionVersions?: Record<string, string>;
 }
 
 export interface UsageSourceRow {

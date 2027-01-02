@@ -1676,19 +1676,86 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  return (
-    <AppearanceContext.Provider value={appearance}>
-      <AppContext.Provider value={value}>{children}</AppContext.Provider>
-    </AppearanceContext.Provider>
+  const themeValue = useMemo<ThemeSlice>(
+    () => ({ palette, mode, appearance }),
+    [palette, mode, appearance],
   );
+  const syncValue = useMemo<SyncSlice>(
+    () => ({ loading, syncing, online, error, lastSync, activeUrl }),
+    [loading, syncing, online, error, lastSync, activeUrl],
+  );
+  const updateValue = useMemo<UpdateSlice>(
+    () => ({
+      info: updateInfo,
+      checking: updateChecking,
+      progress: updateProgress,
+      installing: updateInstalling,
+      error: updateError,
+    }),
+    [updateInfo, updateChecking, updateProgress, updateInstalling, updateError],
+  );
+
+  // 动作表指向最新闭包，但方法身份不变，组件订阅动作时不会因为依赖变化重渲染。
+  actionsHolder.current = value;
+
+  // 把状态镜像到外部 store：订阅了对应切片的组件才会更新，AppProvider 自身不包 Context。
+  useLayoutEffect(() => {
+    updateMirror({
+      session,
+      api,
+      hosts,
+      activeHostId,
+      theme: themeValue,
+      sync: syncValue,
+      snapshot,
+      pending,
+      chatRecent,
+      update: updateValue,
+    });
+  }, [
+    session,
+    api,
+    hosts,
+    activeHostId,
+    themeValue,
+    syncValue,
+    snapshot,
+    pending,
+    chatRecent,
+    updateValue,
+  ]);
+
+  return <>{children}</>;
 }
 
-export function useAppearance(): Appearance {
-  return useContext(AppearanceContext);
-}
-
+/** 旧的全量订阅入口：保留给尚未迁移的组件，新代码请用细粒度 hooks。 */
 export function useApp(): AppContextValue {
-  const context = useContext(AppContext);
-  if (!context) throw new Error('useApp must be used inside AppProvider');
-  return context;
+  const state = useMirror((s) => s);
+  return useMemo<AppContextValue>(
+    () => ({
+      session: state.session,
+      api: state.api,
+      snapshot: state.snapshot,
+      palette: state.theme.palette,
+      mode: state.theme.mode,
+      appearance: state.theme.appearance,
+      loading: state.sync.loading,
+      syncing: state.sync.syncing,
+      online: state.sync.online,
+      error: state.sync.error,
+      lastSync: state.sync.lastSync,
+      activeUrl: state.sync.activeUrl,
+      pending: state.pending,
+      chatRecent: state.chatRecent,
+      hosts: state.hosts,
+      activeHostId: state.activeHostId,
+      updateInfo: state.update.info,
+      updateChecking: state.update.checking,
+      updateProgress: state.update.progress,
+      updateInstalling: state.update.installing,
+      updateError: state.update.error,
+      ...appActions,
+    }),
+    [state],
+  );
 }
