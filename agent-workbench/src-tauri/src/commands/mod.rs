@@ -2528,6 +2528,9 @@ fn access_roots() -> Vec<PathBuf> {
     roots.extend(skill_roots());
     roots.push(paths::personas_dir());
     roots.push(paths::personas_assets_dir());
+    let cfg = ledger::load_config();
+    roots.push(crate::assistant::notes_dir(&cfg));
+    roots.push(crate::assistant::work_dir(&cfg));
     roots
 }
 
@@ -2848,7 +2851,8 @@ fn manager_write_path(raw: &str) -> Result<PathBuf, String> {
     }
     let mut path = PathBuf::from(raw.trim());
     if !path.is_absolute() {
-        path = paths::home().join(path);
+        // 相对路径落到 AI 助手自己的工作目录，不再散落到用户主目录。
+        path = crate::assistant::work_dir(&ledger::load_config()).join(path);
     }
     let path = resolve_existing_prefix(&path)?;
     if looks_secret_path(&path) {
@@ -2907,8 +2911,15 @@ fn run_shell_command(
     let dir = cwd
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
-        .or_else(|| projects::load_projects().first().map(|p| PathBuf::from(&p.path)))
-        .unwrap_or_else(paths::home);
+        .unwrap_or_else(|| {
+            // 没指定 cwd 时用 AI 助手自己的工作目录，不再借用第一个项目。
+            let work = crate::assistant::work_dir(&ledger::load_config());
+            if work.is_dir() {
+                work
+            } else {
+                paths::home()
+            }
+        });
     let mut cmd = crate::platform::shell_command(command);
     cmd.current_dir(&dir)
         .stdout(std::process::Stdio::piped())
@@ -2973,6 +2984,14 @@ fn fetch_url_text(url: &str) -> Result<String, String> {
 
 fn manager_context() -> String {
     let mut out = String::new();
+    let cfg = ledger::load_config();
+    let notes = crate::assistant::notes_dir(&cfg);
+    let work = crate::assistant::work_dir(&cfg);
+    out.push_str(&format!(
+        "AI 助手专属目录（与用户项目分开）：\n- 文档目录：{}（放笔记、资料、方案；相对路径 write_file 也落到工作目录）\n- 工作目录：{}（run_shell 不传 cwd 时的默认目录）\n",
+        notes.display(),
+        work.display()
+    ));
     let projects_list = projects::load_projects();
     out.push_str("项目（id | 名称 | 显示名/别名 | 路径 | 执行 Agent | 契约 Agent）：\n");
     for p in projects_list.iter().take(60) {
@@ -4207,6 +4226,7 @@ pub async fn assistant_manage(
     let system = format!(
         r#"你是 Log Trace 的 Agent 管理者。当前权限：{mode}（{mode_hint}）
 你可以查看项目/待办/Agent/会话/人设池/技能库，管理待办、人设、技能和任务人设。执行权限下你可以直接操作这台电脑：运行命令、浏览网页、克隆/学习 GitHub 项目、安装技能、修改文件，而不是只给用户列步骤。
+你有一个独立于用户项目的专属目录：文档目录放笔记/资料/方案，工作目录是执行命令和落临时文件的默认位置（相对路径写入也会落到这里）。不要把助手的临时文件或笔记散落到用户项目里。
 管理类任务（整理/创建技能、修改人设记忆）优先直接调用 create_skill、update_skill、save_persona_file 等工具完成，不要创建待办再派发；只有需要改动项目代码或运行项目任务时才创建待办并派发。
 你可以连续多轮调用工具：每一轮拿到结果后继续，直到任务完成或确实需要用户补充信息；不要只做一步就停，也不要把可以自己完成的步骤推给用户。
 创建待办时必须显式传 project，项目从用户这句话或最近对话推断；用户没说项目时先 list_projects 并询问，禁止默认选「Log Trace」。执行 Agent 用项目自己的 executor/contracts，不要默认 Trae。

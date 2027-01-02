@@ -383,6 +383,18 @@ export function Assistant({
     }
   };
 
+  const openAssistantDir = async (dir: string | undefined, label: string) => {
+    if (!dir) {
+      notify("info", `${label}还没生成，请先刷新状态`);
+      return;
+    }
+    try {
+      await api.openPath(dir);
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
   const useSuggestion = (prompt: string) => {
     setInput(prompt);
     window.setTimeout(() => inputRef.current?.focus(), 30);
@@ -531,6 +543,20 @@ export function Assistant({
             </span>
             <button className="icon-btn" onClick={refreshStatus} title="刷新模型状态">
               <RefreshCw size={12} />
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => openAssistantDir(status?.notesDir, "助手文档目录")}
+              title={status?.notesDir ? `打开助手文档目录：${status.notesDir}` : "打开助手文档目录"}
+            >
+              <FolderOpen size={12} />
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => openAssistantDir(status?.workDir, "助手工作目录")}
+              title={status?.workDir ? `打开助手工作目录：${status.workDir}` : "打开助手工作目录"}
+            >
+              <Monitor size={12} />
             </button>
             <button className="icon-btn" onClick={onOpenSettings} title="设置">
               <Settings2 size={12} />

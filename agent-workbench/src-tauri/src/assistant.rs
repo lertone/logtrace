@@ -88,6 +88,32 @@ fn is_local_endpoint(base_url: &str) -> bool {
     lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("[::1]")
 }
 
+/// AI 助手专属文档目录：用户可在设置里指定，留空用
+/// `~/.agent-ledger/assistant/docs`。始终确保目录存在。
+pub fn notes_dir(config: &Config) -> std::path::PathBuf {
+    let raw = config.assistant_notes_dir.trim();
+    let dir = if raw.is_empty() {
+        crate::paths::assistant_docs_dir()
+    } else {
+        crate::paths::expand(raw)
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// AI 助手专属工作目录：执行命令、落临时文件的 cwd。留空用
+/// `~/.agent-ledger/assistant/work`。
+pub fn work_dir(config: &Config) -> std::path::PathBuf {
+    let raw = config.assistant_work_dir.trim();
+    let dir = if raw.is_empty() {
+        crate::paths::assistant_work_dir()
+    } else {
+        crate::paths::expand(raw)
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 pub fn status(config: &Config) -> AssistantStatus {
     let source = key_source(config);
     let key_present = source != "none";
@@ -111,6 +137,8 @@ pub fn status(config: &Config) -> AssistantStatus {
         model: config.assistant_model.clone(),
         detail,
         key_source: source.to_string(),
+        notes_dir: notes_dir(config).to_string_lossy().to_string(),
+        work_dir: work_dir(config).to_string_lossy().to_string(),
     }
 }
 

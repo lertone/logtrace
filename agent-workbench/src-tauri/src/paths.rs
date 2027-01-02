@@ -67,6 +67,19 @@ pub fn skills_dir() -> PathBuf {
     ledger_home().join("skills")
 }
 
+/// AI 助手专属目录：资料文档与工作目录都放在这里，不混进用户项目。
+pub fn assistant_dir() -> PathBuf {
+    ledger_home().join("assistant")
+}
+
+pub fn assistant_docs_dir() -> PathBuf {
+    assistant_dir().join("docs")
+}
+
+pub fn assistant_work_dir() -> PathBuf {
+    assistant_dir().join("work")
+}
+
 /// Imported todo/assistant attachments, kept out of project repositories.
 pub fn attachments_dir() -> PathBuf {
     ledger_home().join("attachments")
@@ -120,6 +133,8 @@ pub fn ensure_dirs() -> io::Result<()> {
         agents_dir(),
         security_dir(),
         inbox_dir(),
+        assistant_docs_dir(),
+        assistant_work_dir(),
     ] {
         fs::create_dir_all(dir)?;
     }

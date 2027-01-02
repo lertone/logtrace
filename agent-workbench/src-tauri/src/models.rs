@@ -506,6 +506,14 @@ pub struct Config {
     pub assistant_base_url: String,
     #[serde(default)]
     pub assistant_model: String,
+    /// AI 助手专属文档目录（笔记、资料）。留空用默认
+    /// `~/.agent-ledger/assistant/docs`，不混进用户项目。
+    #[serde(default)]
+    pub assistant_notes_dir: String,
+    /// AI 助手专属工作目录（执行命令、临时文件的 cwd）。留空用默认
+    /// `~/.agent-ledger/assistant/work`。
+    #[serde(default)]
+    pub assistant_work_dir: String,
     /// Local usage gateway. On by default so every install can meter agents.
     #[serde(default = "default_true")]
     pub gateway_enabled: bool,
@@ -616,6 +624,8 @@ impl Default for Config {
             assistant_enabled: false,
             assistant_base_url: default_assistant_base(),
             assistant_model: String::new(),
+            assistant_notes_dir: String::new(),
+            assistant_work_dir: String::new(),
             gateway_enabled: true,
             gateway_port: 8787,
             gateway_openai_upstream: default_openai_upstream(),
@@ -827,6 +837,12 @@ pub struct AssistantStatus {
     /// "memory" | "env" | "local" | "none"
     #[serde(default)]
     pub key_source: String,
+    /// AI 助手专属文档目录（实际解析后的路径）。
+    #[serde(default)]
+    pub notes_dir: String,
+    /// AI 助手专属工作目录（实际解析后的路径）。
+    #[serde(default)]
+    pub work_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

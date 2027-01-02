@@ -1480,6 +1480,64 @@ export function Settings({
                       />
                     </div>
                   </div>
+                  <div className="config-grid" style={{ marginTop: 12 }}>
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label>
+                        助手文档目录{" "}
+                        <span className="muted">留空用默认目录</span>
+                      </label>
+                      <div className="row" style={{ gap: 8 }}>
+                        <input
+                          className="input"
+                          placeholder={assistant?.notesDir || "~/.agent-ledger/assistant/docs"}
+                          value={draft.assistantNotesDir}
+                          onChange={(e) =>
+                            setDraft({ ...draft, assistantNotesDir: e.target.value })
+                          }
+                        />
+                        <button
+                          className="btn"
+                          onClick={() => {
+                            const dir = assistant?.notesDir;
+                            if (dir) void api.openPath(dir).catch(() => {});
+                          }}
+                          title="打开助手文档目录"
+                        >
+                          打开
+                        </button>
+                      </div>
+                    </div>
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label>
+                        助手工作目录{" "}
+                        <span className="muted">执行命令、临时文件落这里</span>
+                      </label>
+                      <div className="row" style={{ gap: 8 }}>
+                        <input
+                          className="input"
+                          placeholder={assistant?.workDir || "~/.agent-ledger/assistant/work"}
+                          value={draft.assistantWorkDir}
+                          onChange={(e) =>
+                            setDraft({ ...draft, assistantWorkDir: e.target.value })
+                          }
+                        />
+                        <button
+                          className="btn"
+                          onClick={() => {
+                            const dir = assistant?.workDir;
+                            if (dir) void api.openPath(dir).catch(() => {});
+                          }}
+                          title="打开助手工作目录"
+                        >
+                          打开
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <p className="muted small" style={{ marginTop: 8, lineHeight: 1.7 }}>
+                    AI 助手有自己独立的文档目录和工作目录，不混进用户项目：写笔记/资料放文档目录，
+                    执行命令默认在工作目录里运行。
+                  </p>
                   <div className="field" style={{ marginTop: 12 }}>
                     <label>
                       API Key{" "}

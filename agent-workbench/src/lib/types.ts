@@ -269,6 +269,10 @@ export interface Config {
   assistantEnabled: boolean;
   assistantBaseUrl: string;
   assistantModel: string;
+  /** AI 助手专属文档目录；留空用默认 `~/.agent-ledger/assistant/docs`。 */
+  assistantNotesDir: string;
+  /** AI 助手专属工作目录；留空用默认 `~/.agent-ledger/assistant/work`。 */
+  assistantWorkDir: string;
   gatewayEnabled: boolean;
   gatewayPort: number;
   gatewayOpenaiUpstream: string;
@@ -372,6 +376,8 @@ export interface AssistantStatus {
   model: string;
   detail: string;
   keySource: "memory" | "keyring" | "env" | "local" | "none";
+  notesDir?: string;
+  workDir?: string;
 }
 
 export interface ManagerAction {
