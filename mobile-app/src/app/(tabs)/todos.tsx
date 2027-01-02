@@ -468,6 +468,116 @@ export default function TodosScreen() {
   );
 }
 
+const TodoRow = memo(function TodoRow({
+  todo,
+  busy,
+  onRun,
+  onStop,
+  onDone,
+  onOpen,
+  onDispatch,
+  onDetail,
+}: {
+  todo: TodoView;
+  busy: boolean;
+  onRun: (todo: TodoView) => void;
+  onStop: (todo: TodoView) => void;
+  onDone: (todo: TodoView, action: 'done') => void;
+  onOpen: (todo: TodoView, action: 'open') => void;
+  onDispatch: (todo: TodoView) => void;
+  onDetail: (todo: TodoView) => void;
+}) {
+  const palette = usePalette();
+  return (
+    <Card style={{ gap: 9 }}>
+      <View style={styles.todoHead}>
+        <View
+          style={[
+            styles.statusDot,
+            {
+              backgroundColor:
+                todo.status === 'doing'
+                  ? palette.ok
+                  : todo.status === 'done'
+                    ? palette.faint
+                    : todo.status === 'failed'
+                      ? palette.danger
+                      : palette.warn,
+            },
+          ]}
+        />
+        <Pressable style={{ flex: 1 }} onPress={() => onDetail(todo)}>
+          <Text style={[styles.todoText, { color: palette.text }]} numberOfLines={3}>
+            {todo.content}
+          </Text>
+        </Pressable>
+      </View>
+      {todo.attachments?.length ? (
+        <View style={styles.attachments}>
+          {todo.attachments.map((item) => (
+            <Chip key={item.path} label={item.name} icon="document-outline" />
+          ))}
+        </View>
+      ) : null}
+      <View style={styles.metaRow}>
+        <AgentBadge id={todo.executorAgent} name={todo.executorAgent} size={16} />
+        <Chip label={todo.project} icon="folder-outline" />
+        {todo.blockedBy?.length ? (
+          <Chip label={`阻塞 ${todo.blockedBy.length}`} tone="warn" />
+        ) : null}
+        {todo.attempts ? <Chip label={`尝试 ${todo.attempts}`} tone="muted" /> : null}
+        {todo.dispatchStage ? (
+          <Chip
+            label={todo.dispatchStage}
+            tone={
+              todo.dispatchStage === '已确认接收' || todo.dispatchStage === '已启动（终端）'
+                ? 'ok'
+                : todo.dispatchStage.startsWith('已发送') || todo.dispatchStage.startsWith('已写入')
+                  ? 'warn'
+                  : 'muted'
+            }
+          />
+        ) : null}
+        <Chip
+          label={statusLabel(todo.status)}
+          tone={
+            todo.status === 'done'
+              ? 'ok'
+              : todo.status === 'failed'
+                ? 'danger'
+                : todo.status === 'doing'
+                  ? 'warn'
+                  : 'muted'
+          }
+        />
+        <Text style={[styles.time, { color: palette.faint }]}>{timeAgo(todo.updatedAt)}</Text>
+      </View>
+      {todo.dispatchDetail ? (
+        <Text
+          style={{
+            color: palette.faint,
+            fontSize: 11.5,
+            lineHeight: 16,
+            marginTop: 6,
+          }}
+          numberOfLines={3}
+        >
+          {todo.dispatchDetail}
+        </Text>
+      ) : null}
+      <View style={styles.actions}>
+        {todo.status === 'open' && (
+          <>
+            <Btn
+              title="执行"
+              icon="play"
+              small
+              disabled={busy || todo.ready === false}
+              onPress={() => onRun(todo)}
+            />
+            <Btn
+              title="AI 派发"
+              icon="sparkles-outline"
 const styles = StyleSheet.create({
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   attachments: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
