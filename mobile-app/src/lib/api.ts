@@ -11,6 +11,7 @@ import type {
   SessionModelInfo,
   SkillView,
   Snapshot,
+  UsageLedger,
 } from './types';
 import {
   b64uDecode,
@@ -112,12 +113,32 @@ export function parsePairCode(raw: string, fallbackUrl: string): PairPayload | n
   return null;
 }
 
+/** 局域网 / 本机地址：同一 Wi-Fi 下直连最快，中继只作为外网兜底。 */
+function isDirectBase(url: string): boolean {
+  const match = /^https?:\/\/([^/:]+)/i.exec(url.trim());
+  if (!match) return false;
+  const host = match[1].toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host === '10.0.2.2' ||
+    host.endsWith('.local') ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  );
+}
+
 export class CompanionApi {
   baseUrl: string;
   readonly altUrls: string[];
   readonly deviceId: string;
   readonly secret: string;
   private readonly secretKey: Uint8Array;
+  /// 直连地址刚失败过：冷却期内不再优先尝试，避免在流量下每次请求都白等超时。
+  private directCooldownUntil = 0;
 
   constructor(baseUrl: string, deviceId: string, secret: string, altUrls: string[] = []) {
     this.baseUrl = normalizeBaseUrl(baseUrl);
@@ -135,10 +156,21 @@ export class CompanionApi {
     this.secretKey = secretBytes(this.secret);
   }
 
+  /** 回到前台 / 网络切换后重新尝试局域网直连。 */
+  resetNetworkPreference() {
+    this.directCooldownUntil = 0;
+  }
+
   private candidates(): string[] {
-    return [this.baseUrl, ...this.altUrls].filter(
+    const all = [this.baseUrl, ...this.altUrls].filter(
       (value, index, list) => Boolean(value) && list.indexOf(value) === index,
     );
+    const direct = all.filter(isDirectBase);
+    const rest = all.filter((value) => !isDirectBase(value));
+    if (direct.length > 0 && Date.now() >= this.directCooldownUntil) {
+      return [...direct, ...rest];
+    }
+    return rest.length > 0 ? [...rest, ...direct] : direct;
   }
 
   /// 逐个探测地址是否可达（不验证签名），用于「测试连接」。
@@ -200,12 +232,15 @@ export class CompanionApi {
     const candidates = this.candidates();
     for (let index = 0; index < candidates.length; index += 1) {
       const base = candidates[index];
+      const direct = isDirectBase(base);
       const controller = new AbortController();
-      // 首个地址是最可能可用的那个：公网中继首次请求要等 DNS + TLS + Durable Object
-      // 唤醒，8 秒常常不够，会误判成不可用而切到备用。首尾都给满，中间才用短超时。
-      // 局域网不可达时通常直接报错，不需要等满超时。
-      const baseTimeout =
-        index === 0 || index === candidates.length - 1 ? 20_000 : 8_000;
+      // 直连地址给 1.6 秒：失败就快速切到中继，不让局域网探测拖慢每次请求；
+      // 中继首个/最后一个地址给满 20 秒（首次要等 DNS + TLS + 唤醒）。
+      const baseTimeout = direct
+        ? 1600
+        : index === 0 || index === candidates.length - 1
+          ? 20_000
+          : 8_000;
       const limitMs = timeoutMs ?? baseTimeout;
       const timer = setTimeout(() => controller.abort(), limitMs);
       let response: Response;
@@ -231,9 +266,18 @@ export class CompanionApi {
       } catch (error) {
         clearTimeout(timer);
         lastError = error;
+        // 局域网直连失败：冷却 45 秒内不再优先尝试，直接走中继。
+        if (direct) this.directCooldownUntil = Date.now() + 45_000;
         continue;
       }
       clearTimeout(timer);
+
+      // 204 / 304：条件请求命中（内容没变），没有正文，由调用方沿用本地数据。
+      if (response.status === 204 || response.status === 304) {
+        this.baseUrl = base;
+        if (direct) this.directCooldownUntil = 0;
+        return null as T;
+      }
 
       const raw = await response.text();
       let payload = raw;
@@ -282,6 +326,7 @@ export class CompanionApi {
         throw error;
       }
       this.baseUrl = base;
+      if (direct) this.directCooldownUntil = 0;
       return data as T;
     }
 
@@ -296,6 +341,28 @@ export class CompanionApi {
 
   snapshot() {
     return this.request<Snapshot>('/companion/v1/snapshot');
+  }
+
+  /** 条件拉取快照：带上本地版本号，内容没变时服务端返回 204，这里返回 null。 */
+  snapshotIfChanged(version?: string) {
+    const headers: Record<string, string> = {};
+    if (version) headers['x-lt-snap-ver'] = version;
+    return this.request<Snapshot | null>('/companion/v1/snapshot', { headers });
+  }
+
+  /** 只取快照版本号（几十字节），用于后台低频检查有没有变化。 */
+  snapshotMeta() {
+    return this.request<{ version: string }>('/companion/v1/snapshot/meta');
+  }
+
+  /** 统一用量账本按需拉取；版本一致时返回 null（沿用本地缓存）。 */
+  usage(version?: string) {
+    const headers: Record<string, string> = {};
+    if (version) headers['x-lt-usage-ver'] = version;
+    return this.request<{ version: string; ledger: UsageLedger } | null>(
+      '/companion/v1/usage',
+      { headers },
+    );
   }
 
   /** 可续聊的 Agent 会话（Claude Code / Codex）；fresh 绕过桌面扫描缓存。 */
