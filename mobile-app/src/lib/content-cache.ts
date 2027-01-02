@@ -15,18 +15,36 @@ export interface PersonaCache {
   agents: AgentRef[];
 }
 
+/** 进程内缓存：第二次打开人设/技能页同步读取，不再先闪 Loading 再等 AsyncStorage。 */
+let memoryPersona: PersonaCache | null = null;
+let memorySkills: SkillView[] | null = null;
+
+export function readPersonaCacheSync(): PersonaCache | null {
+  return memoryPersona;
+}
+
+export function readSkillCacheSync(): SkillView[] | null {
+  return memorySkills;
+}
+
 export async function readPersonaCache(): Promise<PersonaCache | null> {
+  if (memoryPersona) return memoryPersona;
   try {
     const raw = await AsyncStorage.getItem(PERSONAS_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PersonaCache;
-    return Array.isArray(parsed.pools) ? parsed : null;
+    if (Array.isArray(parsed.pools)) {
+      memoryPersona = parsed;
+      return parsed;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
 export async function writePersonaCache(data: PersonaCache): Promise<void> {
+  memoryPersona = data;
   try {
     await AsyncStorage.setItem(PERSONAS_KEY, JSON.stringify(data));
   } catch {
@@ -35,17 +53,23 @@ export async function writePersonaCache(data: PersonaCache): Promise<void> {
 }
 
 export async function readSkillCache(): Promise<SkillView[] | null> {
+  if (memorySkills) return memorySkills;
   try {
     const raw = await AsyncStorage.getItem(SKILLS_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SkillView[];
-    return Array.isArray(parsed) ? parsed : null;
+    if (Array.isArray(parsed)) {
+      memorySkills = parsed;
+      return parsed;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
 export async function writeSkillCache(skills: SkillView[]): Promise<void> {
+  memorySkills = skills;
   try {
     await AsyncStorage.setItem(SKILLS_KEY, JSON.stringify(skills));
   } catch {

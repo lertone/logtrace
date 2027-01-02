@@ -7,8 +7,32 @@ import { getRandomBytes } from 'expo-crypto';
 const B64_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
+/** 查表解码 base64url：比逐字符 indexOf 快一个数量级，大快照解密不再卡 JS 线程。 */
+const B64_LOOKUP = (() => {
+  const table = new Int8Array(128).fill(-1);
+  for (let i = 0; i < B64_ALPHABET.length; i += 1) {
+    table[B64_ALPHABET.charCodeAt(i)] = i;
+  }
+  return table;
+})();
+
+const NativeTextEncoder: { encode: (text: string) => Uint8Array } | null =
+  typeof (globalThis as { TextEncoder?: new () => { encode: (text: string) => Uint8Array } })
+    .TextEncoder === 'function'
+    ? new (globalThis as unknown as { TextEncoder: new () => { encode: (text: string) => Uint8Array } }).TextEncoder()
+    : null;
+
+const NativeTextDecoder: { decode: (bytes: Uint8Array) => string } | null =
+  typeof (globalThis as { TextDecoder?: new (label?: string) => { decode: (bytes: Uint8Array) => string } })
+    .TextDecoder === 'function'
+    ? new (globalThis as unknown as { TextDecoder: new (label?: string) => { decode: (bytes: Uint8Array) => string } }).TextDecoder(
+        'utf-8',
+      )
+    : null;
+
 /** UTF-8 without depending on TextEncoder, which is not universal in Hermes. */
 export function utf8(text: string): Uint8Array {
+  if (NativeTextEncoder) return NativeTextEncoder.encode(text);
   const encoded = encodeURIComponent(text);
   const bytes: number[] = [];
   for (let i = 0; i < encoded.length; i += 1) {
@@ -25,16 +49,25 @@ export function utf8(text: string): Uint8Array {
 }
 
 export function utf8Decode(bytes: Uint8Array): string {
+  if (NativeTextDecoder) return NativeTextDecoder.decode(bytes);
   // Decode UTF-8 manually instead of round-tripping through
   // `decodeURIComponent`. That shortcut treated literal `%` characters in the
   // payload (e.g. "75%。" or "%APPDATA%") as escape prefixes, threw
   // "URI malformed", and left every Chinese character shown as %E5%XX.
-  let out = '';
+  const chunks: string[] = [];
+  let units: number[] = [];
+  const flush = () => {
+    if (units.length > 0) {
+      chunks.push(String.fromCharCode.apply(null, units));
+      units = [];
+    }
+  };
   let i = 0;
   while (i < bytes.length) {
     const byte = bytes[i];
     if (byte < 0x80) {
-      out += String.fromCharCode(byte);
+      units.push(byte);
+      if (units.length >= 2048) flush();
       i += 1;
       continue;
     }
@@ -50,12 +83,12 @@ export function utf8Decode(bytes: Uint8Array): string {
       code = byte & 0x07;
       extra = 3;
     } else {
-      out += '\uFFFD';
+      units.push(0xfffd);
       i += 1;
       continue;
     }
     if (i + extra >= bytes.length) {
-      out += '\uFFFD';
+      units.push(0xfffd);
       break;
     }
     let valid = true;
@@ -68,19 +101,21 @@ export function utf8Decode(bytes: Uint8Array): string {
       code = (code << 6) | (next & 0x3f);
     }
     if (!valid) {
-      out += '\uFFFD';
+      units.push(0xfffd);
       i += 1;
       continue;
     }
     if (code > 0xffff) {
       const gap = code - 0x10000;
-      out += String.fromCharCode(0xd800 + (gap >> 10), 0xdc00 + (gap & 0x3ff));
+      units.push(0xd800 + (gap >> 10), 0xdc00 + (gap & 0x3ff));
     } else {
-      out += String.fromCharCode(code);
+      units.push(code);
     }
+    if (units.length >= 2048) flush();
     i += extra + 1;
   }
-  return out;
+  flush();
+  return chunks.join('');
 }
 
 export function b64uEncode(bytes: Uint8Array): string {
@@ -99,12 +134,17 @@ export function b64uEncode(bytes: Uint8Array): string {
 }
 
 export function b64uDecode(text: string): Uint8Array {
-  const clean = text.replace(/=+$/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-  const bytes: number[] = [];
+  const out = new Uint8Array(Math.floor((text.length * 3) / 4) + 3);
+  let outIndex = 0;
   let buffer = 0;
   let bits = 0;
-  for (let i = 0; i < clean.length; i += 1) {
-    const value = B64_ALPHABET.indexOf(clean[i]);
+  for (let i = 0; i < text.length; i += 1) {
+    let code = text.charCodeAt(i);
+    if (code === 61) continue; // '='
+    if (code === 43) code = 45; // '+'
+    else if (code === 47) code = 95; // '/'
+    if (code >= 128) continue;
+    const value = B64_LOOKUP[code];
     if (value < 0) continue;
     // Keep only the unconsumed low bits; without the mask the accumulator
     // exceeds Number.MAX_SAFE_INTEGER on multi-megabyte bodies.
@@ -112,10 +152,11 @@ export function b64uDecode(text: string): Uint8Array {
     bits += 6;
     if (bits >= 8) {
       bits -= 8;
-      bytes.push((buffer >> bits) & 0xff);
+      out[outIndex] = (buffer >> bits) & 0xff;
+      outIndex += 1;
     }
   }
-  return Uint8Array.from(bytes);
+  return out.subarray(0, outIndex);
 }
 
 export function toHex(bytes: Uint8Array): string {
