@@ -3,13 +3,20 @@ import { LinearGradient } from 'expo-linear-gradient';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, StyleSheet, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Switch, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
 import { Btn, Card, Chip, Divider, Field, Screen, Sheet } from '../components/ui';
 import { VersionHistory } from '../components/VersionHistory';
 import { timeAgo } from '../lib/format';
 import { normalizeBaseUrl } from '../lib/api';
+import {
+  getTtsRate,
+  isTtsEnabled,
+  loadTtsSettings,
+  setTtsEnabled,
+  setTtsRate,
+} from '../lib/tts';
 import {
   useActions,
   useActiveHostId,
@@ -113,6 +120,15 @@ export default function SettingsScreen() {
   const [altDraft, setAltDraft] = useState('');
   const [addrBusy, setAddrBusy] = useState(false);
   const [addrNote, setAddrNote] = useState('');
+  const [ttsOn, setTtsOn] = useState(isTtsEnabled());
+  const [ttsRateValue, setTtsRateValue] = useState(getTtsRate());
+
+  useEffect(() => {
+    void loadTtsSettings().then(() => {
+      setTtsOn(isTtsEnabled());
+      setTtsRateValue(getTtsRate());
+    });
+  }, []);
   const [probes, setProbes] = useState<
     { url: string; ok: boolean; ms: number; detail: string }[]
   >([]);
@@ -507,6 +523,67 @@ export default function SettingsScreen() {
             />
           </View>
         </Sheet>
+
+        <Card style={{ marginTop: 12, gap: 10 }}>
+          <CardTitle
+            title="语音朗读"
+            help="AI 助手与 Agent 对话的回复用系统语音合成朗读出来。开关只作用于手机；电脑端在「设置 → 通用 → 语音朗读」里单独开关。"
+          />
+          <View style={styles.kv}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '600' }}>
+                回复语音朗读（TTS）
+              </Text>
+              <Text style={[styles.hint, { color: palette.muted, marginTop: 2 }]}>
+                默认关闭，开启后每次 Agent 回复结束都会读出来
+              </Text>
+            </View>
+            <Switch
+              value={ttsOn}
+              onValueChange={(value) => {
+                setTtsOn(value);
+                void setTtsEnabled(value);
+              }}
+              trackColor={{ false: palette.border, true: palette.accent }}
+              thumbColor={palette.surface}
+            />
+          </View>
+          {ttsOn ? (
+            <View style={styles.kv}>
+              <Text style={[styles.k, { color: palette.muted }]}>语速</Text>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {[0.8, 1, 1.2, 1.5].map((value) => (
+                  <Pressable
+                    key={value}
+                    onPress={() => {
+                      setTtsRateValue(value);
+                      void setTtsRate(value);
+                    }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: ttsRateValue === value ? palette.accent : palette.border,
+                      backgroundColor:
+                        ttsRateValue === value ? palette.accentSoft : palette.surface2,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: ttsRateValue === value ? palette.accent : palette.muted,
+                        fontSize: 11.5,
+                        fontWeight: '600',
+                      }}
+                    >
+                      {value.toFixed(1)}×
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          ) : null}
+        </Card>
 
         <Card style={{ marginTop: 12, gap: 10 }}>
           <View style={styles.kv}>

@@ -38,6 +38,7 @@ import { ConversationsButton } from '../../components/ConversationsDrawer';
 import { extractArtifacts, fileBaseName } from '../../lib/artifacts';
 import { downloadArtifactToFile, uploadFileFromUri } from '../../lib/file-transfer';
 import { markChatSeen } from '../../lib/chat-seen';
+import { speakReply, stopSpeaking, loadTtsSettings } from '../../lib/tts';
 import {
   readChatHistory,
   readChatHistorySync,
@@ -1005,6 +1006,8 @@ function ChatSessionPane({
             next.push({ role: 'assistant', text: text.trim() });
             return next;
           });
+          // 回复结束：按 TTS 开关朗读回复（与电脑端共用同一套开关逻辑）。
+          speakReply(text);
         }
         const tokens = result.events.find((event) => event.kind === 'done');
         if (tokens && (tokens.inputTokens > 0 || tokens.outputTokens > 0)) {
@@ -1327,11 +1330,18 @@ function ChatSessionPane({
   useEffect(() => {
     if (!isActive) {
       setFilesOpen(false);
+      // 切到别的会话/标签时停掉正在朗读的 TTS，避免声音串到新会话。
+      stopSpeaking();
       return;
     }
     setChatFilesOpener(() => setFilesOpen(true));
     return () => setChatFilesOpener(null);
   }, [isActive]);
+
+  // 进入页面时加载 TTS 开关（手机本地存储，与电脑端开关独立）。
+  useEffect(() => {
+    void loadTtsSettings();
+  }, []);
 
   // 后台标签页收到工具审批时，让顶部标签亮起等待标记。
   const onWaitingChangeRef = useRef(onWaitingChange);
