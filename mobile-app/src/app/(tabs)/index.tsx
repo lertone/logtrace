@@ -181,27 +181,76 @@ export default function OverviewScreen() {
     show(online ? '已速记' : '已离线保存，联网后自动同步', 'ok');
   };
 
-  const toggleNote = (note: LedgerEntry) => {
-    const nextDone = !noteDone.get(note.id);
-    patchSnapshot((current) => ({
-      ...current,
-      entries: [
-        ...current.entries,
-        {
-          id: `local-status-${note.id}-${Date.now()}`,
-          kind: 'note_update',
-          timestamp: new Date().toISOString(),
-          project: '',
-          agent: '',
-          summary: '',
-          versionTag: '',
-          filesTouched: [],
-          nextStep: '',
-          message: '',
-          content: '',
-          source: 'phone-offline',
-          todoId: note.id,
-          status: nextDone ? 'done' : 'open',
+  const toggleNote = useCallback(
+    (note: LedgerEntry, nextDone: boolean) => {
+      patchSnapshot((current) => ({
+        ...current,
+        entries: [
+          ...current.entries,
+          {
+            id: `local-status-${note.id}-${Date.now()}`,
+            kind: 'note_update',
+            timestamp: new Date().toISOString(),
+            project: '',
+            agent: '',
+            summary: '',
+            versionTag: '',
+            filesTouched: [],
+            nextStep: '',
+            message: '',
+            content: '',
+            source: 'phone-offline',
+            todoId: note.id,
+            status: nextDone ? 'done' : 'open',
+          },
+        ],
+      }));
+      queueAction({ kind: 'note_status', noteId: note.id, done: nextDone });
+      show(
+        online ? (nextDone ? '已标记完成' : '已恢复未完成') : '已离线标记，联网后同步',
+        'ok',
+      );
+    },
+    [online, patchSnapshot, queueAction, show],
+  );
+
+  const removeNote = useCallback(
+    (note: LedgerEntry) => {
+      patchSnapshot((current) => ({
+        ...current,
+        entries: current.entries.filter(
+          (entry) =>
+            entry.id !== note.id &&
+            !(entry.id.startsWith('local-status-') && String(entry.todoId) === note.id),
+        ),
+      }));
+      setDeletedNote(note);
+      queueAction({ kind: 'delete_entry', entryId: note.id });
+      show(online ? '速记已删除，可撤销' : '已离线删除，可撤销', 'ok');
+    },
+    [online, patchSnapshot, queueAction, show],
+  );
+
+  const openNote = useCallback(
+    (note: LedgerEntry) => {
+      openDetail({
+        title: '速记详情',
+        subtitle: timeAgo(note.timestamp),
+        text: note.summary || note.message || note.content || '速记',
+        kind: 'note',
+        id: note.id,
+        attachments: note.attachments ?? [],
+        onSave: async (text) => {
+          patchSnapshot((current) => ({
+            ...current,
+            entries: current.entries.map((entry) =>
+              entry.id === note.id
+                ? { ...entry, summary: text, content: text, message: text }
+                : entry,
+            ),
+          }));
+          queueAction({ kind: 'note_edit', noteId: note.id, content: text });
+          show(online ? '已保存' : '已离线保存修改，联网后同步', 'ok');
         },
       ],
     }));
