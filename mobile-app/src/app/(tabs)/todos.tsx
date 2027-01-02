@@ -578,7 +578,59 @@ const TodoRow = memo(function TodoRow({
             <Btn
               title="AI 派发"
               icon="sparkles-outline"
+              small
+              variant="soft"
+              disabled={busy || todo.ready === false}
+              onPress={() => onDispatch(todo)}
+            />
+            <Btn
+              title="完成"
+              icon="checkmark"
+              small
+              variant="ghost"
+              disabled={busy}
+              onPress={() => onDone(todo, 'done')}
+            />
+          </>
+        )}
+        {todo.status === 'doing' && (
+          <>
+            <Btn
+              title="完成"
+              icon="checkmark"
+              small
+              disabled={busy}
+              onPress={() => onDone(todo, 'done')}
+            />
+            <Btn
+              title="停止"
+              icon="stop"
+              small
+              variant="danger"
+              disabled={busy}
+              onPress={() => onStop(todo)}
+            />
+          </>
+        )}
+        {(todo.status === 'done' || todo.status === 'failed') && (
+          <Btn
+            title="重开"
+            icon="refresh"
+            small
+            variant="ghost"
+            disabled={busy}
+            onPress={() => onOpen(todo, 'open')}
+          />
+        )}
+      </View>
+    </Card>
+  );
+});
+
 const styles = StyleSheet.create({
+  page: { flex: 1 },
+  head: { paddingHorizontal: 16, paddingBottom: 4 },
+  listContent: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 140, gap: 9 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   attachments: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
