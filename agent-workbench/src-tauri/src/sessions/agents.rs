@@ -222,11 +222,19 @@ fn parse_qoder_file(path: &Path, agent_id: &str, agent_name: &str) -> Option<Age
     })
 }
 
+/// 递归收集 `dir` 下最新的 `ext` 文件（按 mtime 倒序，最多 `limit` 个）。
+///
+/// 以前的实现里内置了 `files.len() > 600` 的硬上限：目录里会话文件超过 600
+/// 个时，遍历会提前停止，后面的旧文件（以及最近 600 个之外的所有会话）永远
+/// 不会被读到，表现为「154 个会话只统计到 101 个」。现在上限只由调用方的
+/// `limit` 控制，目录遍历本身不再截断；`MAX_SCAN_FILES` 只是一个防失控的
+/// 保险丝（正常机器远达不到）。
 pub(super) fn newest_files(dir: &Path, ext: &str, limit: usize) -> Vec<PathBuf> {
+    const MAX_SCAN_FILES: usize = 20_000;
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
     while let Some((folder, depth)) = stack.pop() {
-        if depth > 4 || files.len() > 600 {
+        if depth > 4 || files.len() > MAX_SCAN_FILES {
             continue;
         }
         let Ok(entries) = fs::read_dir(&folder) else { continue };
@@ -487,7 +495,8 @@ fn read_tail(path: &Path, bytes: u64) -> String {
 fn codex_usage_map() -> HashMap<String, (String, i64)> {
     let mut map: HashMap<String, (String, i64)> = HashMap::new();
     let dir = paths::home().join(".codex").join("sessions");
-    for file in newest_files(&dir, "jsonl", 48) {
+    // 48 个上限同样会漏掉较老的会话；Codex 会话通常一人几百个以内。
+    for file in newest_files(&dir, "jsonl", 600) {
         // session_meta includes the full base instructions and routinely
         // exceeds 12 KB; read enough to keep that first JSON line complete.
         let head = read_head(&file, 128 * 1024);
@@ -562,41 +571,121 @@ fn codex_usage_map() -> HashMap<String, (String, i64)> {
 
 pub(super) fn scan_codex(out: &mut Vec<AgentSession>) {
     let path = paths::home().join(".codex").join("session_index.jsonl");
-    let Ok(file) = File::open(&path) else { return };
     let usage = codex_usage_map();
-    let reader = BufReader::new(file.take(2 * 1024 * 1024));
-    for line in reader.lines().flatten().take(400) {
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-        let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
-        let title = v
-            .get("thread_name")
-            .and_then(|x| x.as_str())
-            .unwrap_or("（无标题会话）");
-        let updated = v
-            .get("updated_at")
-            .and_then(|x| x.as_str())
-            .unwrap_or("");
-        if id.is_empty() {
+    let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(file) = File::open(&path) {
+        let reader = BufReader::new(file.take(2 * 1024 * 1024));
+        for line in reader.lines().flatten().take(400) {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let title = v
+                .get("thread_name")
+                .and_then(|x| x.as_str())
+                .unwrap_or("（无标题会话）");
+            let updated = v
+                .get("updated_at")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            if id.is_empty() {
+                continue;
+            }
+            let (cwd, tokens) = usage.get(id).cloned().unwrap_or_default();
+            let project = Path::new(&cwd)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            known.insert(id.to_string());
+            out.push(AgentSession {
+                id: id.to_string(),
+                agent_id: "codex".into(),
+                agent: "Codex".into(),
+                title: title.to_string(),
+                project,
+                cwd,
+                updated_at: updated.to_string(),
+                message_count: 0,
+                source: path.to_string_lossy().into_owned(),
+                tokens,
+            });
+        }
+    }
+    // 兜底：`codex exec` / 部分非交互运行不会写 session_index.jsonl，只把会话
+    // rollout 写到 ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl。这里扫描这些
+    // rollout 文件补回漏记的会话；已出现在索引里的 id 跳过。
+    let dir = paths::home().join(".codex").join("sessions");
+    for file in newest_files(&dir, "jsonl", 600) {
+        let Some((id, cwd, updated)) = codex_rollout_meta(&file) else {
+            continue;
+        };
+        if known.contains(&id) {
             continue;
         }
-        let (cwd, tokens) = usage.get(id).cloned().unwrap_or_default();
+        known.insert(id.clone());
+        let tokens = usage.get(&id).map(|(_, total)| *total).unwrap_or(0);
         let project = Path::new(&cwd)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         out.push(AgentSession {
-            id: id.to_string(),
+            id,
             agent_id: "codex".into(),
             agent: "Codex".into(),
-            title: title.to_string(),
+            title: "（无标题会话）".into(),
             project,
             cwd,
-            updated_at: updated.to_string(),
+            updated_at: updated,
             message_count: 0,
-            source: path.to_string_lossy().into_owned(),
+            source: file.to_string_lossy().into_owned(),
             tokens,
         });
     }
+}
+
+/// 读取一个 Codex rollout 文件的 session_meta：返回 (会话 id, cwd, 更新时间)。
+/// 只读文件头 128KB，避免把几十 MB 的 rollout 整文件解析。
+fn codex_rollout_meta(file: &Path) -> Option<(String, String, String)> {
+    let head = read_head(file, 128 * 1024);
+    for line in head.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if v.get("type").and_then(|x| x.as_str()) != Some("session_meta") {
+            continue;
+        }
+        let payload = v.get("payload").cloned().unwrap_or_default();
+        let id = payload
+            .get("id")
+            .or_else(|| payload.get("session_id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let cwd = payload
+            .get("cwd")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let updated = v
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .map(|x| x.to_string())
+            .unwrap_or_else(|| {
+                let meta = std::fs::metadata(file).ok();
+                meta.and_then(|m| m.modified().ok())
+                    .map(|t| {
+                        let secs = t
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        chrono::DateTime::from_timestamp(secs, 0)
+                            .map(|d| d.to_rfc3339())
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default()
+            });
+        return Some((id, cwd, updated));
+    }
+    None
 }
 
 fn ms_to_iso(ms: i64) -> String {

@@ -72,9 +72,12 @@ fn usage_tokens(value: &Value) -> i64 {
         .or_else(|| value.get("usage"));
     let Some(usage) = usage else { return 0 };
     let pick = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
-    // cache_read_input_tokens 是同一段上下文在后续轮次反复命中缓存，不是新消耗；
-    // 计入会话累计会把长对话放大成几百万 token，这里只统计实际新增的输入/输出。
-    pick("input_tokens") + pick("output_tokens") + pick("cache_creation_input_tokens")
+    // 统一口径：总量 = 输入 + 输出 + 缓存读 + 缓存写（与 Codex 的 total_tokens 一致）。
+    // 0.14.0 及以前这里不含缓存读，导致 Claude 与 Codex 的总量不可比。
+    pick("input_tokens")
+        + pick("output_tokens")
+        + pick("cache_read_input_tokens")
+        + pick("cache_creation_input_tokens")
 }
 
 fn text_of(value: &Value) -> Option<String> {
@@ -137,7 +140,10 @@ pub fn scan() -> Vec<AgentSession> {
     }
     let mut out: Vec<AgentSession> = Vec::new();
     let claude_dir = paths::home().join(".claude").join("projects");
-    for file in newest_files(&claude_dir, "jsonl", 100) {
+    // Claude Code 的会话文件按项目目录平铺在 ~/.claude/projects/<project>/*.jsonl。
+    // 之前的 100 个上限会把较老的项目整体漏掉（154 个会话只统计到 101 个）；
+    // 提高到 1000 并在超出时在列表底部给出提示，而不是静默截断。
+    for file in newest_files(&claude_dir, "jsonl", 1000) {
         if let Some(s) = parse_claude_file(&file) {
             out.push(s);
         }
@@ -296,7 +302,8 @@ pub fn scan() -> Vec<AgentSession> {
     // 只清理列表，不动 Agent 源文件。
     retain_with_path(&mut out);
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    out.truncate(800);
+    // 保留全部会话（只做防失控的保险丝），避免用量/会话页因上限静默丢失数据。
+    out.truncate(10_000);
     if let Ok(mut c) = cache().lock() {
         *c = Some((Instant::now(), out.clone()));
     }
