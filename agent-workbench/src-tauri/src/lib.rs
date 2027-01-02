@@ -1,3 +1,4 @@
+mod adapters;
 mod agent_profiles;
 mod acp_sessions;
 mod assistant;
@@ -120,7 +121,9 @@ fn start_background_services(app: &tauri::AppHandle) {
             custom.trim_end_matches('/').to_string()
         }
     };
-    if config.companion_enabled && !relay_base.is_empty() {
+    // 公共中继默认关闭：只有用户在「连接手机」或设置里显式开启后，才生成
+    // 房间地址并连接；首次启动不会向外部中继暴露任何房间。
+    if config.companion_enabled && config.relay_remote_enabled && !relay_base.is_empty() {
         if let Ok(url) = relay_remote::ensure_room(&relay_base) {
             let _ = relay_remote::start(&url);
         }
@@ -347,6 +350,9 @@ pub fn run() {
             commands::run_secret_scan,
             commands::install_guard,
             commands::uninstall_guard,
+            adapters::agent_adapters,
+            adapters::add_acp_adapter,
+            adapters::remove_acp_adapter,
             commands::acl_status,
             commands::harden_data_acl,
             commands::relax_data_acl,
