@@ -735,6 +735,8 @@ export interface UsageModelRow {
   sources: string[];
   /** 该模型按天汇总的用量（稀疏：只包含有消耗的日期），用于折线图。 */
   daily?: UsageDayRow[];
+  /** 按内置模型价格表估算的美元金额；0 表示未匹配到价格。 */
+  estimatedCostUsd?: number;
 }
 
 export interface UsageProjectRow {
@@ -753,6 +755,8 @@ export interface UsageProjectRow {
   minutes: number;
   lastAt: string;
   agents: UsageAgentRow[];
+  /** 按内置模型价格表估算的美元金额；0 表示未匹配到价格。 */
+  estimatedCostUsd?: number;
 }
 
 export interface UsageSessionRow {
@@ -818,6 +822,8 @@ export interface UsageLedger {
   totalCalls: number;
   totalSessions: number;
   unmeteredSessions: number;
+  /** 按内置模型价格表估算的美元金额；0 表示未匹配到价格。 */
+  estimatedCostUsd?: number;
   activeMinutes: number;
   gatewayLatencyMs: number;
   sources: UsageSourceRow[];

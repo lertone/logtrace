@@ -26,6 +26,14 @@ function compact(n: number): string {
   return String(n);
 }
 
+/** 估算金额：小额保留更多小数，大额用千分位。0 表示没有内置价格的模型。 */
+function fmtCost(usd: number | undefined): string {
+  if (!usd || usd <= 0) return "—";
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  if (usd < 1) return `$${usd.toFixed(3)}`;
+  return `$${usd.toFixed(2)}`;
+}
+
 function fmtMinutes(minutes: number): string {
   if (!minutes || minutes <= 0) return "—";
   if (minutes < 60) return `${minutes} 分钟`;
@@ -149,7 +157,23 @@ export function Usage({
     return recent.filter((call) => call.source === sourceFilter);
   }, [recent, sourceFilter]);
 
-  if (!ledger || (ledger.totalTokens === 0 && ledger.totalSessions === 0 && ledger.totalCalls === 0)) {
+  if (!ledger) {
+    return (
+      <div className="usage-page ul-page">
+        <div className="ul-skeleton" aria-busy="true" aria-label="正在统计用量">
+          <div className="ul-stat-grid">
+            {[0, 1, 2, 3].map((i) => (
+              <div className="skeleton" key={i} style={{ height: 72, borderRadius: 12 }} />
+            ))}
+          </div>
+          <div className="skeleton" style={{ height: 18, width: "38%", marginTop: 18 }} />
+          <div className="skeleton" style={{ height: 10, width: "70%", marginTop: 10 }} />
+          <div className="skeleton" style={{ height: 148, marginTop: 18, borderRadius: 12 }} />
+        </div>
+      </div>
+    );
+  }
+  if (ledger.totalTokens === 0 && ledger.totalSessions === 0 && ledger.totalCalls === 0) {
     return (
       <div className="usage-page ul-page">
         <EmptyLedger />
@@ -209,6 +233,13 @@ export function Usage({
             </span>
             <strong>{ledger.totalSessions}</strong>
             <span>本地会话数</span>
+          </div>
+          <div className="ul-stat ul-stat-cost" title="按内置模型价格表估算，仅供对比；未匹配价格的模型不计入">
+            <span className="ul-stat-icon">
+              <Coins size={15} />
+            </span>
+            <strong>{fmtCost(ledger.estimatedCostUsd)}</strong>
+            <span>估算成本（USD）</span>
           </div>
         </div>
       </section>
@@ -350,6 +381,7 @@ export function Usage({
                 <span>趋势</span>
                 <span>Token</span>
                 <span>输入 / 输出</span>
+                <span>估算成本</span>
                 <span>调用</span>
               </div>
               {models.slice(0, 18).map((model) => (
@@ -367,6 +399,7 @@ export function Usage({
                   <span className="ul-muted">
                     {compact(model.inputTokens)} / {compact(model.outputTokens)}
                   </span>
+                  <span className="ul-num">{fmtCost(model.estimatedCostUsd)}</span>
                   <span className="ul-muted">{model.calls}</span>
                 </div>
               ))}
@@ -392,6 +425,7 @@ export function Usage({
               <span>Agent 拆分</span>
               <span>会话</span>
               <span>时长</span>
+              <span>估算成本</span>
               <span>最近活动</span>
             </div>
             {projects.slice(0, 24).map((project) => (
@@ -427,6 +461,7 @@ export function Usage({
                   {project.unmeteredSessions > 0 ? `（${project.unmeteredSessions} 未计量）` : ""}
                 </span>
                 <span className="ul-muted">{fmtMinutes(project.minutes)}</span>
+                <span className="ul-num">{fmtCost(project.estimatedCostUsd)}</span>
                 <span className="ul-muted">{fmtTime(project.lastAt)}</span>
               </div>
             ))}
