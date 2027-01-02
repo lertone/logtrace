@@ -2,12 +2,12 @@ import { Stack, usePathname, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import * as Notifications from 'expo-notifications';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { View } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import { runOnJS } from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { AppProvider, useApp } from '../lib/store';
+import { AppProvider, useMode, usePalette } from '../lib/store';
 import { DetailProvider, ToastProvider } from '../components/ui';
 import { QuickCaptureFab } from '../components/QuickCapture';
 import { ConversationsDrawer } from '../components/ConversationsDrawer';
@@ -35,19 +35,35 @@ export default function RootLayout() {
   );
 }
 
+const HIDDEN_HEADER = { headerShown: false } as const;
+const SCREEN_OPTIONS = {
+  project: { title: '项目详情' },
+  personas: { title: '人设与记忆' },
+  skills: { title: '技能' },
+  ledger: { title: '账本' },
+  inbox: { title: '通知' },
+  search: { title: '搜索' },
+  settings: { title: '设置' },
+  usage: { title: 'Token 与耗时' },
+  capture: { title: '快速登记', presentation: 'modal' as const },
+};
+
 function RootNavigator() {
-  const { palette, mode } = useApp();
+  const palette = usePalette();
+  const mode = useMode();
   const router = useRouter();
   const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
   // 对话页里横向滑动用于切换会话标签，根布局不再抢这段手势；
   // 其它页面左滑仍然直接进入 Agent 对话。
   const swipeEnabled = pathname !== '/chat';
   const handleSwipe = useCallback(
     (dx: number) => {
-      if (pathname === '/chat') return;
+      if (pathnameRef.current === '/chat') return;
       if (dx < -80) router.push('/chat');
     },
-    [pathname, router],
+    [router],
   );
   // 点通知栏里的「Agent 对话已结束」等提醒时，直接跳到对应对话界面。
   useEffect(() => {
@@ -101,33 +117,39 @@ function RootNavigator() {
         }),
     [handleSwipe],
   );
-  const stack = (
-    <View style={{ flex: 1 }}>
-      <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
-      <Stack
-        screenOptions={{
-          headerStyle: { backgroundColor: palette.panelTint },
-          headerTintColor: palette.text,
-          headerTitleStyle: { fontSize: 16, fontWeight: '700' },
-          headerShadowVisible: false,
-          contentStyle: { backgroundColor: palette.bg },
-          animation: 'slide_from_right',
-        }}
-      >
-        <Stack.Screen name="index" options={{ headerShown: false }} />
-        <Stack.Screen name="pair" options={{ headerShown: false }} />
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="project/[id]" options={{ title: '项目详情' }} />
-        <Stack.Screen name="personas" options={{ title: '人设与记忆' }} />
-        <Stack.Screen name="skills" options={{ title: '技能' }} />
-        <Stack.Screen name="ledger" options={{ title: '账本' }} />
-        <Stack.Screen name="inbox" options={{ title: '通知' }} />
-        <Stack.Screen name="search" options={{ title: '搜索' }} />
-        <Stack.Screen name="settings" options={{ title: '设置' }} />
-        <Stack.Screen name="usage" options={{ title: 'Token 与耗时' }} />
-        <Stack.Screen name="capture" options={{ title: '快速登记', presentation: 'modal' }} />
-      </Stack>
-    </View>
+  const screenOptions = useMemo(
+    () => ({
+      headerStyle: { backgroundColor: palette.panelTint },
+      headerTintColor: palette.text,
+      headerTitleStyle: { fontSize: 16, fontWeight: '700' as const },
+      headerShadowVisible: false,
+      contentStyle: { backgroundColor: palette.bg },
+      animation: 'slide_from_right' as const,
+    }),
+    [palette.panelTint, palette.text, palette.bg],
+  );
+  // 导航树只在主题变化时重建：切 Tab / 切页面只更新 pathname，不重新渲染整个 Stack。
+  const stack = useMemo(
+    () => (
+      <View style={{ flex: 1 }}>
+        <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
+        <Stack screenOptions={screenOptions}>
+          <Stack.Screen name="index" options={HIDDEN_HEADER} />
+          <Stack.Screen name="pair" options={HIDDEN_HEADER} />
+          <Stack.Screen name="(tabs)" options={HIDDEN_HEADER} />
+          <Stack.Screen name="project/[id]" options={SCREEN_OPTIONS.project} />
+          <Stack.Screen name="personas" options={SCREEN_OPTIONS.personas} />
+          <Stack.Screen name="skills" options={SCREEN_OPTIONS.skills} />
+          <Stack.Screen name="ledger" options={SCREEN_OPTIONS.ledger} />
+          <Stack.Screen name="inbox" options={SCREEN_OPTIONS.inbox} />
+          <Stack.Screen name="search" options={SCREEN_OPTIONS.search} />
+          <Stack.Screen name="settings" options={SCREEN_OPTIONS.settings} />
+          <Stack.Screen name="usage" options={SCREEN_OPTIONS.usage} />
+          <Stack.Screen name="capture" options={SCREEN_OPTIONS.capture} />
+        </Stack>
+      </View>
+    ),
+    [mode, screenOptions],
   );
   return (
     <View style={{ flex: 1 }}>

@@ -13,7 +13,12 @@ import { Text } from '../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Btn, Loading, useKeyboardHeight, useToast } from '../components/ui';
 import { AttachmentPicker, type PickedAttachment } from '../components/AttachmentPicker';
-import { useApp } from '../lib/store';
+import {
+  useActions,
+  useAppSelector,
+  usePalette,
+  useProjects,
+} from '../lib/store';
 import { radius } from '../lib/theme';
 
 type Kind = 'quick_note' | 'todo';
@@ -25,7 +30,11 @@ type Kind = 'quick_note' | 'todo';
 export default function CaptureScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { snapshot, palette, online, queueAction, patchSnapshot } = useApp();
+  const projects = useProjects();
+  const palette = usePalette();
+  const online = useAppSelector((state) => state.sync.online);
+  const hasSnapshot = useAppSelector((state) => state.snapshot !== null);
+  const { queueAction, patchSnapshot } = useActions();
   const { show } = useToast();
   const keyboard = useKeyboardHeight();
   const scrollRef = useRef<ScrollViewInstance | null>(null);
@@ -36,11 +45,11 @@ export default function CaptureScreen() {
   const saving = false;
 
   const project = useMemo(
-    () => snapshot?.projects.find((item) => item.id === projectId) ?? snapshot?.projects[0],
-    [snapshot?.projects, projectId],
+    () => projects.find((item) => item.id === projectId) ?? projects[0],
+    [projects, projectId],
   );
 
-  if (!snapshot) return <Loading label="正在读取本地数据…" />;
+  if (!hasSnapshot) return <Loading label="正在读取本地数据…" />;
 
   // 离线优先：先写入本地快照并入队，联网后由 store 统一回放。
   const submit = () => {
@@ -174,7 +183,7 @@ export default function CaptureScreen() {
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ gap: 7, paddingBottom: 2 }}
           >
-            {snapshot.projects.map((item) => {
+            {projects.map((item) => {
               const active = item.id === project?.id;
               return (
                 <Pressable
