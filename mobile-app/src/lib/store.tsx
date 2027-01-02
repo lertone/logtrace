@@ -285,10 +285,61 @@ function isPermanentReplayError(error: unknown): boolean {
   );
 }
 
-const AppContext = createContext<AppContextValue | null>(null);
-/// Typography lives in its own context so the ~150 Text nodes in the app do
-/// not re-render every time the desktop pushes a new snapshot.
-const AppearanceContext = createContext<Appearance>(DEFAULT_APPEARANCE);
+/* ------------------------------------------------------------------ *
+ * 细粒度外部 store
+ *
+ * 以前所有组件都消费同一个 React Context：只要 store 里任何字段变化
+ * （快照、syncing、lastSync…），整棵组件树——包括每个 Card / Chip / Text /
+ * Markdown——都会重渲染，切 Tab 时冻结的页面还要一次性补算所有积压更新，
+ * 于是切栏目、进页面都很卡。这里把状态镜像到模块级外部 store，组件用
+ * useSyncExternalStore + 选择器只订阅自己用到的切片；快照再按分区版本
+ * 复用未变化分区的引用，聊天流式输出时概览/项目/待办不再跟着重绘。
+ * ------------------------------------------------------------------ */
+
+export interface ThemeSlice {
+  palette: Palette;
+  mode: ThemeMode;
+  appearance: Appearance;
+}
+
+export interface SyncSlice {
+  loading: boolean;
+  syncing: boolean;
+  online: boolean;
+  error: string;
+  lastSync: number | null;
+  activeUrl: string;
+}
+
+export interface UpdateSlice {
+  info: UpdateInfo | null;
+  checking: boolean;
+  progress: number | null;
+  installing: boolean;
+  error: string;
+}
+
+interface MirrorState {
+  session: Session | null;
+  api: CompanionApi | null;
+  hosts: HostProfile[];
+  activeHostId: string;
+  theme: ThemeSlice;
+  sync: SyncSlice;
+  snapshot: Snapshot | null;
+  pending: PendingAction[];
+  chatRecent: ChatRecentMap;
+  update: UpdateSlice;
+}
+
+const INITIAL_THEME: ThemeSlice = {
+  palette: paletteForAppearance(DEFAULT_APPEARANCE),
+  mode: DEFAULT_APPEARANCE.mode,
+  appearance: DEFAULT_APPEARANCE,
+};
+
+const INITIAL_SYNC: SyncSlice = {
+  loading: true,
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
