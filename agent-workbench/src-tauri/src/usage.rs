@@ -1556,6 +1556,19 @@ pub fn ledger() -> crate::models::UsageLedger {
     }
 
     let mut all_calls: Vec<LedgerCall> = Vec::new();
+    // 0.14.1：记录网关/对话页已记过的调用签名，用来识别「同一次调用既被网关
+    // 记了一笔、又被本地 CLI 日志解析了一遍」的重复。Claude Code 经
+    // 127.0.0.1:8787 调用时，两条路径都会写 usage，以前 6 次会显示成 8 次。
+    let mut gateway_seen: std::collections::HashSet<(String, i64, i64, i64)> =
+        std::collections::HashSet::new();
+    // 网关调用没有带 /p/<project> 前缀时会被记成「未归属」。用本地会话日志解析
+    // 出的同一笔调用（同 agent、同 10 秒窗口、同 input/output）反推它属于哪个
+    // 项目，再回填到网关记录里（B06）。
+    let mut native_attribution: std::collections::HashMap<(String, i64, i64, i64), (String, String)> =
+        std::collections::HashMap::new();
+    // 未归属网关记录在 all_calls 中的下标，key 为调用签名。
+    let mut unattributed_index: std::collections::HashMap<(String, i64, i64, i64), usize> =
+        std::collections::HashMap::new();
     // 1) 网关实测（llm-calls.jsonl）与对话页里 CLI 上报的用量（source = "chat"）。
     for call in load_calls_cached() {
         let is_chat = call.source == "chat";
@@ -1565,15 +1578,33 @@ pub fn ledger() -> crate::models::UsageLedger {
         } else {
             call.model.clone()
         };
-        let tokens = call
-            .total_tokens
-            .max(call.input_tokens + call.output_tokens);
+        let tokens = call.total_tokens.max(unified_tokens(
+            call.input_tokens,
+            call.output_tokens,
+            call.cache_read_tokens,
+            call.cache_write_tokens,
+        ));
         let observed = call.observed && !call.estimated;
         let agent_id = if is_chat && !call.provider.trim().is_empty() {
             call.provider.clone()
         } else {
             agent_id_for_name(&agent)
         };
+        if let Some(key) = dedup_key(&agent, &call.timestamp, call.input_tokens, call.output_tokens)
+        {
+            gateway_seen.insert(key.clone());
+            // 只记录「未归属」的网关记录位置，等本地日志解析出项目后回填。
+            if call.project.trim().is_empty() || call.project == "未归属" {
+                unattributed_index.insert(key, all_calls.len());
+            }
+        }
+        let cost_usd = estimate_cost(
+            &model,
+            call.input_tokens,
+            call.output_tokens,
+            call.cache_read_tokens,
+            call.cache_write_tokens,
+        );
         all_calls.push(LedgerCall {
             timestamp: call.timestamp.clone(),
             // 对话页实测与本地 CLI 日志同属「实测」，不再单独新增来源类型。
@@ -1685,7 +1716,39 @@ pub fn ledger() -> crate::models::UsageLedger {
                 calls = list;
             }
         }
-        if calls.is_empty() && session.tokens > 0 {
+        // 规范化 Agent 字段，再做网关去重：同一次调用如果网关已经记过
+        // （同 agent、同 10 秒窗口、同 input/output），本地日志里的这一条丢掉。
+        for call in &mut calls {
+            if call.agent_id.is_empty() {
+                call.agent_id = session.agent_id.clone();
+            }
+            if call.agent.trim().is_empty() || call.agent == "未标注 Agent" {
+                call.agent = session.agent.clone();
+            }
+        }
+        let had_native_calls = !calls.is_empty();
+        if !gateway_seen.is_empty() {
+            // 记录「本地日志里这笔调用属于哪个项目」，用来给未归属的网关记录回填。
+            for call in &calls {
+                if let Some(key) = dedup_key(&call.agent, &call.timestamp, call.input, call.output)
+                {
+                    if unattributed_index.contains_key(&key) {
+                        native_attribution
+                            .insert(key, (project.clone(), project_id.clone()));
+                    }
+                }
+            }
+            calls.retain(|call| {
+                match dedup_key(&call.agent, &call.timestamp, call.input, call.output) {
+                    Some(key) => !gateway_seen.contains(&key),
+                    None => true,
+                }
+            });
+        }
+        // 去重把本会话的调用全部消掉时，说明这些调用都已经被网关记过，
+        // 不能再走 session.tokens 的兜底把同一笔用量加回来。
+        let all_deduped = had_native_calls && calls.is_empty();
+        if calls.is_empty() && !all_deduped && session.tokens > 0 {
             calls.push(LedgerCall {
                 timestamp: session.updated_at.clone(),
                 source: "native".into(),
@@ -1812,6 +1875,16 @@ pub fn ledger() -> crate::models::UsageLedger {
             }
         }
         all_calls.extend(list);
+    }
+
+    // B06：把「未归属」的网关记录回填到本地日志能证明的项目下。
+    for (key, (project, project_id)) in native_attribution {
+        if let Some(index) = unattributed_index.get(&key) {
+            if let Some(call) = all_calls.get_mut(*index) {
+                call.project = project;
+                call.project_id = project_id;
+            }
+        }
     }
 
     // 3) 聚合：来源 / Agent / 模型 / 项目 / 日期 / 最近调用。
