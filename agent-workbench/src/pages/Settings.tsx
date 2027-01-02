@@ -2480,6 +2480,140 @@ export function Settings({
             </div>
           )}
 
+          {activeEntry.id === "adapters" && (
+            <div className="settings-stack">
+              <section className="panel">
+                <div className="panel-head">
+                  <div className="panel-title">
+                    <Sparkles size={14} /> 三个适配器族
+                  </div>
+                  <span className="chip muted">{adapters.length} 个</span>
+                </div>
+                <div className="panel-body">
+                  <div className="adapter-grid">
+                    {adapters.map((a) => (
+                      <div className="adapter-card" key={a.agentId}>
+                        <div className="adapter-card-head">
+                          <strong>{a.name}</strong>
+                          <span className={`chip ${a.cataloged ? "muted" : "accent"}`}>
+                            {a.cataloged ? "内置" : "自定义"}
+                          </span>
+                        </div>
+                        <div className="adapter-meta">
+                          <span className="mono">{a.agentId}</span>
+                          <span>{a.vendor || "—"}</span>
+                        </div>
+                        <div className="adapter-tags">
+                          <span className="chip muted">{a.family.toUpperCase()}</span>
+                          {a.capabilities.chat && <span className="chip ok">续聊</span>}
+                          {a.capabilities.listSessions && <span className="chip muted">会话列表</span>}
+                          {a.capabilities.nativeUsage && <span className="chip muted">本地用量</span>}
+                        </div>
+                        <div className="adapter-cmd mono">
+                          {a.commands.join(" / ")}
+                          {a.args.length > 0 ? ` ${a.args.join(" ")}` : ""}
+                        </div>
+                        {!a.cataloged && (
+                          <button
+                            className="btn ghost sm"
+                            disabled={adapterBusy}
+                            onClick={async () => {
+                              setAdapterBusy(true);
+                              try {
+                                setAdapters(await api.removeAcpAdapter(a.agentId));
+                                notify("ok", `已移除 ${a.name}`);
+                              } catch (e) {
+                                notify("error", errText(e));
+                              } finally {
+                                setAdapterBusy(false);
+                              }
+                            }}
+                          >
+                            <Trash2 size={12} /> 移除
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              <section className="panel">
+                <div className="panel-head">
+                  <div className="panel-title">
+                    <Sparkles size={14} /> 添加自定义 ACP CLI
+                  </div>
+                </div>
+                <div className="panel-body">
+                  <p className="muted small" style={{ lineHeight: 1.7, marginBottom: 10 }}>
+                    内置列表覆盖不到所有 ACP CLI（例如 PI）。填命令与参数后，Log Trace 会先发一次
+                    JSON-RPC <span className="mono">initialize</span> 探测，通过后按 ACP 适配器接入聊天、会话与用量。
+                  </p>
+                  <div className="config-grid">
+                    {(
+                      [
+                        ["agentId", "适配器 ID", "例如 pi"],
+                        ["name", "展示名", "例如 PI"],
+                        ["vendor", "厂商（可选）", "例如 Parallel"],
+                        ["command", "命令", "例如 pi"],
+                        ["args", "参数（空格分隔，可选）", "例如 acp"],
+                      ] as const
+                    ).map(([key, label, placeholder]) => (
+                      <div className="field" key={key}>
+                        <label>{label}</label>
+                        <input
+                          className="input"
+                          placeholder={placeholder}
+                          value={adapterForm[key]}
+                          onChange={(e) =>
+                            setAdapterForm({ ...adapterForm, [key]: e.target.value })
+                          }
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
+                    <button
+                      className="btn primary sm"
+                      disabled={adapterBusy}
+                      onClick={async () => {
+                        const agentId = adapterForm.agentId.trim();
+                        const command = adapterForm.command.trim();
+                        if (!agentId || !command) {
+                          notify("error", "适配器 ID 与命令不能为空");
+                          return;
+                        }
+                        setAdapterBusy(true);
+                        try {
+                          setAdapters(
+                            await api.addAcpAdapter({
+                              agentId,
+                              name: adapterForm.name.trim() || agentId,
+                              vendor: adapterForm.vendor.trim(),
+                              command,
+                              args: adapterForm.args
+                                .split(/\s+/)
+                                .map((s) => s.trim())
+                                .filter(Boolean),
+                            }),
+                          );
+                          setAdapterForm({ agentId: "", name: "", vendor: "", command: "", args: "" });
+                          notify("ok", "已探测并接入 ACP 适配器");
+                        } catch (e) {
+                          notify("error", errText(e));
+                        } finally {
+                          setAdapterBusy(false);
+                        }
+                      }}
+                    >
+                      {adapterBusy ? "探测中…" : "探测并接入"}
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
+
           {activeEntry.id === "contract" && (
             <div className="settings-stack">
               <section className="panel">
