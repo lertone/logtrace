@@ -756,6 +756,8 @@ struct LedgerCall {
     latency_ms: i64,
     duration_ms: i64,
     session_id: String,
+    /// 估算美元金额（0 = 模型无内置价格）。
+    cost_usd: f64,
 }
 
 fn agent_id_for_name(name: &str) -> String {
@@ -910,12 +912,13 @@ fn copilot_native_calls(
                 agent: "GitHub Copilot".into(),
                 project: project.to_string(),
                 project_id: project_id.to_string(),
+                cost_usd: estimate_cost(&model, input, output, cache_read, cache_write),
                 model,
                 provider,
                 input,
                 output,
-                cache_read: pick("cacheReadTokens"),
-                cache_write: pick("cacheWriteTokens"),
+                cache_read,
+                cache_write,
                 tokens,
                 observed: true,
                 estimated: false,
@@ -1008,6 +1011,7 @@ fn claude_native_calls(
                 agent: agent.to_string(),
                 project: project.to_string(),
                 project_id: project_id.to_string(),
+                cost_usd: estimate_cost(&model, input, output, cache_read, cache_write),
                 model,
                 provider: agent.to_string(),
                 input,
@@ -1062,6 +1066,7 @@ fn native_ledger_call(
     tokens: i64,
     session_id: &str,
 ) -> LedgerCall {
+    let cost_usd = estimate_cost(&model, input, output, cache_read, cache_write);
     LedgerCall {
         timestamp,
         source: "native".into(),
@@ -1082,6 +1087,7 @@ fn native_ledger_call(
         latency_ms: 0,
         duration_ms: 0,
         session_id: session_id.to_string(),
+        cost_usd,
     }
 }
 
@@ -1630,6 +1636,7 @@ pub fn ledger() -> crate::models::UsageLedger {
             latency_ms: call.latency_ms as i64,
             duration_ms: 0,
             session_id: if is_chat { call.run_id.clone() } else { String::new() },
+            cost_usd,
         });
     }
 
@@ -1769,6 +1776,7 @@ pub fn ledger() -> crate::models::UsageLedger {
                 latency_ms: 0,
                 duration_ms: 0,
                 session_id: session.id.clone(),
+                cost_usd: 0.0,
             });
         }
         // 没有原生 usage 的本地 JSONL 会话：按可见正文粗估；ACP/IDE 云端会话无法估算。
@@ -1798,15 +1806,8 @@ pub fn ledger() -> crate::models::UsageLedger {
                     latency_ms: 0,
                     duration_ms: 0,
                     session_id: session.id.clone(),
+                    cost_usd: 0.0,
                 });
-            }
-        }
-        for call in &mut calls {
-            if call.agent_id.is_empty() {
-                call.agent_id = session.agent_id.clone();
-            }
-            if call.agent.trim().is_empty() || call.agent == "未标注 Agent" {
-                call.agent = session.agent.clone();
             }
         }
         let tokens: i64 = calls.iter().map(|c| c.tokens).sum();
@@ -1969,6 +1970,7 @@ pub fn ledger() -> crate::models::UsageLedger {
         model_row.cache_read_tokens += call.cache_read;
         model_row.cache_write_tokens += call.cache_write;
         model_row.calls += call.calls;
+        model_row.estimated_cost_usd += call.cost_usd;
         push_source_unique(&mut model_row.agents, &call.agent);
         push_source_unique(&mut model_row.sources, &call.source);
         let model_date = ledger_date_key(&call.timestamp);
@@ -2011,6 +2013,7 @@ pub fn ledger() -> crate::models::UsageLedger {
         project_row.cache_read_tokens += call.cache_read;
         project_row.cache_write_tokens += call.cache_write;
         project_row.calls += call.calls;
+        project_row.estimated_cost_usd += call.cost_usd;
         if call.timestamp > project_row.last_at {
             project_row.last_at = call.timestamp.clone();
         }
@@ -2205,6 +2208,7 @@ pub fn ledger() -> crate::models::UsageLedger {
         total_calls: all_calls.iter().map(|c| c.calls).sum(),
         total_sessions,
         unmetered_sessions,
+        estimated_cost_usd: all_calls.iter().map(|c| c.cost_usd).sum(),
         active_minutes: session_rows.iter().map(|s| s.minutes).sum(),
         gateway_latency_ms: all_calls
             .iter()
