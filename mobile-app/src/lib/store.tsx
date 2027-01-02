@@ -450,6 +450,116 @@ const appActions: AppActions = {
   disconnect: () => actionsHolder.current!.disconnect(),
   checkUpdate: (manual) => actionsHolder.current!.checkUpdate(manual),
   installUpdate: () => actionsHolder.current!.installUpdate(),
+};
+
+export function useActions(): AppActions {
+  return appActions;
+}
+
+export function useTheme(): ThemeSlice {
+  return useMirror((state) => state.theme);
+}
+
+export function usePalette(): Palette {
+  return useMirror((state) => state.theme.palette);
+}
+
+export function useMode(): ThemeMode {
+  return useMirror((state) => state.theme.mode);
+}
+
+export function useAppearance(): Appearance {
+  return useMirror((state) => state.theme.appearance);
+}
+
+export function useSyncStatus(): SyncSlice {
+  return useMirror((state) => state.sync);
+}
+
+export function useApi(): CompanionApi | null {
+  return useMirror((state) => state.api);
+}
+
+export function useSession(): Session | null {
+  return useMirror((state) => state.session);
+}
+
+export function useHosts(): HostProfile[] {
+  return useMirror((state) => state.hosts);
+}
+
+export function useActiveHostId(): string {
+  return useMirror((state) => state.activeHostId);
+}
+
+export function useSnapshot(): Snapshot | null {
+  return useMirror((state) => state.snapshot);
+}
+
+export function usePending(): PendingAction[] {
+  return useMirror((state) => state.pending);
+}
+
+export function useChatRecent(): ChatRecentMap {
+  return useMirror((state) => state.chatRecent);
+}
+
+export function useUpdateState(): UpdateSlice {
+  return useMirror((state) => state.update);
+}
+
+export function useLoading(): boolean {
+  return useMirror((state) => state.sync.loading);
+}
+
+/** 通用切片选择器：只在选中的值变化时重渲染。 */
+export function useAppSelector<T>(
+  selector: (state: MirrorState) => T,
+  isEqual?: (a: T, b: T) => boolean,
+): T {
+  return useMirror(selector, isEqual);
+}
+
+const EMPTY_PROJECTS: ProjectView[] = [];
+const EMPTY_AGENTS: DetectedAgent[] = [];
+const EMPTY_ENTRIES: LedgerEntry[] = [];
+const EMPTY_PROPOSALS: ProposalView[] = [];
+const EMPTY_TODOS: TodoView[] = [];
+const EMPTY_USAGE: ProjectUsage[] = [];
+const EMPTY_TIMING: ProjectTiming[] = [];
+const EMPTY_RUNS: ChatRunView[] = [];
+const EMPTY_SKILLS: SkillView[] = [];
+const EMPTY_META: Record<string, ChatSessionMeta> = {};
+const EMPTY_NOTIFICATIONS: AppNotification[] = [];
+const EMPTY_STATS: Stats = {
+  totalProjects: 0,
+  totalEntries: 0,
+  entriesLast7d: 0,
+  pendingProposals: 0,
+  securityEvents: 0,
+  installedAgents: 0,
+};
+
+export const useProjects = (): ProjectView[] =>
+  useMirror((state) => state.snapshot?.projects ?? EMPTY_PROJECTS);
+export const useAgents = (): DetectedAgent[] =>
+  useMirror((state) => state.snapshot?.agents ?? EMPTY_AGENTS);
+export const useEntries = (): LedgerEntry[] =>
+  useMirror((state) => state.snapshot?.entries ?? EMPTY_ENTRIES);
+export const useProposals = (): ProposalView[] =>
+  useMirror((state) => state.snapshot?.proposals ?? EMPTY_PROPOSALS);
+export const useTodos = (): TodoView[] =>
+  useMirror((state) => state.snapshot?.todos ?? EMPTY_TODOS);
+export const useProjectUsage = (): ProjectUsage[] =>
+  useMirror((state) => state.snapshot?.usage ?? EMPTY_USAGE);
+export const useTiming = (): ProjectTiming[] =>
+  useMirror((state) => state.snapshot?.timing ?? EMPTY_TIMING);
+export const useChatRuns = (): ChatRunView[] =>
+  useMirror((state) => state.snapshot?.chatRuns ?? EMPTY_RUNS);
+export const useChatRevision = (): number | undefined =>
+  useMirror((state) => state.snapshot?.chatRevision);
+export const useSkills = (): SkillView[] =>
+  useMirror((state) => state.snapshot?.skills ?? EMPTY_SKILLS);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
