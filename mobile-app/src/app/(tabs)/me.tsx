@@ -7,24 +7,26 @@ import { Text } from '../../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Btn, Card, Chip, Divider, Screen, Sheet, useToast } from '../../components/ui';
 import { ConversationsButton } from '../../components/ConversationsDrawer';
-import { useApp, type HostProfile } from '../../lib/store';
+import {
+  useActions,
+  useActiveHostId,
+  useAppSelector,
+  useHosts,
+  usePalette,
+  useStats,
+  type HostProfile,
+} from '../../lib/store';
 import { radius, space } from '../../lib/theme';
 
 export default function MeScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const {
-    snapshot,
-    palette,
-    online,
-    syncing,
-    refresh,
-    hosts,
-    activeHostId,
-    switchHost,
-    updateHost,
-    removeHost,
-  } = useApp();
+  const palette = usePalette();
+  const online = useAppSelector((state) => state.sync.online);
+  const hosts = useHosts();
+  const activeHostId = useActiveHostId();
+  const stats = useStats();
+  const { refresh, switchHost, updateHost, removeHost } = useActions();
   const { show } = useToast();
   const [editing, setEditing] = useState<HostProfile | null>(null);
   const [address, setAddress] = useState('');
@@ -65,7 +67,7 @@ export default function MeScreen() {
   };
 
   return (
-    <Screen refreshing={syncing} onRefresh={() => refresh()}>
+    <Screen onRefresh={() => refresh()}>
       <View style={{ paddingTop: insets.top + 14 }}>
         <View style={styles.titleRow}>
           <View style={{ flex: 1 }}>
@@ -206,10 +208,10 @@ export default function MeScreen() {
 
         <Text style={[styles.group, { color: palette.text }]}>工作台数据</Text>
         <View style={styles.dataGrid}>
-          <DataCell label="项目" value={String(snapshot?.stats.totalProjects ?? 0)} />
-          <DataCell label="记录" value={String(snapshot?.stats.totalEntries ?? 0)} />
-          <DataCell label="已装 Agent" value={String(snapshot?.stats.installedAgents ?? 0)} />
-          <DataCell label="待审批" value={String(snapshot?.stats.pendingProposals ?? 0)} />
+          <DataCell label="项目" value={String(stats.totalProjects)} />
+          <DataCell label="记录" value={String(stats.totalEntries)} />
+          <DataCell label="已装 Agent" value={String(stats.installedAgents)} />
+          <DataCell label="待审批" value={String(stats.pendingProposals)} />
         </View>
 
         <Text style={[styles.footer, { color: palette.faint }]}>
@@ -218,6 +220,7 @@ export default function MeScreen() {
           {'\n'}账本、密钥与人设都留在电脑
         </Text>
 
+        {editing ? (
         <Sheet visible={!!editing} onClose={() => setEditing(null)} title="电脑信息">
           <Text style={{ color: palette.muted, fontSize: 11.5, lineHeight: 17 }}>
             名称只影响这台手机上的显示，可以改成好认的名字。
@@ -266,6 +269,7 @@ export default function MeScreen() {
           />
           <Btn title="保存" onPress={() => void saveAddress()} disabled={!address.trim()} />
         </Sheet>
+        ) : null}
       </View>
     </Screen>
   );
@@ -282,7 +286,7 @@ function MenuRow({
   hint: string;
   onPress: () => void;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   return (
     <Pressable
       onPress={onPress}
@@ -303,7 +307,7 @@ function MenuRow({
 }
 
 function DataCell({ label, value }: { label: string; value: string }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   return (
     <View style={[styles.dataCell, { backgroundColor: palette.surface, borderColor: palette.border }]}>
       <Text style={[styles.dataValue, { color: palette.text }]}>{value}</Text>

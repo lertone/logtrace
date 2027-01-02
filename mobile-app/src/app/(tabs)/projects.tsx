@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { memo, useCallback, useMemo, useState } from 'react';
+import { FlatList, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import { Text } from '../../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -11,13 +11,19 @@ import {
   EmptyState,
   Field,
   Loading,
-  Screen,
   useDetail,
 } from '../../components/ui';
 import { fmtTokens, shortPath, timeAgo } from '../../lib/format';
 import { ConversationsButton } from '../../components/ConversationsDrawer';
-import { useApp } from '../../lib/store';
-import { radius, space } from '../../lib/theme';
+import {
+  useActions,
+  useAppSelector,
+  useChatRecent,
+  usePalette,
+  useProjects,
+} from '../../lib/store';
+import type { ProjectView } from '../../lib/types';
+import { radius } from '../../lib/theme';
 
 const FILTERS = ['全部', 'Git', '未提交', '有审批'] as const;
 type Filter = (typeof FILTERS)[number];
@@ -25,15 +31,19 @@ type Filter = (typeof FILTERS)[number];
 export default function ProjectsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { snapshot, palette, syncing, refresh, chatRecent } = useApp();
+  const projects = useProjects();
+  const palette = usePalette();
+  const chatRecent = useChatRecent();
+  const syncing = useAppSelector((state) => state.sync.syncing);
+  const hasSnapshot = useAppSelector((state) => state.snapshot !== null);
+  const { refresh } = useActions();
   const { open: openDetail } = useDetail();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('全部');
 
-  const projects = useMemo(() => {
-    const list = snapshot?.projects ?? [];
+  const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
-    return list
+    return projects
       .filter((project) => {
         if (filter === 'Git' && !project.isGit) return false;
         if (filter === '未提交' && !project.dirty) return false;
@@ -45,7 +55,7 @@ export default function ProjectsScreen() {
       })
       .sort((a, b) => {
         // 刚聊过 Agent 的项目排到最前，其次才按账本最近活动时间。
-        const chatAt = (project: (typeof list)[number]) =>
+        const chatAt = (project: ProjectView) =>
           Math.max(
             chatRecent[project.name] || 0,
             chatRecent[project.id] || 0,
@@ -55,28 +65,33 @@ export default function ProjectsScreen() {
         if (diff !== 0) return diff;
         return (b.lastActivity || '').localeCompare(a.lastActivity || '');
       });
-  }, [snapshot?.projects, query, filter, chatRecent]);
+  }, [projects, query, filter, chatRecent]);
 
-  if (!snapshot) return <Loading label="正在同步项目…" />;
+  const openProject = useCallback(
+    (project: ProjectView) => {
+      router.push({ pathname: '/project/[id]', params: { id: project.id } });
+    },
+    [router],
+  );
+
+  const renderItem = useCallback(
+    ({ item }: { item: ProjectView }) => (
+      <ProjectRow project={item} onOpen={openProject} onDetail={openDetail} />
+    ),
+    [openProject, openDetail],
+  );
+
+  if (!hasSnapshot) return <Loading label="正在同步项目…" />;
 
   return (
-    <Screen
-      refreshing={syncing}
-      onRefresh={() => refresh()}
-      stickyHeaderIndices={[0]}
-    >
-      <View
-        style={[
-          styles.stickyHead,
-          { backgroundColor: palette.bg, paddingTop: insets.top + 14 },
-        ]}
-      >
+    <View style={[styles.page, { backgroundColor: palette.bg }]}>
+      <View style={[styles.stickyHead, { paddingTop: insets.top + 14 }]}>
         <View style={styles.titleRow}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.eyebrow, { color: palette.muted }]}>PROJECTS</Text>
             <Text style={[styles.title, { color: palette.text }]}>项目</Text>
             <Text style={[styles.subtitle, { color: palette.muted }]}>
-              {snapshot.projects.length} 个已登记项目 · 点开看详情与账本
+              {projects.length} 个已登记项目 · 点开看详情与账本
             </Text>
           </View>
           <ConversationsButton />
