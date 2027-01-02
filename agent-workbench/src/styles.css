@@ -11054,6 +11054,11 @@ body.widget-body::before {
   padding-bottom: calc(64px + var(--ws-dock-panel-h, 0px));
   transition: padding-bottom 0.18s ease;
 }
+/* 视口较矮或停靠面板展开时，导航区自身滚动，审批/记忆等入口始终可达。 */
+.sidebar-nav {
+  max-height: 100%;
+  overscroll-behavior: contain;
+}
 .ws-dock {
   position: fixed;
   left: 10px;
@@ -11129,7 +11134,9 @@ body.widget-body::before {
 .ws-dock-panel {
   display: flex;
   flex-direction: column;
-  max-height: min(50vh, 430px);
+  /* 高度上限随视口收缩：对话列表再多也只在这个面板内滚动，绝不把上面的
+     侧栏导航（审批 / 记忆 / 技能等入口）挤出屏幕。 */
+  max-height: min(44vh, 380px);
   border-radius: 14px;
   border: 1px solid var(--border-strong);
   background: var(--bg-elev);
@@ -11179,7 +11186,10 @@ body.widget-body::before {
   color: var(--text);
 }
 .ws-dock-list {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -12566,6 +12576,7 @@ body.widget-body::before {
   font-size: 16px;
   font-weight: 700;
   color: var(--text);
+  font-variant-numeric: tabular-nums;
 }
 .ul-stat > span:last-child {
   font-size: 10.5px;
@@ -12776,8 +12787,8 @@ body.widget-body::before {
   text-transform: uppercase;
 }
 .ul-row-agent { grid-template-columns: minmax(0, 1.4fr) 72px minmax(0, 1.1fr) 78px 72px; }
-.ul-row-model { grid-template-columns: minmax(0, 1.5fr) 76px 64px minmax(0, 1fr) 40px; }
-.ul-row-project { grid-template-columns: minmax(0, 1.1fr) 64px minmax(0, 1.8fr) 82px 70px 92px; }
+.ul-row-model { grid-template-columns: minmax(0, 1.5fr) 76px 64px minmax(0, 1fr) 70px 40px; }
+.ul-row-project { grid-template-columns: minmax(0, 1.1fr) 64px minmax(0, 1.8fr) 82px 70px 70px 92px; }
 .ul-row-session { grid-template-columns: minmax(0, 1.9fr) minmax(0, 0.95fr) minmax(0, 0.9fr) 112px 66px 88px; }
 .ul-row-call { grid-template-columns: 84px 96px minmax(0, 0.95fr) minmax(0, 1fr) 80px 64px 54px; }
 .ul-num {
@@ -12961,7 +12972,7 @@ body.widget-body::before {
   .ul-two { grid-template-columns: 1fr; }
 }
 @media (max-width: 860px) {
-  .ul-row-project,
+  .ul-row-project { grid-template-columns: minmax(0, 1.4fr) 64px minmax(0, 1fr) 72px; }
   .ul-row-session,
   .ul-row-call { grid-template-columns: minmax(0, 1.4fr) 70px minmax(0, 1fr) 76px; }
   .ul-row-project > :nth-child(n + 5),
