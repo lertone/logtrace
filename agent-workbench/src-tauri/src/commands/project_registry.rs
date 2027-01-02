@@ -1,20 +1,25 @@
 use super::*;
 
+/// 登记项目。默认只写账本目录里的项目记录，不改动项目内的任何文件：
+/// Git 钩子与记账契约都必须由用户在登记界面显式勾选后才写入。此前版本
+/// 静默安装 pre-commit/pre-push 钩子，导致用户终端里的提交和推送被直接拦截。
 #[tauri::command]
-pub fn add_project(path: String) -> Result<Project, String> {
+pub fn add_project(
+    path: String,
+    install_guard: Option<bool>,
+    inject_contract: Option<bool>,
+) -> Result<Project, String> {
     crate::permissions::require(crate::permissions::Capability::Manage)?;
     let mut project = projects::add_project(&path)?;
-    // 自动把两层检查装进 Git：Agent 执行 git commit 时 pre-commit 钩子会自动扫描，
-    // 不需要 Agent 或用户记得手动点“扫描”。用户手动关过守卫的项目保持关闭。
-    if git_guard::is_git(&project.path)
+    // 已安装的旧钩子：未勾选时不动它（不替用户卸载，保持可预期）。
+    if install_guard.unwrap_or(false)
+        && git_guard::is_git(&project.path)
         && !project.guard_disabled
         && !projects::is_container_blocked(&project)
     {
         let _ = security::install_precommit_hook(&project);
     }
-    // 新项目默认就带记账契约，省掉用户再点一次「注入」。优先使用项目里已经
-    // 出现过的 Agent，无法判断时写入通用 AGENTS.md；失败不阻塞登记。
-    if !projects::is_container_blocked(&project) {
+    if inject_contract.unwrap_or(false) && !projects::is_container_blocked(&project) {
         let mut ids = detection::project_hints(&project.path);
         if ids.is_empty() {
             ids.push("__universal__".to_string());

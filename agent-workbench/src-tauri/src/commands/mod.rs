@@ -1070,18 +1070,27 @@ pub fn remote_relay_status() -> crate::relay_remote::RemoteRelayStatus {
     crate::relay_remote::status()
 }
 
-/// 改完中继域名后立即重连，不用重启应用。
+/// 改完中继域名后立即重连，不用重启应用。这是一个显式动作：同时打开
+/// 「公共中继」开关并落盘，之后启动才会自动连接。
 #[tauri::command]
 pub fn remote_relay_restart() -> Result<crate::relay_remote::RemoteRelayStatus, String> {
     crate::relay_remote::stop();
-    let config = ledger::load_config();
+    let mut config = ledger::load_config();
     let custom = config.relay_remote_base.trim();
     let base = if custom.is_empty() {
         crate::DEFAULT_RELAY_BASE.to_string()
     } else {
         custom.trim_end_matches('/').to_string()
     };
-    if config.companion_enabled && !base.is_empty() {
+    if base.is_empty() {
+        return Ok(crate::relay_remote::status());
+    }
+    if !config.relay_remote_enabled {
+        config.relay_remote_enabled = true;
+        let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+        fs::write(paths::config_file(), json).map_err(|e| format!("保存配置失败：{e}"))?;
+    }
+    if config.companion_enabled {
         let url = crate::relay_remote::ensure_room(&base)?;
         crate::relay_remote::start(&url)?;
     }
@@ -4050,11 +4059,11 @@ fn manager_execute(
         }
         "create_project" => {
             let path = manager_arg(args, "path").ok_or("缺少项目目录 path")?;
-            // Reuse the desktop command so the AI-created project also gets the
-            // default contract and pre-commit guard.
-            let project = add_project(path)?;
+            // 只登记到账本，不改动项目内的 Git 钩子与指令文件；用户要注入时
+            // 再由 AI 助手单独调用注入动作。
+            let project = add_project(path, Some(false), Some(false))?;
             Ok(format!(
-                "已登记项目「{}」（{}），并已自动注入默认契约",
+                "已登记项目「{}」（{}），未改动项目内文件；需要时可手动注入契约或安装 Git 守卫",
                 project.name, project.id
             ))
         }
