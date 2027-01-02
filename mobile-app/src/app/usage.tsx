@@ -296,14 +296,68 @@ export default function UsageScreen() {
   const [loading, setLoading] = useState(() => readUsageCacheSync() === null);
   const [rangeDays, setRangeDays] = useState(30);
   const [chartOpen, setChartOpen] = useState(false);
+  const entryRef = useRef(entry);
+  entryRef.current = entry;
+
+  const load = useCallback(
+    async (force = false) => {
+      if (!api) {
+        setLoading(false);
+        return;
+      }
+      try {
+        // 带上本地版本号：账本没变时服务端返回 204，不用重新下载解密整份账本。
+        const result = await api.usage(force ? undefined : entryRef.current?.version || undefined);
+        if (result?.ledger) {
+          const next = { version: result.version, ledger: result.ledger, savedAt: Date.now() };
+          setEntry(next);
+          void writeUsageCache(next);
+        }
+      } catch {
+        // 旧版桌面端没有独立用量接口或当前离线：保留本地缓存，必要时退回快照里的 usageLedger。
+      } finally {
+        setLoading(false);
+      }
+    },
+    [api],
+  );
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      if (!readUsageCacheSync()) {
+        const cached = await readUsageCache();
+        if (alive && cached) {
+          setEntry(cached);
+          setLoading(false);
+        }
+      }
+      if (alive) await load(false);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [load]);
+
+  const ledger = entry?.ledger ?? snapshotLedger;
   const daily = useMemo(() => (ledger?.daily ?? []).slice(-rangeDays), [ledger, rangeDays]);
   const dailyMax = useMemo(() => Math.max(1, ...daily.map((row) => row.tokens)), [daily]);
+  const rows = useMemo(() => buildRows(ledger, daily, dailyMax), [ledger, daily, dailyMax]);
+  const onOpenChart = useCallback(() => setChartOpen(true), []);
+  const renderRow = useCallback(
+    ({ item }: { item: UsageRow }) => <UsageRowView row={item} onOpenChart={onOpenChart} />,
+    [onOpenChart],
+  );
+  const onRefresh = useCallback(() => {
+    void refresh();
+    void load(true);
+  }, [load, refresh]);
 
-  if (!snapshot) return <Loading label="正在同步用量…" />;
+  if (loading && !ledger) return <Loading label="正在同步用量…" />;
 
   if (!ledger || (ledger.totalTokens === 0 && ledger.totalSessions === 0 && ledger.totalCalls === 0)) {
     return (
-      <Screen scroll={false} refreshing={syncing} onRefresh={() => refresh()}>
+      <Screen scroll={false}>
         <EmptyState
           title="还没有用量数据"
           hint="在电脑上跑一次 Agent 对话或让请求经过本地网关后，这里会汇总各来源的 token 与耗时。"
@@ -314,12 +368,52 @@ export default function UsageScreen() {
   }
 
   return (
-    <Screen scroll={false} refreshing={syncing} onRefresh={() => refresh()}>
-      <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={{ paddingTop: 10, paddingBottom: 36, gap: 14 }}
+    <Screen scroll={false}>
+      <FlatList
+        data={rows}
+        keyExtractor={(item) => item.key}
+        renderItem={renderRow}
+        contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
-      >
+        initialNumToRender={8}
+        maxToRenderPerBatch={6}
+        windowSize={5}
+        refreshControl={
+          <RefreshControl
+            refreshing={Boolean(syncing)}
+            onRefresh={onRefresh}
+            tintColor={palette.muted}
+            colors={[palette.accent]}
+          />
+        }
+      />
+      {chartOpen ? (
+        <UsageChartModal
+          visible={chartOpen}
+          models={ledger.models}
+          days={daily}
+          rangeDays={rangeDays}
+          onRange={setRangeDays}
+          onClose={() => setChartOpen(false)}
+          palette={palette}
+        />
+      ) : null}
+    </Screen>
+  );
+}
+
+const UsageRowView = memo(function UsageRowView({
+  row,
+  onOpenChart,
+}: {
+  row: UsageRow;
+  onOpenChart: () => void;
+}) {
+  const palette = usePalette();
+  switch (row.type) {
+    case 'summary': {
+      const { ledger } = row;
+      return (
         <Card style={{ gap: 8 }}>
           <Text style={{ color: palette.faint, fontSize: 9.5, fontWeight: '700', letterSpacing: 1.2 }}>
             TOKEN 总量（实测 + 估算）
