@@ -880,7 +880,9 @@ fn copilot_native_calls(
             let pick = |key: &str| usage.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
             let input = pick("inputTokens");
             let output = pick("outputTokens");
-            let tokens = input + output;
+            let cache_read = pick("cacheReadTokens");
+            let cache_write = pick("cacheWriteTokens");
+            let tokens = unified_tokens(input, output, cache_read, cache_write);
             if tokens <= 0 {
                 continue;
             }
@@ -984,8 +986,8 @@ fn claude_native_calls(
             let output = pick("output_tokens");
             let cache_write = pick("cache_creation_input_tokens");
             let cache_read = pick("cache_read_input_tokens");
-            // 与现有 claude_total_tokens 口径一致：缓存命中不计入新消耗，缓存写入计入。
-            let tokens = input + output + cache_write;
+            // 统一口径：总量 = 输入 + 输出 + 缓存读 + 缓存写（与 Codex 一致）。
+            let tokens = unified_tokens(input, output, cache_read, cache_write);
             if tokens <= 0 {
                 continue;
             }
@@ -1117,6 +1119,7 @@ fn qwen_native_calls() -> HashMap<String, Vec<LedgerCall>> {
             let pick = |key: &str| value.get(key).and_then(|v| v.as_i64()).unwrap_or(0);
             let input = pick("inputTokens");
             let output = pick("outputTokens");
+            let cache_read = pick("cachedTokens");
             let tokens = pick("totalTokens").max(input + output);
             if tokens <= 0 {
                 continue;
@@ -1147,7 +1150,7 @@ fn qwen_native_calls() -> HashMap<String, Vec<LedgerCall>> {
                 model,
                 input,
                 output,
-                pick("cachedTokens"),
+                cache_read,
                 0,
                 tokens,
                 &session_id,
@@ -1211,7 +1214,7 @@ fn kimi_native_calls(
             let output = pick("output");
             let cache_write = pick("inputCacheCreation");
             let cache_read = pick("inputCacheRead");
-            let tokens = input + output + cache_write;
+            let tokens = unified_tokens(input, output, cache_read, cache_write);
             if tokens <= 0 {
                 continue;
             }
@@ -2313,7 +2316,8 @@ mod tests {
         assert_eq!(calls[0].input, 1200);
         assert_eq!(calls[0].output, 30);
         assert_eq!(calls[0].cache_read, 400);
-        assert_eq!(calls[0].tokens, 1240);
+        // 统一口径：inputOther + output + inputCacheRead + inputCacheCreation
+        assert_eq!(calls[0].tokens, 1640);
         assert!(calls[0].observed);
     }
 
