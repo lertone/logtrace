@@ -258,15 +258,49 @@ export default function TodosScreen() {
   if (!hasSnapshot) return <Loading label="正在同步待办…" />;
 
   return (
-    <>
-      <Screen refreshing={syncing} onRefresh={() => refresh()}>
-        <View style={{ paddingTop: insets.top + 14 }}>
-          <View style={styles.titleRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.eyebrow, { color: palette.muted }]}>TODOS</Text>
-              <Text style={[styles.title, { color: palette.text }]}>待办</Text>
-              <Text style={[styles.subtitle, { color: palette.muted }]}>
-                {counts.doing} 进行中 · {counts.open} 未开始 · {counts.done} 已完成
+    <View style={[styles.page, { backgroundColor: palette.bg }]}>
+      <View style={[styles.head, { paddingTop: insets.top + 14 }]}>
+        <View style={styles.titleRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.eyebrow, { color: palette.muted }]}>TODOS</Text>
+            <Text style={[styles.title, { color: palette.text }]}>待办</Text>
+            <Text style={[styles.subtitle, { color: palette.muted }]}>
+              {counts.doing} 进行中 · {counts.open} 未开始 · {counts.done} 已完成
+            </Text>
+          </View>
+          <ConversationsButton />
+        </View>
+        {!online && pending.length > 0 ? (
+          <Text style={{ color: palette.warn, fontSize: 10.5, marginTop: 6 }}>
+            离线保存了 {pending.length} 条，联网后自动同步
+          </Text>
+        ) : null}
+
+        <View style={styles.agentBar}>
+          <Text style={[styles.agentBarLabel, { color: palette.faint }]}>执行 Agent</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 6, paddingRight: 8 }}
+          >
+            <Pressable
+              onPress={() => setAgentId('')}
+              style={[
+                styles.agentChip,
+                {
+                  backgroundColor: agentId ? palette.surface : palette.accent,
+                  borderColor: agentId ? palette.border : palette.accent,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: agentId ? palette.muted : palette.accentText,
+                  fontSize: 10.5,
+                  fontWeight: '600',
+                }}
+              >
+                自动选择
               </Text>
             </View>
             <ConversationsButton />
