@@ -537,18 +537,78 @@ export default function OverviewScreen() {
   );
 }
 
-function BrandHeader({
-  online,
-  syncing,
-  lastSync,
-  unread,
+const NoteRow = memo(function NoteRow({
+  note,
+  done,
+  busy,
+  onToggle,
+  onRemove,
+  onOpen,
 }: {
-  online: boolean;
-  syncing: boolean;
-  lastSync: number | null;
-  unread: number;
+  note: LedgerEntry;
+  done: boolean;
+  busy: boolean;
+  onToggle: (note: LedgerEntry, nextDone: boolean) => void;
+  onRemove: (note: LedgerEntry) => void;
+  onOpen: (note: LedgerEntry) => void;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
+  const accent = noteColor(note.id);
+  return (
+    <View
+      style={[
+        styles.noteItem,
+        {
+          backgroundColor: palette.surface2,
+          borderColor: done ? palette.border : `${accent}55`,
+        },
+      ]}
+    >
+      <View style={[styles.noteAccent, { backgroundColor: accent }]} />
+      <Pressable
+        onPress={() => onToggle(note, !done)}
+        disabled={busy}
+        hitSlop={8}
+        accessibilityLabel="完成这条速记"
+        style={[
+          styles.noteCheck,
+          { borderColor: done ? palette.ok : accent },
+          done && { backgroundColor: palette.ok },
+        ]}
+      >
+        {done ? <Ionicons name="checkmark" size={12} color={palette.accentText} /> : null}
+      </Pressable>
+      <Pressable style={{ flex: 1, gap: 4 }} onPress={() => onOpen(note)}>
+        <Text
+          style={[
+            styles.noteText,
+            { color: done ? palette.faint : palette.text },
+            done && { textDecorationLine: 'line-through' },
+          ]}
+          numberOfLines={4}
+        >
+          {note.summary || note.message || note.content || '速记'}
+        </Text>
+        <Text style={[styles.noteTime, { color: palette.faint }]}>
+          {timeAgo(note.timestamp)} · 点开查看 / 编辑
+        </Text>
+      </Pressable>
+      <Pressable
+        onPress={() => onRemove(note)}
+        disabled={busy}
+        hitSlop={10}
+        accessibilityLabel="删除这条速记"
+        style={{ opacity: busy ? 0.4 : 1, padding: 2 }}
+      >
+        <Ionicons name="trash-outline" size={15} color={palette.faint} />
+      </Pressable>
+    </View>
+  );
+});
+
+function BrandHeader({ unread }: { unread: number }) {
+  const palette = usePalette();
+  const { online, syncing, lastSync } = useSyncStatus();
   const router = useRouter();
   return (
     <View style={styles.brandRow}>
@@ -625,16 +685,6 @@ const styles = StyleSheet.create({
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   subtitle: { fontSize: 12, marginTop: 5, lineHeight: 18 },
   statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 16 },
-  link: { fontSize: 11.5, fontWeight: '600' },
-  projectTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  projectName: { fontSize: 14, fontWeight: '700', flex: 1 },
-  projectPath: { fontSize: 10.5 },
-  projectMeta: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginTop: 2 },
-  projectSummary: { fontSize: 11.5, lineHeight: 16, marginTop: 4 },
-  todoRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11 },
-  todoDot: { width: 7, height: 7, borderRadius: 4 },
-  todoText: { fontSize: 12.5, fontWeight: '500', lineHeight: 17 },
-  todoMeta: { fontSize: 10.5 },
   updateBanner: {
     marginTop: 12,
     flexDirection: 'row',
@@ -728,5 +778,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginTop: 2,
     marginLeft: 2,
+  },
+  moreNotes: {
+    marginTop: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    alignItems: 'center',
+    paddingVertical: 10,
   },
 });
