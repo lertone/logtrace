@@ -206,8 +206,16 @@ export function Overview({
   const tasks = useMemo(() => todoIndex(snapshot.todos), [snapshot.todos]);
   const counts = useMemo(() => {
     const result = new Map<string, ReturnType<typeof tasks.get>>();
+    // 同名项目只在名字唯一时才允许按名字回查，否则会把同名项目的
+    // 待处理数合并到两张卡片上。
+    const nameCounts = new Map<string, number>();
     for (const project of snapshot.projects) {
-      result.set(project.id, tasks.get(project.name) ?? (project.alias ? tasks.get(project.alias) : undefined));
+      nameCounts.set(project.name, (nameCounts.get(project.name) ?? 0) + 1);
+    }
+    for (const project of snapshot.projects) {
+      const uniqueName = nameCounts.get(project.name) === 1 ? tasks.get(project.name) : undefined;
+      const aliasMatch = project.alias && nameCounts.get(project.alias) === 1 ? tasks.get(project.alias) : undefined;
+      result.set(project.id, tasks.get(project.id) ?? uniqueName ?? aliasMatch);
     }
     return result;
   }, [tasks, snapshot.projects]);

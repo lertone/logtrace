@@ -10,7 +10,7 @@ import {
   YAxis,
 } from "recharts";
 import { Clock3, Coins, FolderOpen } from "lucide-react";
-import type { ProjectUsage, Snapshot, UsageReport } from "../lib/types";
+import type { CostGroup, ProjectUsage, Snapshot, UsageReport } from "../lib/types";
 import { api, errText } from "../lib/api";
 import { useDialog } from "../components/Dialog";
 import { CostPanel } from "../components/CostPanel";
@@ -93,6 +93,9 @@ export function Usage({
   const [report, setReport] = useState<UsageReport | null>(null);
   const [reportError, setReportError] = useState("");
   const [retry, setRetry] = useState(0);
+  // 单价编辑器需要看到「全部模型」，不能只看当前筛选范围：
+  // 否则默认近 90 天或打开供应商/模型筛选后，范围外的模型永远补不了单价。
+  const [allCostGroups, setAllCostGroups] = useState<CostGroup[]>([]);
   // 调用明细可能上千条，默认折叠；否则会把「按项目」等真正要看的模块顶到很下面。
   const [showCalls, setShowCalls] = useState(false);
 
@@ -115,6 +118,22 @@ export function Usage({
       alive = false;
     };
   }, [rangeDays, providerFilter, modelFilter, snapshot.usage, retry]);
+
+  // 单独取一份不带筛选、覆盖全部时间的成本分组，只给单价编辑器用。
+  useEffect(() => {
+    let alive = true;
+    api
+      .usageReport(0, "", "")
+      .then((next) => {
+        if (alive) setAllCostGroups(next.costs);
+      })
+      .catch(() => {
+        if (alive) setAllCostGroups([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [snapshot.usage, retry]);
 
   const usage = report?.projects ?? [];
   const gatewayCalls = snapshot.gatewayCalls ?? [];
@@ -420,7 +439,7 @@ export function Usage({
             </span>
           )}
         </div>
-        {report ? <CostPanel report={report} projects={snapshot.projects} /> : reportError ? (
+        {report ? <CostPanel report={report} projects={snapshot.projects} allGroups={allCostGroups} /> : reportError ? (
           <div className="error-banner" role="alert">无法读取用量：{reportError}
             <button className="btn sm" onClick={() => setRetry(value => value + 1)}>重试</button>
           </div>

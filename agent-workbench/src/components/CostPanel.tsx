@@ -70,16 +70,22 @@ function PriceEditor({ prices, groups, onSave, onClose }: {
           onChange={event => change(key, { ...rate, includesRead: event.target.checked })} /> 输入 Token 已含缓存读取量，计价前先扣除</label>
       </section>;
     })}
-    <p className="muted small">按当前筛选中的模型设置。输入和输出都需填价；用到缓存时还需对应缓存单价。免费项填 0。</p>
+    <p className="muted small">列出全部时间范围内的模型（不受上方筛选影响）。输入和输出都需填价；用到缓存时还需对应缓存单价。免费项填 0。</p>
   </Modal>;
 }
 
-export function CostPanel({ report, projects }: { report: UsageReport; projects: ProjectView[] }) {
+export function CostPanel({ report, projects, allGroups }: {
+  report: UsageReport; projects: ProjectView[];
+  /** 未按时间/供应商/模型筛选的完整分组，用于单价编辑器的模型列表。 */
+  allGroups?: CostGroup[];
+}) {
   const [prices, setPrices] = useState(loadPrices);
   const [editing, setEditing] = useState(false);
   const [dimension, setDimension] = useState<Dimension>("project");
   const [expanded, setExpanded] = useState(false);
   const groups = report.costs;
+  // 单价编辑器要能补「任何范围外」的模型，所以优先用未筛选的完整分组。
+  const editableGroups = allGroups?.length ? allGroups : groups;
   const { currency } = prices;
   const summary = useMemo(() => costSummary(groups, prices[currency], dimension), [groups, prices, currency, dimension]);
   const { rows, total, priced, missing, unmetered } = summary;
@@ -101,7 +107,7 @@ export function CostPanel({ report, projects }: { report: UsageReport; projects:
         <div className="usage-range-tabs">{dimensions.map(([key, label]) => <button key={key}
           className={dimension === key ? "active" : ""} aria-pressed={dimension === key}
           onClick={() => { setDimension(key); setExpanded(false); }}>{label}</button>)}</div>
-        <button className="btn sm" disabled={!groups.some(hasModel)} onClick={() => setEditing(true)}>
+        <button className="btn sm" disabled={!editableGroups.some(hasModel)} onClick={() => setEditing(true)}>
           <Settings2 size={13} /> 设置单价
         </button>
       </div>
@@ -118,7 +124,7 @@ export function CostPanel({ report, projects }: { report: UsageReport; projects:
       })}
       {rows.length > 4 && <button className="btn ghost sm" onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : `展开全部 ${rows.length} 项`}</button>}
     </div>
-    {editing && <PriceEditor prices={prices} groups={groups} onClose={() => setEditing(false)}
+    {editing && <PriceEditor prices={prices} groups={editableGroups} onClose={() => setEditing(false)}
       onSave={next => { setPrices(next); setEditing(false); }} />}
   </section>;
 }

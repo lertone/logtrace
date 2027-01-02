@@ -161,7 +161,17 @@ pub(crate) fn build_snapshot() -> Result<Snapshot, String> {
     let agents = detection::detect_all_cached();
     let mut todos = todos::build(&entries_all);
     for todo in &mut todos {
-        if let Some(project) = projects_list.iter().find(|p| p.name == todo.project) {
+        // 待办在账本里只带项目名，同名项目无法区分归属：
+        // 只有名字唯一时才回填 project_id，让前端按 id 计数，不把两个项目合并。
+        let matches: Vec<&crate::models::Project> = projects_list
+            .iter()
+            .filter(|p| p.name == todo.project)
+            .collect();
+        if matches.len() == 1 {
+            let project = matches[0];
+            todo.executor_agent = project.executor_agent.clone();
+            todo.project_id = project.id.clone();
+        } else if let Some(project) = matches.first() {
             todo.executor_agent = project.executor_agent.clone();
         }
     }

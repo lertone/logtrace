@@ -472,6 +472,10 @@ impl Default for Config {
 pub struct TodoView {
     pub id: String,
     pub project: String,
+    /// 项目唯一 id。待办在账本里只存项目名，同名项目会撞名；
+    /// 前端按 id 计数，避免把两个项目的待处理数合并成一个。
+    #[serde(default)]
+    pub project_id: String,
     pub content: String,
     #[serde(default)]
     pub attachments: Vec<Attachment>,

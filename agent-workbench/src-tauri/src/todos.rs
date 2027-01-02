@@ -43,6 +43,7 @@ pub fn build(entries: &[LedgerEntry]) -> Vec<TodoView> {
             todos.push(TodoView {
                 id: entry.id.clone(),
                 project: entry.project.clone(),
+                project_id: String::new(),
                 content: entry.summary.clone(),
                 attachments: entry.attachments.clone(),
                 status: "open".into(),

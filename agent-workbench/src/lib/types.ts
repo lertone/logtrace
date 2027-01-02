@@ -432,6 +432,8 @@ export interface AclStatus {
 export interface TodoView {
   id: string;
   project: string;
+  /** 项目唯一 id；同名项目靠它区分，缺省时退回 project。 */
+  projectId?: string;
   content: string;
   attachments?: Attachment[];
   status: "open" | "doing" | "done" | "failed";
