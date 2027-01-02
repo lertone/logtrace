@@ -1,5 +1,5 @@
 import { View } from 'react-native';
-import { useApp } from '../lib/store';
+import { usePalette } from '../lib/store';
 
 /**
  * The desktop brand mark: a rounded square with three ascending bars.
@@ -15,7 +15,7 @@ export function BrandMark({
   surface?: string;
   bars?: string;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   const unit = Math.round(size * 0.6);
   const barWidth = Math.max(2, Math.round(size * 0.09));
   const gap = Math.max(2, Math.round(size * 0.07));

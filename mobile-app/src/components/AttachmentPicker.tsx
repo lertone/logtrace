@@ -3,7 +3,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from './Text';
-import { useApp } from '../lib/store';
+import { useApi, useAppSelector, usePalette } from '../lib/store';
 import { uploadFileFromUri } from '../lib/file-transfer';
 
 export type PickedAttachment = { name: string; path: string };
@@ -23,7 +23,9 @@ export function AttachmentPicker({
   max?: number;
   label?: string;
 }) {
-  const { api, palette, online } = useApp();
+  const api = useApi();
+  const palette = usePalette();
+  const online = useAppSelector((state) => state.sync.online);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
