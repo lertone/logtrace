@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import type {
   AclStatus,
+  AgentAdapter,
   AppInfo,
   AppUpdate,
   AssistantStatus,
@@ -207,6 +208,7 @@ type SettingsGroupId =
   | "assistant"
   | "gateway"
   | "companion"
+  | "adapters"
   | "contract"
   | "github"
   | "security"
@@ -290,10 +292,27 @@ export function Settings({
   const [contractFor, setContractFor] = useState<string | null>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null);
   const [opsBusy, setOpsBusy] = useState("");
+  const [adapters, setAdapters] = useState<AgentAdapter[]>([]);
+  const [adapterForm, setAdapterForm] = useState({
+    agentId: "",
+    name: "",
+    vendor: "",
+    command: "",
+    args: "",
+  });
+  const [adapterBusy, setAdapterBusy] = useState(false);
   const [active, setActive] = useState<SettingsGroupId>("approval");
   const rootRef = useRef<HTMLDivElement>(null);
   const dialog = useDialog();
   const { refreshStatus: refreshAssistantStatus } = useAssistant();
+
+  const loadAdapters = async () => {
+    try {
+      setAdapters(await api.agentAdapters());
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
 
   const loadInfo = async () => {
     try {
@@ -346,6 +365,11 @@ export function Settings({
   // 切到「手机与配对」时立即补齐状态，不等延迟。
   useEffect(() => {
     if (active === "companion") loadCompanionStatus();
+  }, [active]);
+
+  // 切到「Agent 适配器」时加载三个适配器族（含自定义 ACP CLI）。
+  useEffect(() => {
+    if (active === "adapters") void loadAdapters();
   }, [active]);
 
   // Pairing is a state machine: the phone proves the QR secret in the
@@ -1143,6 +1167,18 @@ export function Settings({
         {
           text: companionBadgeText,
           tone: companion?.running ? "ok" : "muted",
+        },
+      ],
+    },
+    {
+      id: "adapters",
+      title: "Agent 适配器",
+      summary: "三个适配器族与自定义 ACP CLI（如 PI）",
+      icon: <Sparkles size={18} />,
+      badges: [
+        {
+          text: adapters.length > 0 ? `${adapters.length} 个适配器` : "加载中…",
+          tone: "muted",
         },
       ],
     },
