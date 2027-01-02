@@ -146,9 +146,9 @@ pub fn ensure_room(base: &str) -> Result<String, String> {
 /// 官方安装包通过 `LOGTRACE_RELAY_CA_B64` 写入自建公共中继的私有 CA，
 /// 公开仓库与源码里不保存服务器证书。
 ///
-/// 兜底：本机构建若漏注入该变量，仍可复用手机端仓库里已内置的同一份 CA
-/// （`mobile-app/android/app/src/main/res/raw/logtrace_ca.pem`），否则连接
-/// 自有服务器会一直报 TLS 握手失败。
+/// 兜底：本机构建若漏注入该变量，运行时再尝试读取工作区里 Android 预构建
+/// 生成的那份 CA（`mobile-app/android/.../logtrace_ca.pem`，不入库，不存在时
+/// 静默跳过），避免连接自有服务器时一直报 TLS 握手失败。
 fn embedded_ca_pem() -> Option<String> {
     if let Some(raw) = option_env!("LOGTRACE_RELAY_CA_B64") {
         let raw = raw.trim();
@@ -160,12 +160,33 @@ fn embedded_ca_pem() -> Option<String> {
             }
         }
     }
-    let bundled = include_str!("../../../mobile-app/android/app/src/main/res/raw/logtrace_ca.pem");
-    if bundled.contains("BEGIN CERTIFICATE") {
-        Some(bundled.to_string())
-    } else {
-        None
+    for candidate in [
+        std::env::var("LOGTRACE_RELAY_CA_FILE").ok(),
+        std::env::current_exe().ok().and_then(|exe| {
+            // 开发构建（target/debug 或 target/release）：向上找到仓库根目录。
+            exe.ancestors()
+                .find(|dir| dir.join("mobile-app").is_dir() || dir.join("agent-workbench").is_dir())
+                .map(|root| {
+                    root.join("mobile-app/android/app/src/main/res/raw/logtrace_ca.pem")
+                        .to_string_lossy()
+                        .into_owned()
+                })
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let path = candidate.trim();
+        if path.is_empty() {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if text.contains("BEGIN CERTIFICATE") {
+                return Some(text);
+            }
+        }
     }
+    None
 }
 
 fn add_pem_certs(roots: &mut rustls::RootCertStore, pem: &str) -> Result<(), String> {
