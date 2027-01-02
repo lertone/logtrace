@@ -775,7 +775,7 @@ export function Projects({
   const exportConversations = async (p: ProjectView) => {
     try {
       const path = await api.exportProjectConversations(p.id);
-      notify("ok", "已导出会话正文与账本附录，并打开导出目录");
+      notify("ok", "已导出项目记录（概况/提交/待办/改动/账本/会话），并打开导出目录");
       onOpenPath(path.replace(/[\\/][^\\/]+$/, ""));
     } catch (e) {
       notify("error", errText(e));
@@ -1269,7 +1269,7 @@ export function Projects({
                   <button
                     className="btn ghost sm"
                     onClick={() => exportConversations(p)}
-                    title="把该项目的本地 Agent 会话与账本整合成 Markdown"
+                    title="把该项目的概况、Git 提交、待办、工作区改动、账本事件与本地会话整合成 Markdown"
                   >
                     <MessageSquare size={12} /> 记录
                   </button>

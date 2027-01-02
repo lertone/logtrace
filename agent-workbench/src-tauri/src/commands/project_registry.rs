@@ -74,6 +74,8 @@ pub fn auto_commit_tick() -> usize {
 /// Aggregate locally readable sessions for one project into a Markdown file.
 /// Remote-only agents (Trae cloud chats, Doubao cloud history) contribute
 /// metadata only; the export states that explicitly instead of inventing text.
+/// 除了对话正文，还汇总项目概况、Git 提交、待办、工作区改动与账本事件，
+/// 这样对「对话不落本地」的 Agent（如 Trae CN）导出后也有可读内容。
 #[tauri::command]
 pub fn export_project_conversations(project_id: String) -> Result<String, String> {
     let project = projects::get_project(&project_id).ok_or("项目不存在")?;
@@ -93,42 +95,100 @@ pub fn export_project_conversations(project_id: String) -> Result<String, String
         project.alias.clone()
     };
     let mut text = format!(
-        "# {} · 对话整合\n\n导出时间：{}\n项目路径：{}\n\n本文件按会话导出本地可读的对话正文。只存在云端的 Agent 会明确标注，不会用账本日志冒充对话。\n\n## 会话（{} 条）\n\n",
+        "# {} · 项目记录\n\n导出时间：{}\n项目路径：{}\n\n",
         title,
         paths::now_iso(),
-        project.path,
-        sessions.len()
+        project.path
     );
-    if sessions.is_empty() {
-        text.push_str("没有找到可读的本地会话。Trae 云端会话与豆包云端聊天不会写入本地，只能看到元数据。\n\n");
+
+    // 1. 项目概况：备注、Agent、Git 状态。
+    text.push_str("## 项目概况\n\n");
+    if !project.note.trim().is_empty() {
+        text.push_str(&format!("- 备注：{}\n", project.note.replace('\n', " ")));
     }
-    let mut budget = 400_000usize;
-    for s in sessions.iter().take(30) {
-        text.push_str(&format!(
-            "## {} · {}\n\n- 更新时间：{}\n- 消息数：{}\n- Token：{}\n- 目录：{}\n\n",
-            s.agent, s.title, s.updated_at, s.message_count, s.tokens, s.cwd
-        ));
-        if budget == 0 {
-            text.push_str("> 导出内容已达上限，后续会话省略。\n\n");
-            break;
+    if !project.agents.is_empty() {
+        text.push_str(&format!("- 注入的 Agent：{}\n", project.agents.join("、")));
+    }
+    text.push_str(&format!("- 登记时间：{}\n", project.added_at));
+    let is_git = git_guard::is_git(&project.path);
+    if is_git {
+        let commits = git_guard::recent_commits(&project.path, 30);
+        text.push_str(&format!("- Git 提交（最近 {} 条）：\n\n", commits.len()));
+        for c in &commits {
+            text.push_str(&format!(
+                "  - {} · {} · {} · {}\n",
+                c.short, c.date, c.author, c.subject
+            ));
         }
-        let messages = crate::sessions::read_messages(s, 150);
-        if messages.is_empty() {
-            text.push_str("> 该 Agent 的对话正文不落本地（仅在云端，或本地只有工作区元数据）。\n\n");
-            continue;
+    } else {
+        text.push_str("- 不是 Git 仓库（没有提交历史）。\n");
+    }
+
+    // 2. 待办：状态、内容、更新时间。
+    let todos: Vec<_> = crate::todos::build(&entries)
+        .into_iter()
+        .filter(|t| t.project == project.name)
+        .collect();
+    text.push_str(&format!("\n## 待办（{} 条）\n\n", todos.len()));
+    if todos.is_empty() {
+        text.push_str("这个项目还没有待办。\n");
+    } else {
+        let label = |s: &str| match s {
+            "done" => "已完成",
+            "doing" => "进行中",
+            "failed" => "失败",
+            _ => "待处理",
+        };
+        for t in &todos {
+            text.push_str(&format!(
+                "- [{}] {}（{}，更新于 {}）\n",
+                label(&t.status),
+                t.content.replace('\n', " "),
+                t.id,
+                t.updated_at
+            ));
         }
-        for message in messages {
-            if budget == 0 {
-                text.push_str("> 导出内容已达上限，后续消息省略。\n\n");
-                break;
+    }
+
+    // 3. 工作区改动：按文件汇总，避免逐条列出上千条 watcher 记录。
+    let mut changes: std::collections::BTreeMap<String, (usize, String, String)> =
+        std::collections::BTreeMap::new();
+    let mut change_total = 0usize;
+    for e in entries
+        .iter()
+        .filter(|e| e.project == project.name && e.kind == "workspace_change")
+    {
+        change_total += 1;
+        let files: Vec<String> = if e.files_touched.is_empty() {
+            vec!["（未知文件）".to_string()]
+        } else {
+            e.files_touched.clone()
+        };
+        for f in files {
+            let slot = changes.entry(f).or_insert_with(|| (0, e.timestamp.clone(), e.timestamp.clone()));
+            slot.0 += 1;
+            if e.timestamp < slot.1 {
+                slot.1 = e.timestamp.clone();
             }
-            let body: String = message.text.chars().take(budget).collect();
-            budget = budget.saturating_sub(body.chars().count());
-            let label = if message.role == "user" { "用户" } else { "AI" };
-            text.push_str(&format!("**{}**\n\n{}\n\n---\n\n", label, body));
+            if e.timestamp > slot.2 {
+                slot.2 = e.timestamp.clone();
+            }
         }
     }
-    text.push_str("## 附录：账本事件（最近 40 条）\n\n");
+    text.push_str(&format!("\n## 工作区改动（{} 次，涉及 {} 个文件）\n\n", change_total, changes.len()));
+    if changes.is_empty() {
+        text.push_str("还没有记录到文件改动。\n");
+    } else {
+        for (file, (count, first, last)) in &changes {
+            text.push_str(&format!(
+                "- {} · {} 次 · 首次 {} · 最近 {}\n",
+                file, count, first, last
+            ));
+        }
+    }
+
+    // 4. 账本事件：对话/备注/提交等有语义的记录（不含高频 watcher 事件）。
+    text.push_str("\n## 账本事件（最近 40 条）\n\n");
     let skipped = [
         "injection",
         "workspace_change",
@@ -155,6 +215,38 @@ pub fn export_project_conversations(project_id: String) -> Result<String, String
     }
     if count == 0 {
         text.push_str("暂无账本记录。\n");
+    }
+
+    // 5. 会话正文：只导出本地可读的；云端会话明确标注。
+    text.push_str(&format!("\n## 会话正文（{} 条）\n\n", sessions.len()));
+    if sessions.is_empty() {
+        text.push_str("没有找到可读的本地会话。Trae 云端会话与豆包云端聊天不会写入本地，只能看到元数据。\n\n");
+    }
+    let mut budget = 400_000usize;
+    for s in sessions.iter().take(30) {
+        text.push_str(&format!(
+            "### {} · {}\n\n- 更新时间：{}\n- 消息数：{}\n- Token：{}\n- 目录：{}\n\n",
+            s.agent, s.title, s.updated_at, s.message_count, s.tokens, s.cwd
+        ));
+        if budget == 0 {
+            text.push_str("> 导出内容已达上限，后续会话省略。\n\n");
+            break;
+        }
+        let messages = crate::sessions::read_messages(s, 150);
+        if messages.is_empty() {
+            text.push_str("> 该 Agent 的对话正文不落本地（仅在云端，或本地只有工作区元数据）。\n\n");
+            continue;
+        }
+        for message in messages {
+            if budget == 0 {
+                text.push_str("> 导出内容已达上限，后续消息省略。\n\n");
+                break;
+            }
+            let body: String = message.text.chars().take(budget).collect();
+            budget = budget.saturating_sub(body.chars().count());
+            let label = if message.role == "user" { "用户" } else { "AI" };
+            text.push_str(&format!("**{}**\n\n{}\n\n---\n\n", label, body));
+        }
     }
     let safe: String = project
         .name
