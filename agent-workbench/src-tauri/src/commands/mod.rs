@@ -213,6 +213,61 @@ fn build_mobile_payloads() -> Result<(MobileSnapshotPayload, MobileUsagePayload)
             "sectionVersions".into(),
             serde_json::Value::Object(versions),
         );
+        obj.insert(
+            "version".into(),
+            serde_json::Value::String(version.clone()),
+        );
+    }
+    let json = value.to_string();
+    let snapshot_payload = MobileSnapshotPayload { json, version };
+
+    let ledger_json = serde_json::to_string(&snapshot.usage_ledger)
+        .map_err(|e| format!("序列化用量账本失败：{e}"))?;
+    let usage_version = format!("{:016x}", fnv1a64(ledger_json.as_bytes()));
+    let usage_json =
+        format!("{{\"version\":\"{usage_version}\",\"ledger\":{ledger_json}}}");
+    let usage_payload = MobileUsagePayload {
+        json: usage_json,
+        version: usage_version,
+    };
+    Ok((snapshot_payload, usage_payload))
+}
+
+fn mobile_payloads(
+) -> Result<
+    (
+        std::sync::Arc<MobileSnapshotPayload>,
+        std::sync::Arc<MobileUsagePayload>,
+    ),
+    String,
+> {
+    if let Ok(cache) = mobile_payload_cache().lock() {
+        if let Some((at, snapshot, usage)) = cache.as_ref() {
+            if at.elapsed() < Duration::from_millis(3000) {
+                return Ok((std::sync::Arc::clone(snapshot), std::sync::Arc::clone(usage)));
+            }
+        }
+    }
+    let (snapshot_payload, usage_payload) = build_mobile_payloads()?;
+    let snapshot_payload = std::sync::Arc::new(snapshot_payload);
+    let usage_payload = std::sync::Arc::new(usage_payload);
+    if let Ok(mut cache) = mobile_payload_cache().lock() {
+        *cache = Some((
+            Instant::now(),
+            std::sync::Arc::clone(&snapshot_payload),
+            std::sync::Arc::clone(&usage_payload),
+        ));
+    }
+    Ok((snapshot_payload, usage_payload))
+}
+
+pub(crate) fn mobile_snapshot_payload(
+) -> Result<std::sync::Arc<MobileSnapshotPayload>, String> {
+    Ok(mobile_payloads()?.0)
+}
+
+pub(crate) fn mobile_usage_payload() -> Result<std::sync::Arc<MobileUsagePayload>, String> {
+    Ok(mobile_payloads()?.1)
 }
 
 #[tauri::command]
