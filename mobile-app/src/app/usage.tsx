@@ -536,57 +536,33 @@ const UsageRowView = memo(function UsageRowView({
             <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
               <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
                 {agent.agent}
-        <SectionTitle title="按项目" icon="folder-open-outline" hint={`${ledger.projects.length} 个项目`} />
-        <View style={{ gap: 8 }}>
-          {ledger.projects.slice(0, 10).map((project) => (
-            <Card key={project.project} style={{ padding: 12, gap: 6 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700', flex: 1 }} numberOfLines={1}>
-                  {project.project}
-                </Text>
-                <Text style={{ color: palette.text, fontSize: 15, fontWeight: '800' }}>
-                  {compact(project.tokens)}
-                </Text>
-              </View>
-              <Text style={{ color: palette.faint, fontSize: 10 }}>
-                {project.sessions} 个会话
-                {project.unmeteredSessions > 0 ? `（${project.unmeteredSessions} 个未计量）` : ''} ·{' '}
-                {fmtMinutes(project.minutes)} · 最近 {project.lastAt ? timeAgo(project.lastAt) : '—'}
               </Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
-                {project.agents.slice(0, 6).map((agent) => (
+              <Text style={{ color: palette.faint, fontSize: 10 }} numberOfLines={1}>
+                {agent.sessions} 个会话 · {agent.calls} 次调用 · {fmtMinutes(agent.minutes)}
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                {agent.sources.map((source) => (
                   <View
-                    key={agent.agent}
-                    style={[styles.agentPill, { borderColor: palette.border, backgroundColor: palette.surface2 }]}
+                    key={source}
+                    style={[
+                      styles.tag,
+                      { borderColor: `${sourceColor(source, palette)}55`, backgroundColor: `${sourceColor(source, palette)}18` },
+                    ]}
                   >
-                    <AgentBadge id={agent.agentId || agent.agent} name={agent.agent} size={15} />
-                    <Text style={{ color: palette.muted, fontSize: 9.5 }} numberOfLines={1}>
-                      {agent.agent}
-                    </Text>
-                    <Text style={{ color: palette.text, fontSize: 9.5, fontWeight: '700' }}>
-                      {compact(agent.tokens)}
+                    <Text style={{ color: sourceColor(source, palette), fontSize: 8.5, fontWeight: '700' }}>
+                      {SOURCE_LABEL[source] ?? source}
                     </Text>
                   </View>
                 ))}
               </View>
-            </Card>
-          ))}
-        </View>
-
-        <SectionTitle title="按会话" icon="chatbubble-ellipses-outline" hint="按 Token 排序，最多显示 30 条" />
-        <Card style={{ padding: 0 }}>
-          {ledger.sessions.slice(0, 30).map((session, index) => (
-            <View
-              key={`${session.agentId}-${session.sessionId}`}
-              style={[
-                styles.row,
-                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
-              ]}
-            >
-              <AgentBadge id={session.agentId} name={session.agent} size={26} />
-              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text style={{ color: palette.text, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
-                  {prettySessionTitle(session.title) || '（无标题会话）'}
+            </View>
+            <View style={{ alignItems: 'flex-end', gap: 2 }}>
+              <Text style={{ color: palette.text, fontSize: 15, fontWeight: '800' }}>
+                {compact(agent.tokens)}
+              </Text>
+              {agent.estimatedTokens > 0 ? (
+                <Text style={{ color: palette.warn, fontSize: 9 }}>
+                  估算 {compact(agent.estimatedTokens)}
                 </Text>
                 <Text style={{ color: palette.faint, fontSize: 9.5 }} numberOfLines={1}>
                   {session.agent} · {session.project || '未归属'}
