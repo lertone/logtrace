@@ -279,6 +279,9 @@ pub struct UsageLedger {
     pub total_calls: usize,
     pub total_sessions: usize,
     pub unmetered_sessions: usize,
+    /// 按内置模型价格表估算的美元金额（未匹配价格的模型不计入）。
+    #[serde(default)]
+    pub estimated_cost_usd: f64,
     pub active_minutes: i64,
     pub gateway_latency_ms: i64,
     pub sources: Vec<UsageSourceRow>,
@@ -339,6 +342,9 @@ pub struct UsageModelRow {
     /// 该模型按天汇总的用量（只包含有消耗的日期，用于折线图）。
     #[serde(default)]
     pub daily: Vec<UsageDayRow>,
+    /// 按内置价格表估算的美元金额。
+    #[serde(default)]
+    pub estimated_cost_usd: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -359,6 +365,9 @@ pub struct UsageProjectRow {
     pub minutes: i64,
     pub last_at: String,
     pub agents: Vec<UsageAgentRow>,
+    /// 按内置价格表估算的美元金额。
+    #[serde(default)]
+    pub estimated_cost_usd: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -511,6 +520,8 @@ pub struct Config {
     pub companion_enabled: bool,
     #[serde(default = "default_companion_port")]
     pub companion_port: u16,
+    /// 是否允许局域网访问。默认只监听 127.0.0.1；只有用户在「连接手机」里
+    /// 显式开启后才监听 0.0.0.0，避免一安装就把伴侣服务暴露给整个局域网。
     #[serde(default)]
     pub companion_lan: bool,
     /// Optional SSH reverse tunnel so the phone can reach this desktop through
@@ -539,6 +550,10 @@ pub struct Config {
     /// 桌面端会主动连出，手机把它当成普通 companion 地址使用。
     #[serde(default)]
     pub relay_remote_url: String,
+    /// 是否启用公共中继。默认关闭：首次启动不会生成房间地址，也不会主动
+    /// 连接任何外部中继；用户在「连接手机」或设置里显式开启后才建房并连接。
+    #[serde(default)]
+    pub relay_remote_enabled: bool,
     /// 公共中继服务地址（可留空）。留空用构建内置的官方地址；
     /// 填自己的自定义域名可以绕开 workers.dev 在部分地区被 DNS 污染的问题。
     #[serde(default)]
@@ -602,8 +617,8 @@ impl Default for Config {
             gateway_anthropic_upstream: default_anthropic_upstream(),
             companion_enabled: true,
             companion_port: 8789,
-            // 手机配对默认走局域网：关掉就只能回环访问，二维码里的地址手机都连不上。
-            companion_lan: true,
+            // 默认只监听回环地址；需要手机通过同一 Wi-Fi 连接时由用户显式开启。
+            companion_lan: false,
             relay_enabled: false,
             relay_host: String::new(),
             relay_user: String::new(),
@@ -613,6 +628,7 @@ impl Default for Config {
             relay_official: false,
             mesh_url: String::new(),
             relay_remote_url: String::new(),
+            relay_remote_enabled: false,
             relay_remote_base: String::new(),
             widget_mini: false,
         }
