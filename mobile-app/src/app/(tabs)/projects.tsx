@@ -135,73 +135,32 @@ export default function ProjectsScreen() {
         </View>
       </View>
 
-      <View style={{ paddingTop: 6 }}>
-        {projects.length === 0 ? (
-          <EmptyState title="没有匹配的项目" hint="换个关键词或筛选条件试试。" icon="folder-open-outline" />
-        ) : (
-          <View style={{ gap: 10, marginTop: 4 }}>
-            {projects.map((project) => (
-              <Card
-                key={project.id}
-                onPress={() =>
-                  router.push({ pathname: '/project/[id]', params: { id: project.id } })
-                }
-                style={{ gap: 7 }}
-              >
-                <View style={styles.rowTop}>
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text style={[styles.name, { color: palette.text }]} numberOfLines={1}>
-                      {project.alias || project.name}
-                    </Text>
-                    <Text style={[styles.path, { color: palette.faint }]} numberOfLines={1}>
-                      {shortPath(project.path)}
-                    </Text>
-                  </View>
-                  <Ionicons name="chevron-forward" size={16} color={palette.faint} />
-                </View>
-
-                <View style={styles.chips}>
-                  <Chip
-                    label={project.isGit ? project.branch || 'git' : '非 Git'}
-                    icon="git-branch-outline"
-                  />
-                  <Chip label={`${fmtTokens(project.tokens)} tok`} tone="violet" />
-                  {project.dirty ? <Chip label="未提交" tone="warn" /> : null}
-                  {project.pendingProposals > 0 ? (
-                    <Chip label={`${project.pendingProposals} 待审批`} tone="danger" />
-                  ) : null}
-                </View>
-
-                <Pressable
-                  onPress={() =>
-                    openDetail({
-                      title: project.alias || project.name,
-                      subtitle: `${project.lastAgent || '未知 Agent'} · ${timeAgo(project.lastActivity)}`,
-                      text: project.lastSummary || '还没有账本记录',
-                    })
-                  }
-                >
-                  <Text style={[styles.summary, { color: palette.muted }]} numberOfLines={2}>
-                    {project.lastSummary || '还没有账本记录'}
-                  </Text>
-                </Pressable>
-                <View style={styles.foot}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
-                    <AgentBadge id={project.lastAgentId} name={project.lastAgent} size={14} />
-                    <Text style={[styles.footText, { color: palette.faint }]} numberOfLines={1}>
-                      {project.lastAgent || '未知 Agent'} · {timeAgo(project.lastActivity)}
-                    </Text>
-                  </View>
-                  <Text style={[styles.footText, { color: palette.faint }]}>
-                    {project.entryCount} 条记录
-                  </Text>
-                </View>
-              </Card>
-            ))}
-          </View>
-        )}
-      </View>
-    </Screen>
+      <FlatList
+        data={filtered}
+        keyExtractor={(item) => item.id}
+        renderItem={renderItem}
+        contentContainerStyle={styles.listContent}
+        keyboardShouldPersistTaps="handled"
+        initialNumToRender={8}
+        maxToRenderPerBatch={6}
+        windowSize={5}
+        refreshControl={
+          <RefreshControl
+            refreshing={Boolean(syncing)}
+            onRefresh={() => refresh()}
+            tintColor={palette.muted}
+            colors={[palette.accent]}
+          />
+        }
+        ListEmptyComponent={
+          <EmptyState
+            title="没有匹配的项目"
+            hint="换个关键词或筛选条件试试。"
+            icon="folder-open-outline"
+          />
+        }
+      />
+    </View>
   );
 }
 
