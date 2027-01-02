@@ -84,6 +84,8 @@ export function kindMeta(kind: string): { label: string; tone: string } {
       return { label: "待办更新", tone: "violet" };
     case "quick_note":
       return { label: "速记", tone: "info" };
+    case "note_update":
+      return { label: "速记状态", tone: "info" };
     case "todo":
       return { label: "待办", tone: "violet" };
     case "security_event":

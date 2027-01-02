@@ -207,6 +207,9 @@ pub fn run() {
             }
             let startup_handle = app.handle().clone();
             std::thread::spawn(move || {
+                // 勾选速记写下的 note_update 在速记被删后成了孤儿记录，
+                // 启动时清一遍，账本不再只增不减。
+                commands::prune_orphan_note_updates();
                 // Warm the two slow caches before the first snapshot request:
                 // Agent detection walks shortcuts/registry and session scanning
                 // walks local transcripts. Both are cached afterwards.

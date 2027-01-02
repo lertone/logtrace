@@ -80,15 +80,45 @@ pub fn update_project_label(
     projects::set_label(&project_id, &alias, &note)
 }
 
+/// 速记被删除后，指向它的 `note_update` 勾选状态就失去了意义。启动时清一遍，
+/// 否则这些状态行会一直留在账本里只增不减。
+pub fn prune_orphan_note_updates() -> usize {
+    let entries = ledger::load_entries();
+    let note_ids: HashSet<&str> = entries
+        .iter()
+        .filter(|entry| entry.kind == "quick_note")
+        .map(|entry| entry.id.as_str())
+        .collect();
+    let orphan_ids: HashSet<String> = entries
+        .iter()
+        .filter(|entry| entry.kind == "note_update" && !note_ids.contains(entry.todo_id.as_str()))
+        .map(|entry| entry.id.clone())
+        .collect();
+    if orphan_ids.is_empty() {
+        return 0;
+    }
+    ledger::delete_entries(&orphan_ids).unwrap_or(0)
+}
+
 #[tauri::command]
 pub fn delete_entry(entry_id: String) -> Result<Option<LedgerEntry>, String> {
     crate::permissions::require(crate::permissions::Capability::Manage)?;
     // Return the removed entry so the UI can offer a 4-second undo without
     // keeping a second copy of the ledger around.
-    let removed = ledger::load_entries()
-        .into_iter()
-        .find(|entry| entry.id == entry_id);
-    ledger::delete_entry(&entry_id)?;
+    let all = ledger::load_entries();
+    let removed = all.iter().find(|entry| entry.id == entry_id).cloned();
+    if removed.is_none() {
+        return Err("记录不存在".into());
+    }
+    // 连同指向这条速记/待办的勾选状态一起删掉，避免留下孤儿 note_update。
+    let mut ids: HashSet<String> = HashSet::new();
+    ids.insert(entry_id.clone());
+    for entry in &all {
+        if entry.kind == "note_update" && entry.todo_id == entry_id {
+            ids.insert(entry.id.clone());
+        }
+    }
+    ledger::delete_entries(&ids)?;
     todos::delete_state(&entry_id);
     let all = ledger::load_entries();
     let view = todos::build(&all);

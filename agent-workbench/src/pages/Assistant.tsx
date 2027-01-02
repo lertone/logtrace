@@ -259,7 +259,7 @@ export function Assistant({
       projects: snapshot.projects.length,
       openTodos: snapshot.todos.filter((t) => t.status !== "done").length,
       today: snapshot.entries.filter((e) => {
-        if (e.kind === "injection") return false;
+        if (e.kind === "injection" || e.kind === "note_update") return false;
         return new Date(e.timestamp).toDateString() === new Date().toDateString();
       }).length,
     }),

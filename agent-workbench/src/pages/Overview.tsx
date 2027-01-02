@@ -661,7 +661,10 @@ export function Overview({
     };
   }, []);
 
-  const entriesDesc = [...snapshot.entries].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  // note_update 只是速记的勾选状态，摘要为空，不该出现在最近活动里。
+  const entriesDesc = [...snapshot.entries]
+    .filter((entry) => entry.kind !== "note_update")
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   const recent = entriesDesc.slice(0, 4);
   const quickNotes = entriesDesc.filter((entry) => entry.kind === "quick_note").slice(0, 6);
 

@@ -68,9 +68,17 @@ export function Widget() {
   useEffect(() => {
     api.setWidgetExpanded(false).catch(() => {});
     load();
-    const un = listen("ledger-changed", () => load());
+    const unLedger = listen("ledger-changed", () => load());
+    // 隐藏后再显示：后端把窗口尺寸放回收起态（200×10）并发出 widget-shown。
+    // 这里必须把前端的展开状态一起复位，否则 React 仍按展开面板渲染，
+    // 内容被 10px 高的窗口裁掉，再点细条也会被 `if (expanded) return` 拦住。
+    const unShown = listen("widget-shown", () => {
+      setExpanded(false);
+      api.setWidgetExpanded(false).catch(() => {});
+    });
     return () => {
-      un.then((fn) => fn());
+      unLedger.then((fn) => fn());
+      unShown.then((fn) => fn());
     };
   }, []);
 
@@ -208,10 +216,12 @@ export function Widget() {
 
   const toggleNote = async (note: LedgerEntry, done: boolean) => {
     try {
-      await api.setNoteStatus(note.id, done);
       if (done) {
-        // 打勾即完成：删除对应速记，组件里不再保留已完成项。
+        // 打勾即完成：直接删除对应速记，组件里不再保留已完成项。
+        // 不再先写一条 note_update —— 速记一删它就成孤儿，账本只增不减。
         await api.deleteEntry(note.id);
+      } else {
+        await api.setNoteStatus(note.id, false);
       }
       await load();
     } catch {
