@@ -525,105 +525,17 @@ const UsageRowView = memo(function UsageRowView({
             </Text>
           </View>
         </Card>
-
-        <SectionTitle title="按 Agent" icon="hardware-chip-outline" hint={`${ledger.agents.length} 个 Agent`} />
-        <Card style={{ padding: 0 }}>
-          {ledger.agents.map((agent, index) => (
-            <View
-              key={`${agent.agentId}-${agent.agent}`}
-              style={[
-                styles.row,
-                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
-              ]}
-            >
-              <AgentBadge id={agent.agentId || agent.agent} name={agent.agent} size={28} />
-              <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
-                  {agent.agent}
-                </Text>
-                <Text style={{ color: palette.faint, fontSize: 10 }} numberOfLines={1}>
-                  {agent.sessions} 个会话 · {agent.calls} 次调用 · {fmtMinutes(agent.minutes)}
-                </Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
-                  {agent.sources.map((source) => (
-                    <View
-                      key={source}
-                      style={[
-                        styles.tag,
-                        { borderColor: `${sourceColor(source, palette)}55`, backgroundColor: `${sourceColor(source, palette)}18` },
-                      ]}
-                    >
-                      <Text style={{ color: sourceColor(source, palette), fontSize: 8.5, fontWeight: '700' }}>
-                        {SOURCE_LABEL[source] ?? source}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              </View>
-              <View style={{ alignItems: 'flex-end', gap: 2 }}>
-                <Text style={{ color: palette.text, fontSize: 15, fontWeight: '800' }}>
-                  {compact(agent.tokens)}
-                </Text>
-                {agent.estimatedTokens > 0 ? (
-                  <Text style={{ color: palette.warn, fontSize: 9 }}>
-                    估算 {compact(agent.estimatedTokens)}
-                  </Text>
-                ) : (
-                  <Text style={{ color: palette.ok, fontSize: 9 }}>实测</Text>
-                )}
-              </View>
-            </View>
-          ))}
-        </Card>
-
-        <SectionTitle
-          title="按模型"
-          icon="cube-outline"
-          hint={`${ledger.models.length} 个模型`}
-          action={
-            ledger.models.length > 0 ? (
-              <Pressable
-                onPress={() => setChartOpen(true)}
-                hitSlop={8}
-                style={[styles.chartToggle, { borderColor: palette.accentLine, backgroundColor: palette.accentSoft }]}
-                accessibilityLabel="展开全屏折线统计图"
-              >
-                <Ionicons name="analytics-outline" size={13} color={palette.accent} />
-                <Text style={{ color: palette.accent, fontSize: 10.5, fontWeight: '700' }}>折线图</Text>
-              </Pressable>
-            ) : null
-          }
-        />
-        <Card style={{ padding: 0 }}>
-          {ledger.models.map((model, index) => (
-            <View
-              key={`${model.model}-${model.provider}`}
-              style={[
-                styles.row,
-                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
-              ]}
-            >
-              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '700' }} numberOfLines={1}>
-                  {model.model}
-                </Text>
-                <Text style={{ color: palette.faint, fontSize: 10 }} numberOfLines={1}>
-                  {model.provider || '未知来源'} · {model.agents.join('、') || '—'}
-                </Text>
-                <Text style={{ color: palette.faint, fontSize: 9.5 }}>
-                  输入 {compact(model.inputTokens)} / 输出 {compact(model.outputTokens)} · {model.calls} 次
-                </Text>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Sparkline values={modelSeries(model, daily)} color={palette.accent} />
-                <Text style={{ color: palette.text, fontSize: 14, fontWeight: '800' }}>
-                  {compact(model.tokens)}
-                </Text>
-              </View>
-            </View>
-          ))}
-        </Card>
-
+      );
+    }
+    case 'agent': {
+      const { agent } = row;
+      return (
+        <Card style={{ padding: 12 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <AgentBadge id={agent.agentId || agent.agent} name={agent.agent} size={28} />
+            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+              <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
+                {agent.agent}
         <SectionTitle title="按项目" icon="folder-open-outline" hint={`${ledger.projects.length} 个项目`} />
         <View style={{ gap: 8 }}>
           {ledger.projects.slice(0, 10).map((project) => (
