@@ -1,5 +1,5 @@
 param(
-  [Parameter(Mandatory = $true)][ValidateSet("capture", "fill", "submit", "enter")][string]$Action,
+  [Parameter(Mandatory = $true)][ValidateSet("capture", "fill", "fill_tab", "submit", "enter")][string]$Action,
   [Parameter(Mandatory = $true)][string]$ProcName,
   [Parameter(Mandatory = $true)][string]$OutFile,
   [string]$TitleHint = "",
@@ -110,7 +110,7 @@ function Click-At([int]$x, [int]$y) {
   [LtVision]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 }
 
-if ($Action -eq "fill") {
+if ($Action -eq "fill" -or $Action -eq "fill_tab") {
   if (-not $foreground) { Write-Output "RESULT=NOT_FOREGROUND"; exit 6 }
   if (-not (Test-Path -LiteralPath $TextFile)) { Write-Output "RESULT=NO_TEXT"; exit 3 }
   $text = Get-Content -LiteralPath $TextFile -Raw -Encoding UTF8
@@ -121,6 +121,13 @@ if ($Action -eq "fill") {
   Start-Sleep -Milliseconds 250
   Click-At $px $py
   Start-Sleep -Milliseconds 450
+  if ($Action -eq "fill_tab") {
+    # 有些输入框点击后光标不一定在正文区：用 Tab 把焦点推进输入框再粘贴。
+    try {
+      [System.Windows.Forms.SendKeys]::SendWait("{TAB}")
+      Start-Sleep -Milliseconds 300
+    } catch { }
+  }
   try {
     Set-Clipboard -Value $text
     Start-Sleep -Milliseconds 220

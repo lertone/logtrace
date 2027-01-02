@@ -453,13 +453,15 @@ fn vision_dispatch_inner(
     let verify_prompt = "这是点击聊天输入框并粘贴任务文字后的窗口截图。请判断：那段待发送的任务文字是否已经出现在聊天输入框里（不是占位提示，也不是贴到代码编辑器、搜索框或其他位置）。只返回严格 JSON：{\"filled\":true/false,\"reason\":\"简短说明\"}。";
     // 第一次点击可能只是激活窗口（Electron 类应用会吞掉激活点击），或焦点
     // 还没落进输入框导致粘贴没生效。视觉复核失败时再试一次：第二次点击时
-    // 窗口已在前台，粘贴成功率明显更高。
+    // 窗口已在前台，粘贴成功率明显更高。第二次仍失败时再补一刀：很多输入框
+    // 点击后光标不一定在正文区，改用 Tab 把焦点推进输入框后再粘贴。
     let mut last_verify_error = String::new();
     let mut pasted = false;
-    for attempt in 0..2 {
+    for attempt in 0..3 {
+        let action = if attempt < 2 { "fill" } else { "fill_tab" };
         run_vision_script(
             script,
-            "fill",
+            action,
             proc_name,
             title_hint,
             Some(text_file),
@@ -469,8 +471,7 @@ fn vision_dispatch_inner(
         )
         .map_err(|e| format!("点击输入框并粘贴失败（{e}）"))?;
         log_dispatch(&format!(
-            "vision[{proc_name}] filled at ({ix:.3},{iy:.3}){}",
-            if attempt == 0 { "" } else { " retry" }
+            "vision[{proc_name}] filled at ({ix:.3},{iy:.3}) attempt={attempt}"
         ));
         let filled_raw = ask_vision(verify_prompt, shot_filled)
             .map_err(|e| format!("视觉复核是否写入时调用模型失败：{e}"))?;
@@ -496,7 +497,7 @@ fn vision_dispatch_inner(
         } else {
             format!("视觉复核未确认任务文字已写入输入框：{reason}")
         };
-        if attempt == 0 {
+        if attempt < 2 {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     }
