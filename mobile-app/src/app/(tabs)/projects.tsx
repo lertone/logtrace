@@ -164,9 +164,79 @@ export default function ProjectsScreen() {
   );
 }
 
+const ProjectRow = memo(function ProjectRow({
+  project,
+  onOpen,
+  onDetail,
+}: {
+  project: ProjectView;
+  onOpen: (project: ProjectView) => void;
+  onDetail: (item: {
+    title: string;
+    subtitle: string;
+    text: string;
+  }) => void;
+}) {
+  const palette = usePalette();
+  return (
+    <Card onPress={() => onOpen(project)} style={{ gap: 7 }}>
+      <View style={styles.rowTop}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={[styles.name, { color: palette.text }]} numberOfLines={1}>
+            {project.alias || project.name}
+          </Text>
+          <Text style={[styles.path, { color: palette.faint }]} numberOfLines={1}>
+            {shortPath(project.path)}
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={16} color={palette.faint} />
+      </View>
+
+      <View style={styles.chips}>
+        <Chip
+          label={project.isGit ? project.branch || 'git' : '非 Git'}
+          icon="git-branch-outline"
+        />
+        <Chip label={`${fmtTokens(project.tokens)} tok`} tone="violet" />
+        {project.dirty ? <Chip label="未提交" tone="warn" /> : null}
+        {project.pendingProposals > 0 ? (
+          <Chip label={`${project.pendingProposals} 待审批`} tone="danger" />
+        ) : null}
+      </View>
+
+      <Pressable
+        onPress={() =>
+          onDetail({
+            title: project.alias || project.name,
+            subtitle: `${project.lastAgent || '未知 Agent'} · ${timeAgo(project.lastActivity)}`,
+            text: project.lastSummary || '还没有账本记录',
+          })
+        }
+      >
+        <Text style={[styles.summary, { color: palette.muted }]} numberOfLines={2}>
+          {project.lastSummary || '还没有账本记录'}
+        </Text>
+      </Pressable>
+      <View style={styles.foot}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
+          <AgentBadge id={project.lastAgentId} name={project.lastAgent} size={14} />
+          <Text style={[styles.footText, { color: palette.faint }]} numberOfLines={1}>
+            {project.lastAgent || '未知 Agent'} · {timeAgo(project.lastActivity)}
+          </Text>
+        </View>
+        <Text style={[styles.footText, { color: palette.faint }]}>
+          {project.entryCount} 条记录
+        </Text>
+      </View>
+    </Card>
+  );
+});
+
 const styles = StyleSheet.create({
+  page: { flex: 1 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  stickyHead: { paddingBottom: 8 },
+  stickyHead: { paddingHorizontal: 16, paddingBottom: 8 },
+  listContent: { paddingHorizontal: 16, paddingTop: 6, paddingBottom: 140, gap: 10 },
   eyebrow: { fontSize: 9.5, letterSpacing: 1.6, fontWeight: '700' },
   title: { fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   subtitle: { fontSize: 12, marginTop: 5 },
