@@ -59,7 +59,16 @@ import type {
   ModelOption,
   SessionModelInfo,
 } from '../../lib/types';
-import { useApp } from '../../lib/store';
+import {
+  useActions,
+  useAgents,
+  useApi,
+  useChatRevision,
+  useChatRuns,
+  useChatSessionMeta,
+  useMode,
+  usePalette,
+} from '../../lib/store';
 import { monoFont, radius, space, type Palette } from '../../lib/theme';
 
 /** 终端皮肤配色：跟随应用明暗主题切换，暗色接近终端，浅色换成浅灰底 + 深色字。 */
@@ -544,7 +553,13 @@ function ChatSessionPane({
   onBusyChange: (busy: boolean) => void;
 }) {
   const insets = useSafeAreaInsets();
-  const { api, palette, snapshot, markChatRecent, mode } = useApp();
+  const api = useApi();
+  const palette = usePalette();
+  const mode = useMode();
+  const chatRuns = useChatRuns();
+  const chatRevision = useChatRevision();
+  const chatSessionMeta = useChatSessionMeta();
+  const { markChatRecent } = useActions();
   applyTermTheme(mode);
   const { show } = useToast();
   const active = session;
@@ -688,7 +703,7 @@ function ChatSessionPane({
     saveDraft(session.agentId, session.id, input, attachments);
   }, [input, attachments, session.agentId, session.id]);
 
-  const activeMeta = active ? snapshot?.chatSessionMeta?.[`${active.agentId}|${active.id}`] : undefined;
+  const activeMeta = active ? chatSessionMeta[`${active.agentId}|${active.id}`] : undefined;
   const activeTitle = active
     ? activeMeta?.alias?.trim() || prettySessionTitle(active.title)
     : '';
@@ -837,11 +852,11 @@ function ChatSessionPane({
   // 桌面端正在回复的会话（退出对话页后仍显示状态）。
   const running = useMemo(() => {
     const map = new Map<string, ChatRunView>();
-    for (const run of snapshot?.chatRuns ?? []) {
+    for (const run of chatRuns) {
       map.set(`${run.agentId}:${run.sessionId}`, run);
     }
     return map;
-  }, [snapshot?.chatRuns]);
+  }, [chatRuns]);
   const runningRef = useRef(running);
   runningRef.current = running;
 
@@ -1115,14 +1130,14 @@ function ChatSessionPane({
 
   // 快照里的对话版本号变化说明另一端产生了新回复；只有当前标签需要兜底重读。
   useEffect(() => {
-    const revision = snapshot?.chatRevision;
+    const revision = chatRevision;
     const previous = revisionRef.current;
     revisionRef.current = revision;
     if (revision === undefined || previous === undefined || revision === previous) return;
     if (!isActiveRef.current || !active || !api || busy || runRef.current) return;
     if (Date.now() - skipRevisionReloadRef.current < 2500) return;
     reloadCanonical(active);
-  }, [snapshot?.chatRevision, active, api, busy, reloadCanonical]);
+  }, [chatRevision, active, api, busy, reloadCanonical]);
 
   const sendText = async (
     rawText: string,
@@ -1892,10 +1907,10 @@ function ChatSessionPane({
         onScroll={handleScroll}
         scrollEventThrottle={80}
         keyboardShouldPersistTaps="handled"
-        initialNumToRender={10}
-        maxToRenderPerBatch={8}
+        initialNumToRender={8}
+        maxToRenderPerBatch={6}
         updateCellsBatchingPeriod={40}
-        windowSize={7}
+        windowSize={5}
         removeClippedSubviews
       />
 
@@ -2575,7 +2590,12 @@ let chatTabsMemory: { tabs: ChatTab[]; activeIndex: number } | null = null;
 export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
-  const { api, palette, snapshot, mode } = useApp();
+  const api = useApi();
+  const palette = usePalette();
+  const mode = useMode();
+  const chatRuns = useChatRuns();
+  const agents = useAgents();
+  const chatSessionMeta = useChatSessionMeta();
   applyTermTheme(mode);
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -2943,17 +2963,17 @@ export default function ChatScreen() {
   };
 
   const runningKeys = useMemo(
-    () => new Set((snapshot?.chatRuns ?? []).map((run) => `${run.agentId}:${run.sessionId}`)),
-    [snapshot?.chatRuns],
+    () => new Set(chatRuns.map((run) => `${run.agentId}:${run.sessionId}`)),
+    [chatRuns],
   );
 
   const chatAgents = useMemo(() => {
     const installed = new Set(
-      (snapshot?.agents ?? []).filter((agent) => agent.installed).map((agent) => agent.id),
+      agents.filter((agent) => agent.installed).map((agent) => agent.id),
     );
     const list = CHAT_AGENTS.filter((agent) => installed.has(agent.id));
     return list.length > 0 ? list : CHAT_AGENTS.slice(0, 8);
-  }, [snapshot?.agents]);
+  }, [agents]);
 
   const groupedSessions = useMemo(() => {
     const filtered = sessions
@@ -2961,9 +2981,7 @@ export default function ChatScreen() {
         (session) =>
           session.id.startsWith('draft-') || session.messageCount > 0 || session.source,
       )
-      .filter(
-        (session) => !snapshot?.chatSessionMeta?.[`${session.agentId}|${session.id}`]?.hidden,
-      )
+      .filter((session) => !chatSessionMeta[`${session.agentId}|${session.id}`]?.hidden)
       .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
     const map = new Map<string, AgentSession[]>();
     for (const session of filtered) {
@@ -2973,10 +2991,10 @@ export default function ChatScreen() {
       map.set(key, list);
     }
     return [...map.entries()].map(([project, items]) => ({ project, items }));
-  }, [sessions, snapshot?.chatSessionMeta]);
+  }, [sessions, chatSessionMeta]);
 
   const titleOf = (session: AgentSession) =>
-    snapshot?.chatSessionMeta?.[`${session.agentId}|${session.id}`]?.alias?.trim() ||
+    chatSessionMeta[`${session.agentId}|${session.id}`]?.alias?.trim() ||
     prettySessionTitle(session.title);
 
   // 全屏开关在参数行里直接切换底部导航栏显隐，不再用双指手势抢触摸事件。
@@ -3230,6 +3248,7 @@ export default function ChatScreen() {
         </View>
       )}
 
+      {newOpen ? (
       <Sheet visible={newOpen} onClose={() => setNewOpen(false)} title="新建标签页">
         <Text style={{ color: palette.faint, fontSize: 11, lineHeight: 16, marginBottom: 10 }}>
           选一个 CLI 直接开始；不指定文件夹，默认在电脑主目录运行，和终端里直接敲命令一样。
@@ -3256,7 +3275,9 @@ export default function ChatScreen() {
           ))}
         </View>
       </Sheet>
+      ) : null}
 
+      {tabMenu ? (
       <Sheet visible={tabMenu} onClose={() => setTabMenu(false)} title="已打开的标签页">
         <View style={{ gap: 6 }}>
           {tabs.map((tab, index) => {
@@ -3305,6 +3326,7 @@ export default function ChatScreen() {
           })}
         </View>
       </Sheet>
+      ) : null}
     </View>
   );
 }

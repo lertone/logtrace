@@ -23,6 +23,7 @@ import { findAgentLogo, isLightAgentColor } from './agentLogos';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -32,7 +33,13 @@ import {
   type ComponentProps,
   type ReactNode,
 } from 'react';
-import { useApp } from '../lib/store';
+import {
+  useApi,
+  useAppearance,
+  useAppSelector,
+  useMode,
+  usePalette,
+} from '../lib/store';
 import { AttachmentPicker, type PickedAttachment } from './AttachmentPicker';
 import { radius, space, fontScaleFor } from '../lib/theme';
 import type { Attachment } from '../lib/types';
@@ -54,9 +61,11 @@ export function Screen({
   padded?: boolean;
   stickyHeaderIndices?: number[];
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
+  const syncing = useAppSelector((state) => state.sync.syncing);
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
+  const isRefreshing = refreshing ?? syncing;
   const style = useMemo(
     () => ({ backgroundColor: palette.bg, paddingBottom: insets.bottom }),
     [palette.bg, insets.bottom],
@@ -86,7 +95,7 @@ export function Screen({
       refreshControl={
         onRefresh ? (
           <RefreshControl
-            refreshing={Boolean(refreshing)}
+            refreshing={Boolean(isRefreshing)}
             onRefresh={onRefresh}
             tintColor={palette.muted}
             colors={[palette.accent]}
@@ -108,7 +117,7 @@ export function Card({
   style?: StyleProp<ViewStyle>;
   onPress?: () => void;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   const body = (
     <View
       style={[
@@ -145,7 +154,7 @@ export function Chip({
   tone?: 'muted' | 'ok' | 'warn' | 'danger' | 'accent' | 'violet';
   icon?: IconName;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   const colors = {
     muted: { bg: palette.surface2, fg: palette.muted },
     ok: { bg: palette.okSoft, fg: palette.ok },
@@ -181,7 +190,7 @@ export function Btn({
   small?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   const bg =
     variant === 'primary'
       ? palette.accent
@@ -225,7 +234,7 @@ export function SectionTitle({
   action?: ReactNode;
   icon?: IconName;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   return (
     <View style={styles.sectionHead}>
       <View style={{ flex: 1 }}>
@@ -257,7 +266,7 @@ export function Stat({
   icon?: IconName;
   compact?: boolean;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   return (
     <View
       style={[
@@ -297,7 +306,8 @@ export function Field({
   style,
   ...props
 }: TextInputProps & { label?: string; style?: StyleProp<ViewStyle> }) {
-  const { palette, appearance } = useApp();
+  const palette = usePalette();
+  const appearance = useAppearance();
   return (
     <View style={[{ gap: 6 }, style]}>
       {label ? <Text style={[styles.fieldLabel, { color: palette.muted }]}>{label}</Text> : null}
@@ -327,7 +337,7 @@ export function EmptyState({
   hint?: string;
   icon?: IconName;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   return (
     <View style={styles.empty}>
       <Ionicons name={icon} size={30} color={palette.faint} />
@@ -364,7 +374,7 @@ export function Sheet({
   title: string;
   children: ReactNode;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
   // 底部横杠支持上下拖动改高度：默认自适应内容，拖动后在 180 ~ 88% 屏高之间。
@@ -426,7 +436,7 @@ export function Sheet({
 }
 
 export function Loading({ label = '正在连接桌面端…' }: { label?: string }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   return (
     <View style={styles.loading}>
       <ActivityIndicator color={palette.accent} />
@@ -436,7 +446,7 @@ export function Loading({ label = '正在连接桌面端…' }: { label?: string
 }
 
 export function Divider() {
-  const { palette } = useApp();
+  const palette = usePalette();
   return <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: palette.border }} />;
 }
 
@@ -448,7 +458,7 @@ interface ToastValue {
 const ToastContext = createContext<ToastValue | null>(null);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const insets = useSafeAreaInsets();
 
@@ -528,7 +538,7 @@ const FALLBACK_BRANDS: Record<string, { label: string; color: string }> = {
  * 优先使用桌面端同一套真实 Logo（react-native-svg 绘制）；近白色 Logo（OpenCode、
  * Codex、Copilot 等）在浅色主题下自动换成深色，避免白底上看不清。
  */
-export function AgentBadge({
+export const AgentBadge = memo(function AgentBadge({
   id,
   name,
   size = 18,
@@ -537,7 +547,8 @@ export function AgentBadge({
   name?: string;
   size?: number;
 }) {
-  const { palette, mode } = useApp();
+  const palette = usePalette();
+  const mode = useMode();
   if (!id && !name) return null;
   const logo = findAgentLogo(id, name);
   if (logo) {
@@ -612,7 +623,7 @@ export function AgentBadge({
       </Text>
     </View>
   );
-}
+});
 
 interface DetailItem {
   title: string;
@@ -629,7 +640,8 @@ const DetailContext = createContext<{ open: (item: DetailItem) => void } | null>
 
 /** Global "read the full text" sheet used by truncated rows across screens. */
 export function DetailProvider({ children }: { children: ReactNode }) {
-  const { api, palette } = useApp();
+  const palette = usePalette();
+  const api = useApi();
   const { show } = useToast();
   const [item, setItem] = useState<DetailItem | null>(null);
   const [editing, setEditing] = useState(false);

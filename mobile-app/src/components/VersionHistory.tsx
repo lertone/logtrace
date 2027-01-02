@@ -4,12 +4,12 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { Text } from './Text';
 import { VERSION_HISTORY } from '../lib/changelog';
-import { useApp } from '../lib/store';
+import { usePalette } from '../lib/store';
 import type { Palette } from '../lib/theme';
 
 /** 设置页的版本列表：每个版本写明新增 / 变更 / 修复，没有新增功能也直接写出来。 */
 export function VersionHistory() {
-  const { palette } = useApp();
+  const palette = usePalette();
   const current = Constants.expoConfig?.version ?? '';
   const [openVersion, setOpenVersion] = useState<string | null>(
     VERSION_HISTORY[0]?.version ?? null,
