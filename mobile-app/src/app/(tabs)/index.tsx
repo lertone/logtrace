@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { Text } from '../../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -19,7 +19,20 @@ import {
 import { fmtDuration, fmtTokens, timeAgo } from '../../lib/format';
 import { countChatUnread, readChatSeen } from '../../lib/chat-seen';
 import { writeSessionCache } from '../../lib/session-cache';
-import { useApp } from '../../lib/store';
+import {
+  useActions,
+  useApi,
+  useAppSelector,
+  useEntries,
+  usePalette,
+  usePending,
+  useProjectUsage,
+  useProjects,
+  useSyncStatus,
+  useTiming,
+  useTodos,
+  useUpdateState,
+} from '../../lib/store';
 import type { LedgerEntry } from '../../lib/types';
 
 // 与桌面组件保持同一组速记配色：左侧色条 + 圆圈描边，让速记在概览里更醒目。
@@ -33,32 +46,30 @@ function noteColor(id: string): string {
   return NOTE_COLORS[hash % NOTE_COLORS.length];
 }
 
+const NOTE_PAGE = 25;
+
 export default function OverviewScreen() {
   const insets = useSafeAreaInsets();
-  const {
-    api,
-    snapshot,
-    palette,
-    online,
-    syncing,
-    refresh,
-    lastSync,
-    error,
-    pending,
-    queueAction,
-    discardPending,
-    patchSnapshot,
-    updateInfo,
-    updateInstalling,
-    installUpdate,
-  } = useApp();
+  const api = useApi();
+  const palette = usePalette();
+  const projects = useProjects();
+  const todos = useTodos();
+  const entries = useEntries();
+  const usage = useProjectUsage();
+  const timing = useTiming();
+  const pending = usePending();
+  const update = useUpdateState();
+  const online = useAppSelector((state) => state.sync.online);
+  const error = useAppSelector((state) => state.sync.error);
+  const hasSnapshot = useAppSelector((state) => state.snapshot !== null);
+  const { refresh, queueAction, discardPending, patchSnapshot, installUpdate } = useActions();
   const { show } = useToast();
   const { open: openDetail } = useDetail();
   const [noteText, setNoteText] = useState('');
-  const savingNote = false;
   const [deletedNote, setDeletedNote] = useState<LedgerEntry | null>(null);
-  const [noteBusy, setNoteBusy] = useState('');
+  const [noteBusy] = useState('');
   const [chatUnread, setChatUnread] = useState(0);
+  const [visibleNotes, setVisibleNotes] = useState(NOTE_PAGE);
 
   // 入口上的消息数：有更新且真正有消息的会话，空会话不提醒。
   useEffect(() => {
@@ -84,36 +95,23 @@ export default function OverviewScreen() {
     };
   }, [api, online]);
 
-  if (!snapshot) {
-    return (
-      <Screen refreshing={syncing} onRefresh={() => refresh()}>
-        <View style={{ paddingTop: insets.top + 18 }}>
-          <BrandHeader online={online} syncing={syncing} lastSync={lastSync} unread={chatUnread} />
-          {error ? (
-            <Card style={{ marginTop: 18 }}>
-              <EmptyState
-                icon="cloud-offline-outline"
-                title="暂时连不上桌面端"
-                hint={error}
-              />
-            </Card>
-          ) : (
-            <Loading label="正在从桌面同步数据…" />
-          )}
-        </View>
-      </Screen>
-    );
-  }
-
-  const usage = snapshot.usage ?? [];
-  const timing = snapshot.timing ?? [];
-  const gatewayTokens = usage.reduce((sum, item) => sum + (item.gatewayTokens ?? 0), 0);
-  const nativeTokens = usage.reduce((sum, item) => sum + (item.nativeTokens ?? 0), 0);
-  const localTokens = snapshot.projects.reduce((sum, project) => sum + project.tokens, 0);
+  const gatewayTokens = useMemo(
+    () => usage.reduce((sum, item) => sum + (item.gatewayTokens ?? 0), 0),
+    [usage],
+  );
+  const nativeTokens = useMemo(
+    () => usage.reduce((sum, item) => sum + (item.nativeTokens ?? 0), 0),
+    [usage],
+  );
+  const localTokens = useMemo(
+    () => projects.reduce((sum, project) => sum + project.tokens, 0),
+    [projects],
+  );
   // 与桌面端「用量」页保持同一口径：会话耗时优先，没有会话日志才退回账本估算。
-  const totalMinutes = timing.reduce(
-    (sum, item) => sum + (item.sessionMinutes || item.ledgerMinutes || 0),
-    0,
+  const totalMinutes = useMemo(
+    () =>
+      timing.reduce((sum, item) => sum + (item.sessionMinutes || item.ledgerMinutes || 0), 0),
+    [timing],
   );
   const timingWithData = timing.filter((item) => item.doneTodos > 0);
   const avgMinutes = timingWithData.length
