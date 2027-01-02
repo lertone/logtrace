@@ -103,6 +103,9 @@ pub(crate) fn invalidate_snapshot_cache() {
     if let Ok(mut cache) = snapshot_cache().lock() {
         *cache = None;
     }
+    if let Ok(mut cache) = mobile_payload_cache().lock() {
+        *cache = None;
+    }
 }
 
 fn cached_snapshot() -> Result<Snapshot, String> {
@@ -120,8 +123,40 @@ fn cached_snapshot() -> Result<Snapshot, String> {
     Ok(snapshot)
 }
 
-/// 手机端快照与桌面端共用同一份缓存，再序列化成 JSON；调用方负责去掉手机不消费的字段。
-pub(crate) fn companion_snapshot() -> Result<serde_json::Value, String> {
+/// 手机端精简快照：去掉手机不消费的字段，并把统一用量账本拆到独立接口按需拉取。
+/// 每个数据分区带版本号，手机端据此复用未变化分区的对象引用，避免整页重渲染。
+pub(crate) struct MobileSnapshotPayload {
+    pub json: String,
+    pub version: String,
+}
+
+/// 手机端独立拉取的统一用量账本。
+pub(crate) struct MobileUsagePayload {
+    pub json: String,
+    pub version: String,
+}
+
+type MobilePayloadCache = Option<(
+    Instant,
+    std::sync::Arc<MobileSnapshotPayload>,
+    std::sync::Arc<MobileUsagePayload>,
+)>;
+
+fn mobile_payload_cache() -> &'static Mutex<MobilePayloadCache> {
+    static CACHE: OnceLock<Mutex<MobilePayloadCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn build_mobile_payloads() -> Result<(MobileSnapshotPayload, MobileUsagePayload), String> {
     let snapshot = cached_snapshot()?;
     serde_json::to_value(snapshot).map_err(|e| format!("序列化快照失败：{e}"))
 }
