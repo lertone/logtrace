@@ -340,89 +340,33 @@ export default function TodosScreen() {
           </Text>
         ) : null}
 
-          {todos.length === 0 ? (
-            <EmptyState
-              title="这里还没有待办"
-              hint="点右下角的 + 速记一条，或在桌面端分配。"
-              icon="checkbox-outline"
-            />
-          ) : (
-            <View style={{ gap: 9 }}>
-              {todos.map((todo) => (
-                <Card key={todo.id} style={{ gap: 9 }}>
-                  <View style={styles.todoHead}>
-                    <View
-                      style={[
-                        styles.statusDot,
-                        {
-                          backgroundColor:
-                            todo.status === 'doing'
-                              ? palette.ok
-                              : todo.status === 'done'
-                                ? palette.faint
-                                : todo.status === 'failed'
-                                  ? palette.danger
-                                  : palette.warn,
-                        },
-                      ]}
-                    />
-                    <Pressable
-                      style={{ flex: 1 }}
-                      onPress={() =>
-                        openDetail({
-                          title: '待办详情',
-                          subtitle: `${todo.project} · ${statusLabel(todo.status)}`,
-                          text: todo.content,
-                          kind: 'todo',
-                          id: todo.id,
-                          attachments: todo.attachments ?? [],
-                          onSave: async (text) => {
-                            if (!api) throw new Error('还没有连接桌面端');
-                            patchSnapshot((current) => ({
-                              ...current,
-                              todos: current.todos.map((item) =>
-                                item.id === todo.id ? { ...item, content: text } : item,
-                              ),
-                            }));
-                            try {
-                              await api.editTodoContent(todo.id, text);
-                            } catch (e) {
-                              void refresh(true);
-                              throw e;
-                            }
-                            void refresh(true);
-                          },
-                        })
-                      }
-                    >
-                      <Text style={[styles.todoText, { color: palette.text }]} numberOfLines={3}>
-                        {todo.content}
-                      </Text>
-                    </Pressable>
-                  </View>
-                  {todo.attachments?.length ? (
-                    <View style={styles.attachments}>
-                      {todo.attachments.map((item) => (
-                        <Chip key={item.path} label={item.name} icon="document-outline" />
-                      ))}
-                    </View>
-                  ) : null}
-                  <View style={styles.metaRow}>
-                    <AgentBadge id={todo.executorAgent} name={todo.executorAgent} size={16} />
-                    <Chip label={todo.project} icon="folder-outline" />
-                    {todo.blockedBy?.length ? (
-                      <Chip label={`阻塞 ${todo.blockedBy.length}`} tone="warn" />
-                    ) : null}
-                    {todo.attempts ? (
-                      <Chip label={`尝试 ${todo.attempts}`} tone="muted" />
-                    ) : null}
-                    {todo.dispatchStage ? (
-                      <Chip
-                        label={todo.dispatchStage}
-                        tone={
-                          todo.dispatchStage === '已确认接收' ||
-                          todo.dispatchStage === '已启动（终端）'
-                            ? 'ok'
+        <View style={styles.filters}>
+          {FILTERS.map((item) => {
+            const active = filter === item.key;
+            return (
+              <Pressable
+                key={item.key}
+                onPress={() => setFilter(item.key)}
+                style={[
+                  styles.filter,
+                  {
+                    backgroundColor: active ? palette.accent : palette.surface,
+                    borderColor: active ? palette.accent : palette.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: active ? palette.accentText : palette.muted,
+                    fontSize: 11.5,
+                    fontWeight: '600',
+                  }}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
                             : todo.dispatchStage.startsWith('已发送') ||
                                 todo.dispatchStage.startsWith('已写入')
                               ? 'warn'
