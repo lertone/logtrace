@@ -442,40 +442,61 @@ const UsageRowView = memo(function UsageRowView({
             />
           </View>
         </Card>
-
-        <SectionTitle title="数据来源" icon="layers-outline" hint="点开桌面端可筛选，这里按来源摊开" />
-        <View style={{ gap: 8 }}>
-          {ledger.sources.map((source) => {
-            const color = sourceColor(source.id, palette);
-            return (
-              <Card key={source.id} style={{ padding: 12, gap: 4 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
-                  <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700', flex: 1 }}>
-                    {source.label}
-                  </Text>
-                  <Text style={{ color: palette.text, fontSize: 15, fontWeight: '800' }}>
-                    {compact(source.tokens)}
-                  </Text>
-                </View>
-                <Text style={{ color: palette.muted, fontSize: 10.5 }}>
-                  {source.sessions > 0 ? `${source.sessions} 个会话 · ` : ''}
-                  {source.calls} 次调用
-                </Text>
-                <Text style={{ color: palette.faint, fontSize: 10, lineHeight: 15 }}>{source.note}</Text>
-              </Card>
-            );
-          })}
-        </View>
-
-        <SectionTitle title="近 30 天趋势" icon="bar-chart-outline" hint="绿色实测，橙色估算" />
+      );
+    }
+    case 'section':
+      return (
+        <SectionTitle
+          title={row.title}
+          icon={row.icon}
+          hint={row.hint}
+          action={
+            row.chart ? (
+              <Pressable
+                onPress={onOpenChart}
+                hitSlop={8}
+                style={[styles.chartToggle, { borderColor: palette.accentLine, backgroundColor: palette.accentSoft }]}
+                accessibilityLabel="展开全屏折线统计图"
+              >
+                <Ionicons name="analytics-outline" size={13} color={palette.accent} />
+                <Text style={{ color: palette.accent, fontSize: 10.5, fontWeight: '700' }}>折线图</Text>
+              </Pressable>
+            ) : undefined
+          }
+        />
+      );
+    case 'source': {
+      const { source } = row;
+      const color = sourceColor(source.id, palette);
+      return (
+        <Card style={{ padding: 12, gap: 4 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
+            <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700', flex: 1 }}>
+              {source.label}
+            </Text>
+            <Text style={{ color: palette.text, fontSize: 15, fontWeight: '800' }}>
+              {compact(source.tokens)}
+            </Text>
+          </View>
+          <Text style={{ color: palette.muted, fontSize: 10.5 }}>
+            {source.sessions > 0 ? `${source.sessions} 个会话 · ` : ''}
+            {source.calls} 次调用
+          </Text>
+          <Text style={{ color: palette.faint, fontSize: 10, lineHeight: 15 }}>{source.note}</Text>
+        </Card>
+      );
+    }
+    case 'trend': {
+      const { daily, dailyMax } = row;
+      return (
         <Card style={{ padding: 12 }}>
           <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 110 }}>
-            {daily.map((row) => {
-              const height = Math.max(2, Math.round((row.tokens / dailyMax) * 100));
-              const observedRatio = row.tokens > 0 ? row.observedTokens / row.tokens : 1;
+            {daily.map((day) => {
+              const height = Math.max(2, Math.round((day.tokens / dailyMax) * 100));
+              const observedRatio = day.tokens > 0 ? day.observedTokens / day.tokens : 1;
               return (
-                <View key={row.date} style={{ flex: 1, height: '100%', justifyContent: 'flex-end' }}>
+                <View key={day.date} style={{ flex: 1, height: '100%', justifyContent: 'flex-end' }}>
                   <View
                     style={{
                       height: `${height}%`,
