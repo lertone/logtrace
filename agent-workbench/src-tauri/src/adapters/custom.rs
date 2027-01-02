@@ -41,6 +41,24 @@ pub fn save_custom_adapters(list: &[CustomAdapter]) -> Result<(), String> {
     std::fs::write(custom_adapters_file(), text).map_err(|e| e.to_string())
 }
 
+/// 把一条自定义登记转成对外的适配器描述（统一走 ACP 族）。
+pub fn custom_to_adapter(custom: CustomAdapter) -> AgentAdapter {
+    AgentAdapter {
+        agent_id: custom.agent_id.clone(),
+        name: if custom.name.trim().is_empty() {
+            custom.agent_id.clone()
+        } else {
+            custom.name.clone()
+        },
+        vendor: custom.vendor.clone(),
+        family: AdapterFamily::Acp,
+        commands: vec![custom.command.clone()],
+        args: custom.args.clone(),
+        capabilities: acp_capabilities(custom.list_sessions, false),
+        cataloged: false,
+    }
+}
+
 /// 合并内置与自定义适配器：自定义的同名 id 覆盖内置。
 pub fn all_adapters_with_custom() -> Vec<AgentAdapter> {
     let mut list = list_adapters();
@@ -48,20 +66,7 @@ pub fn all_adapters_with_custom() -> Vec<AgentAdapter> {
         if custom.agent_id.trim().is_empty() || custom.command.trim().is_empty() {
             continue;
         }
-        let adapter = AgentAdapter {
-            agent_id: custom.agent_id.clone(),
-            name: if custom.name.trim().is_empty() {
-                custom.agent_id.clone()
-            } else {
-                custom.name.clone()
-            },
-            vendor: custom.vendor.clone(),
-            family: AdapterFamily::Acp,
-            commands: vec![custom.command.clone()],
-            args: custom.args.clone(),
-            capabilities: acp_capabilities(custom.list_sessions),
-            cataloged: false,
-        };
+        let adapter = custom_to_adapter(custom);
         if let Some(existing) = list.iter_mut().find(|a| a.agent_id == adapter.agent_id) {
             *existing = adapter;
         } else {

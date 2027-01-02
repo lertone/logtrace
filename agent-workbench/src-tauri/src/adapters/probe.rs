@@ -16,18 +16,24 @@ pub fn probe_acp_command(command: &str, args: &[String]) -> Result<(), String> {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    let target = if std::path::Path::new(command).exists() {
-        std::path::PathBuf::from(command)
+    let (target, kind) = if std::path::Path::new(command).exists() {
+        let path = std::path::PathBuf::from(command);
+        // 用户直接填路径时没有解析结果，按扩展名猜一个执行方式。
+        let kind = if path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+            .unwrap_or(false)
+        {
+            crate::commands::CliKind::Shell
+        } else {
+            crate::commands::CliKind::Exe
+        };
+        (path, kind)
     } else {
-        // 借助现有 CLI 解析器在 PATH 里找命令。
+        // 借助现有 CLI 解析器在 PATH 里找命令，并沿用它的执行方式判断
+        // （npm 安装的 .js 命令需要走 Node，不能按 exe 直接起）。
         crate::commands::resolve_cli(command)
-            .map(|(path, _)| path)
             .ok_or_else(|| format!("没有找到命令：{command}"))?
-    };
-    let kind = if target.extension().map(|e| e.eq_ignore_ascii_case("cmd")).unwrap_or(false) {
-        crate::commands::CliKind::Shell
-    } else {
-        crate::commands::CliKind::Exe
     };
     let mut cmd = crate::commands::cli_target_command(&target, kind);
     for arg in args {

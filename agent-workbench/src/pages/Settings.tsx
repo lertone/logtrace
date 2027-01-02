@@ -301,6 +301,7 @@ export function Settings({
     args: "",
   });
   const [adapterBusy, setAdapterBusy] = useState(false);
+  const [adaptersLoaded, setAdaptersLoaded] = useState(false);
   const [active, setActive] = useState<SettingsGroupId>("approval");
   const rootRef = useRef<HTMLDivElement>(null);
   const dialog = useDialog();
@@ -309,7 +310,9 @@ export function Settings({
   const loadAdapters = async () => {
     try {
       setAdapters(await api.agentAdapters());
+      setAdaptersLoaded(true);
     } catch (e) {
+      setAdaptersLoaded(true);
       notify("error", errText(e));
     }
   };
@@ -358,6 +361,8 @@ export function Settings({
     window.setTimeout(() => api.assistantStatus().then(setAssistant).catch(() => {}), 240);
     window.setTimeout(() => api.gatewayStatus().then(setGateway).catch(() => {}), 320);
     window.setTimeout(() => api.autostartStatus().then(setAutostart).catch(() => {}), 400);
+    // 适配器列表很轻，和导航徽标一起在打开设置时就加载，避免徽标一直显示「加载中…」。
+    window.setTimeout(() => void loadAdapters(), 480);
     // 伴侣/中转状态较慢，等页面稳定后再加载，避免一打开设置就卡一下。
     window.setTimeout(loadCompanionStatus, 1200);
   }, []);
@@ -1177,7 +1182,7 @@ export function Settings({
       icon: <Sparkles size={18} />,
       badges: [
         {
-          text: adapters.length > 0 ? `${adapters.length} 个适配器` : "加载中…",
+          text: adaptersLoaded ? `${adapters.length} 个适配器` : "加载中…",
           tone: "muted",
         },
       ],

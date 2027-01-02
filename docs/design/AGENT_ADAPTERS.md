@@ -10,7 +10,8 @@
 | **Codex 族** | Codex CLI | `app-server` | `~/.codex/sessions/**/rollout-*.jsonl` | AGENTS.md |
 | **ACP 族** | OpenCode / Copilot / Gemini / Qwen / Kimi / iFlow / Cursor / 豆包 / MiniMax / Qoder / CodeBuddy / Trae / Cline / Kilo / Auggie / Goose / OpenHands / **PI 等任意 ACP CLI** | JSON-RPC over stdio | 由 CLI 自己上报 | 各自约定 |
 
-实现文件：`agent-workbench/src-tauri/src/adapters.rs`。
+实现文件：`agent-workbench/src-tauri/src/adapters/`（`mod.rs` 类型定义 / `builtin.rs` 内置表 /
+`custom.rs` 自定义登记 / `probe.rs` 探测与命令 / `resolve.rs` 解析与能力分派）。
 
 以前 CLI 的特判散落在 `session_chat.rs`、`sessions/agents.rs`、`usage.rs`、`cli_catalog.rs`，
 新增一个 CLI 要改四五个地方。现在统一在适配器描述里：**能力位 + 命令 + 参数**。
@@ -89,6 +90,11 @@ adapters::adapter_for(id)       // 完整描述
 ## 设计取舍
 
 - **能力位而不是类型判断**：UI 用 `capabilities.chat` 等决定是否展示入口，新族只需补能力位。
+  `supports_one_shot` 也只看 `capabilities.one_shot`；ACP 族里 opencode / copilot-cli 的
+  一次性执行能力记在 `ACP_ONE_SHOT`，不再在函数里硬编码 agent_id。
 - **探测再落盘**：避免接入一个根本不是 ACP 的命令，聊天时才发现一直失败。
-- **内置 + 自定义合并**：自定义 id 覆盖内置，避免「内置没有、用户也无法接」的尴尬。
-- **0.14.1 范围**：`adapters.rs` 是描述层；聊天/会话的既有实现按族分派到原有函数，未重写协议实现。
+- **内置 + 自定义合并**：自定义 id 覆盖内置，避免「内置没有、用户也无法接」的尴尬；
+  解析层 `adapter_for` 同样优先查自定义，否则聊天会落到 Codex 的 `app-server` 分支。
+- **解析层与设置页看到的是同一份数据**：`is_acp` / `acp_launch` / `acp_supports_list` 全部
+  走 `adapter_for`（含自定义），不再只查内置表。
+- **0.14.1 范围**：`adapters/` 是描述层；聊天/会话的既有实现按族分派到原有函数，未重写协议实现。

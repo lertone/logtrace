@@ -71,10 +71,16 @@ pub(super) const ACP_SPECS: &[(&str, &str, &str, &[&str], &[&str], bool)] = &[
     ("openhands", "OpenHands", "All Hands AI", &["openhands"], &["acp"], false),
 ];
 
-pub(super) fn acp_capabilities(list_sessions: bool) -> AdapterCapabilities {
+/// ACP 族里额外支持「一次性非交互执行」的 CLI。
+///
+/// 之前 `supports_one_shot` 硬编码了 opencode / copilot-cli，能力位与函数不一致；
+/// 现在这条事实回到能力位：UI 与调用方只看 `capabilities.one_shot`。
+pub(super) const ACP_ONE_SHOT: &[&str] = &["opencode", "copilot-cli"];
+
+pub(super) fn acp_capabilities(list_sessions: bool, one_shot: bool) -> AdapterCapabilities {
     AdapterCapabilities {
         chat: true,
-        one_shot: false,
+        one_shot,
         list_sessions,
         native_usage: false,
         instruction_file: true,
@@ -94,7 +100,7 @@ pub fn acp_adapter(agent_id: &str) -> Option<AgentAdapter> {
             family: AdapterFamily::Acp,
             commands: commands.iter().map(|c| (*c).into()).collect(),
             args: args.iter().map(|a| (*a).into()).collect(),
-            capabilities: acp_capabilities(*list),
+            capabilities: acp_capabilities(*list, ACP_ONE_SHOT.contains(id)),
             cataloged: true,
         })
 }
