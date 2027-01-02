@@ -793,9 +793,12 @@ fn collect_shortcuts(dir: &Path, out: &mut Vec<DiscoveredApp>, depth: usize) {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if looks_like_agent(&name) {
-                // 有真实目标就用目标路径，方便后续直接启动；没有就保留 .lnk。
-                let target = resolve_lnk_target(&path)
-                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                // 只有指向真实可执行文件的快捷方式才算应用。指向文件夹的
+                // 快捷方式多半是项目入口（例如桌面上「claude做的火柴人.lnk」
+                // 指向项目目录），按文件名匹配会把项目名误当成 Agent。
+                let Some(target) = resolve_lnk_target(&path) else {
+                    continue;
+                };
                 out.push(DiscoveredApp {
                     name,
                     path: target,

@@ -4102,6 +4102,8 @@ fn warm_touch(warm: &WarmSession) -> Option<(String, String, Usage)> {
     let mut state = warm.state.lock().ok()?;
     let active = state.active.as_mut()?;
     active.last_activity = now_millis();
+    // 活跃时间要跟着回合一起刷新，否则常驻进程会在用户正用着的时候被空闲回收。
+    warm.last_used.store(now_millis(), Ordering::SeqCst);
     Some((
         active.run_id.clone(),
         active.session_out.clone(),
@@ -5536,6 +5538,8 @@ fn run_chat_warm(
         Err(error) => return Err(error),
     };
     let (tx, rx) = std::sync::mpsc::channel();
+    // 发送消息也算活跃，否则刚发完一轮还没等到回复时进程可能被空闲回收。
+    warm.last_used.store(now_millis(), Ordering::SeqCst);
     {
         let Ok(mut state) = warm.state.lock() else {
             return Err("常驻会话状态损坏，请重新打开这个会话".into());

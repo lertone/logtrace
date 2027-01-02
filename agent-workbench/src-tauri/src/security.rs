@@ -376,7 +376,8 @@ pub fn install_precommit_hook(project: &Project) -> Result<GuardResult, String> 
             let _ = fs::copy(&push_path, &push_backup);
         }
     }
-    fs::write(&push_path, push_hook_script()).map_err(|e| format!("写入 pre-push 失败：{e}"))?;
+    fs::write(&push_path, push_hook_script(crate::ledger::load_config().block_push))
+        .map_err(|e| format!("写入 pre-push 失败：{e}"))?;
     crate::platform::make_executable(&push_path);
 
     let message = match action {
@@ -392,11 +393,17 @@ pub fn install_precommit_hook(project: &Project) -> Result<GuardResult, String> 
     })
 }
 
-fn push_hook_script() -> String {
-    r#"#!/bin/sh
+/// 钩子必须读配置而不是只看环境变量：设置页改了「推送拦截策略」之后，
+/// 已经装好的 pre-push 如果不重写，就仍然按旧开关拦截（用户改完配置
+/// 依然推不上去）。这里把配置值写死进脚本，改配置时重装即可生效。
+fn push_hook_script(block_push: bool) -> String {
+    format!(
+        r#"#!/bin/sh
 # >>> agent-ledger push guard v1 >>>
-# Installed by Log Trace. Pushing is only allowed from the Log Trace approval gate.
-if [ "$LOGTRACE_ALLOW_PUSH" != "1" ]; then
+# Installed by Log Trace. Do not edit this block manually.
+# BLOCK_PUSH=1 表示只允许工作台受控推送；=0 表示放行所有推送。
+BLOCK_PUSH={block}
+if [ "$BLOCK_PUSH" = "1" ] && [ "$LOGTRACE_ALLOW_PUSH" != "1" ]; then
   echo "" >&2
   echo "[Log Trace] push 被阻断：请在工作台的「项目与注入」中使用受控推送。" >&2
   echo "[Log Trace] 该守卫对所有 Agent、IDE 和终端一致生效。" >&2
@@ -408,8 +415,9 @@ if [ -f "$BACKUP" ]; then
 fi
 exit 0
 # <<< agent-ledger push guard v1 <<<
-"#
-    .to_string()
+"#,
+        block = if block_push { 1 } else { 0 }
+    )
 }
 
 const BASH_GUARD: &str = r#"# Log Trace PreToolUse guard (Bash)

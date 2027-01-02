@@ -4559,6 +4559,16 @@ pub fn update_config(config: Config) -> Result<Config, String> {
     }
     let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     fs::write(paths::config_file(), json).map_err(|e| format!("保存配置失败：{e}"))?;
+    // 「推送拦截策略」写在 pre-push 钩子里，改完配置必须重写各项目的钩子，
+    // 否则设置页的开关对已经装过守卫的项目不生效。
+    for project in projects::load_projects() {
+        if project.guard_disabled || projects::is_container_blocked(&project) {
+            continue;
+        }
+        if git_guard::is_git(&project.path) {
+            let _ = security::install_precommit_hook(&project);
+        }
+    }
     Ok(config)
 }
 
