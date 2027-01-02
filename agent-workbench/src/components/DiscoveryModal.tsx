@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { FolderOpen, FolderSearch, GitBranch, RefreshCw, Search } from "lucide-react";
 import { Modal } from "./Modal";
-import { api, errText } from "../lib/api";
-import { shortPath } from "../lib/format";
+import { api, errText } from "../lib/api";import { shortPath } from "../lib/format";
 import type { DiscoveredProject, Snapshot } from "../lib/types";
 
 export function DiscoveryModal({
@@ -22,6 +21,8 @@ export function DiscoveryModal({
   const [onlyGit, setOnlyGit] = useState(false);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [installGuard, setInstallGuard] = useState(false);
+  const [injectContract, setInjectContract] = useState(false);
 
   const scan = async () => {
     setScanning(true);
@@ -63,7 +64,7 @@ export function DiscoveryModal({
     let ok = 0;
     try {
       for (const path of selected) {
-        await api.addProject(path);
+        await api.addProject(path, { installGuard, injectContract });
         ok += 1;
       }
       notify("ok", `已登记 ${ok} 个项目`);
@@ -132,6 +133,22 @@ export function DiscoveryModal({
           </label>
         </div>
         <div className="toolbar-right">
+          <label className="check" title="写入 .git/hooks/pre-commit 与 pre-push，终端提交/推送会被检查">
+            <input
+              type="checkbox"
+              checked={installGuard}
+              onChange={(e) => setInstallGuard(e.target.checked)}
+            />
+            同时安装 Git 守卫
+          </label>
+          <label className="check" title="改写项目里的 AGENTS.md / CLAUDE.md 等指令文件">
+            <input
+              type="checkbox"
+              checked={injectContract}
+              onChange={(e) => setInjectContract(e.target.checked)}
+            />
+            同时注入契约
+          </label>
           <button className="btn ghost sm" onClick={scan} disabled={scanning}>
             <RefreshCw size={12} className={scanning ? "spin" : ""} /> 重新扫描
           </button>
