@@ -340,6 +340,116 @@ const INITIAL_THEME: ThemeSlice = {
 
 const INITIAL_SYNC: SyncSlice = {
   loading: true,
+  syncing: false,
+  online: false,
+  error: '',
+  lastSync: null,
+  activeUrl: '',
+};
+
+const INITIAL_UPDATE: UpdateSlice = {
+  info: null,
+  checking: false,
+  progress: null,
+  installing: false,
+  error: '',
+};
+
+let mirrorState: MirrorState = {
+  session: null,
+  api: null,
+  hosts: [],
+  activeHostId: '',
+  theme: INITIAL_THEME,
+  sync: INITIAL_SYNC,
+  snapshot: null,
+  pending: [],
+  chatRecent: {},
+  update: INITIAL_UPDATE,
+};
+
+const mirrorListeners = new Set<() => void>();
+
+function subscribeMirror(listener: () => void) {
+  mirrorListeners.add(listener);
+  return () => {
+    mirrorListeners.delete(listener);
+  };
+}
+
+function updateMirror(patch: Partial<MirrorState>) {
+  let changed = false;
+  const next: MirrorState = { ...mirrorState };
+  for (const key of Object.keys(patch) as (keyof MirrorState)[]) {
+    const value = patch[key];
+    if (value !== undefined && value !== next[key]) {
+      (next as unknown as Record<string, unknown>)[key] = value;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  mirrorState = next;
+  mirrorListeners.forEach((listener) => listener());
+}
+
+function useMirror<T>(
+  selector: (state: MirrorState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const cache = useRef<{ state: MirrorState; value: T } | null>(null);
+  const getSnapshot = () => {
+    const state = mirrorState;
+    const previous = cache.current;
+    if (previous && previous.state === state) return previous.value;
+    const next = selector(state);
+    if (previous && isEqual(previous.value, next)) {
+      cache.current = { state, value: previous.value };
+      return previous.value;
+    }
+    cache.current = { state, value: next };
+    return next;
+  };
+  return useSyncExternalStore(subscribeMirror, getSnapshot, getSnapshot);
+}
+
+/** 动作表用模块级引用转发：方法身份永远不变，组件不会因为回调变化重渲染。 */
+const actionsHolder: { current: AppContextValue | null } = { current: null };
+
+export interface AppActions {
+  refresh: (silent?: boolean) => Promise<void>;
+  act: <T>(run: (api: CompanionApi) => Promise<T>) => Promise<T>;
+  queueAction: (action: PendingInput) => void;
+  discardPending: (match: (action: PendingAction) => boolean) => void;
+  patchSnapshot: (update: (snapshot: Snapshot) => Snapshot) => void;
+  markChatRecent: (keys: string[]) => void;
+  setAppearance: (patch: Partial<Appearance>) => void;
+  pair: (payload: PairPayload) => Promise<void>;
+  switchHost: (id: string) => Promise<void>;
+  updateHost: (
+    id: string,
+    patch: { baseUrl?: string; name?: string; altUrls?: string[] },
+  ) => Promise<void>;
+  removeHost: (id: string) => Promise<void>;
+  disconnect: () => Promise<void>;
+  checkUpdate: (manual?: boolean) => Promise<UpdateInfo | null>;
+  installUpdate: () => Promise<boolean>;
+}
+
+const appActions: AppActions = {
+  refresh: (silent) => actionsHolder.current!.refresh(silent),
+  act: (run) => actionsHolder.current!.act(run),
+  queueAction: (action) => actionsHolder.current!.queueAction(action),
+  discardPending: (match) => actionsHolder.current!.discardPending(match),
+  patchSnapshot: (update) => actionsHolder.current!.patchSnapshot(update),
+  markChatRecent: (keys) => actionsHolder.current!.markChatRecent(keys),
+  setAppearance: (patch) => actionsHolder.current!.setAppearance(patch),
+  pair: (payload) => actionsHolder.current!.pair(payload),
+  switchHost: (id) => actionsHolder.current!.switchHost(id),
+  updateHost: (id, patch) => actionsHolder.current!.updateHost(id, patch),
+  removeHost: (id) => actionsHolder.current!.removeHost(id),
+  disconnect: () => actionsHolder.current!.disconnect(),
+  checkUpdate: (manual) => actionsHolder.current!.checkUpdate(manual),
+  installUpdate: () => actionsHolder.current!.installUpdate(),
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
