@@ -692,6 +692,39 @@ pub fn devices() -> Vec<DeviceView> {
     device_views(store)
 }
 
+/// 生成公网二维码时按需建房并连接公共中继。首次启动不会自动建房，也不会
+/// 主动连任何外部中继；只有用户点击「生成公网配对二维码」才在这里显式开启。
+fn ensure_public_relay(mode: Option<&str>) -> Result<(), String> {
+    let public_only = matches!(
+        mode.unwrap_or("auto").trim().to_ascii_lowercase().as_str(),
+        "public" | "remote"
+    );
+    if !public_only {
+        return Ok(());
+    }
+    let mut config = ledger::load_config();
+    let custom = config.relay_remote_base.trim();
+    let base = if custom.is_empty() {
+        crate::DEFAULT_RELAY_BASE.to_string()
+    } else {
+        custom.trim_end_matches('/').to_string()
+    };
+    if base.is_empty() {
+        return Ok(());
+    }
+    if config.relay_remote_url.trim().is_empty() || !config.relay_remote_enabled {
+        if !config.relay_remote_enabled {
+            config.relay_remote_enabled = true;
+            let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+            std::fs::write(paths::config_file(), json)
+                .map_err(|e| format!("保存配置失败：{e}"))?;
+        }
+        let url = crate::relay_remote::ensure_room(&base)?;
+        crate::relay_remote::start(&url)?;
+    }
+    Ok(())
+}
+
 /// 根据二维码线路过滤地址：
 /// - `lan`：只包含局域网地址（强制走同一 Wi-Fi，不混入中继）；
 /// - `public`：只包含公网可达地址（公共中继优先，其次自建中继与组网），
@@ -809,6 +842,7 @@ pub fn create_pairing(
     if !RUNNING.load(Ordering::Relaxed) {
         return Err("手机伴侣没有运行：请先启用伴侣并保存（或点击保存并重启伴侣）".into());
     }
+    ensure_public_relay(mode.as_deref())?;
     let urls = pairing_urls(mode.as_deref());
     if urls.is_empty() {
         return Err(empty_pairing_message(mode.as_deref()));
@@ -870,6 +904,7 @@ pub fn rotate_device(id: &str, mode: Option<String>) -> Result<PairingInfo, Stri
     if !RUNNING.load(Ordering::Relaxed) {
         return Err("手机伴侣没有运行：请先启用伴侣并保存（或点击保存并重启伴侣）".into());
     }
+    ensure_public_relay(mode.as_deref())?;
     let urls = pairing_urls(mode.as_deref());
     if urls.is_empty() {
         return Err(empty_pairing_message(mode.as_deref()));
