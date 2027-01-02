@@ -1,6 +1,23 @@
 # 更新日志
 
-本文件记录 Log Trace 的功能与界面变更。当前版本 **0.13.9**。
+本文件记录 Log Trace 的功能与界面变更。当前版本 **0.14.0**。
+
+## [0.14.0] — 2027-01-02
+
+### 手机端性能与架构
+- **细粒度状态订阅**：全局 store 改为外部镜像 store + 选择器 hooks（`useProjects` / `useTodos` / `useEntries` / `useChatRuns` / `useTheme` / `useActions` 等）。卡片、徽标、Markdown、Toast / 详情面板、底部导航不再跟着任意快照变化整树重绘；后台静默刷新不再翻转 `syncing`，聊天回复中与定时同步时不再全屏重绘。
+- **快照分区复用**：桌面端为 `projects` / `agents` / `entries` / `proposals` / `todos` / `stats` / `config` / `usage` / `timing` / `chatRuns` / `chatSessionMeta` / `notifications` 各分区生成版本号，手机端只替换发生变化分区的对象引用；正在回复时只有对话页与「回复中」胶囊刷新，概览、项目、待办不重绘，聊天流式期间也不再反复序列化写盘。
+- **长列表虚拟化与行级缓存**：项目、待办、账本、用量、对话抽屉改为 `FlatList` 按需渲染 + 行组件 `memo`；概览速记先渲染 25 条可展开更多；弹层内容仅在打开时挂载，避免每次渲染都创建整棵隐藏表单。
+- **导航与页面切换**：根导航树与手势对象稳定化（`useMemo` + 稳定回调），切 Tab / 切页面不再重建整个 Stack；底部导航栏、快捷登记 FAB、抽屉只在相关切片变化时更新；聊天页只订阅 `chatRuns` / `chatRevision` / `chatSessionMeta`。
+- **模块秒开**：人设 / 技能 / 用量页新增进程内同步缓存，二次进入不再先闪 Loading；用量账本从主快照拆到独立接口并本地缓存，打开先显示缓存再后台按版本校验。
+
+### 端到端同步
+- **手机快照瘦身**：主快照去掉手机不消费的字段（`modelUsage` / `tokenDaily` / `taskUsage` / `gatewayCalls` / `skills` / `ledgerPath` / `gatewayHijack`），并把统一用量账本拆到独立接口，主快照体积大幅下降。
+- **版本号条件请求**：手机拉快照带 `x-lt-snap-ver`，桌面端内容没变直接返回 `204`；后台 20 秒轮询改为先取几十字节的 `/companion/v1/snapshot/meta` 版本号，版本没变不再下载、解密、解析整份快照。
+- **用量账本按需接口**：新增 `/companion/v1/usage`（带 `x-lt-usage-ver` 条件请求与 `204`），打开用量页才拉取并写入本地缓存。
+- **局域网优先线路**：多线路候选优先尝试局域网直连（1.6 秒快速超时，失败冷却 45 秒自动走中继），回到前台自动重置，在家不再一直绕公网中继。
+- **加解密提速**：base64url 查表解码 + 优先使用原生 `TextEncoder` / `TextDecoder`，大响应解密更快。
+- **兼容旧版桌面端**：没有 `/snapshot/meta`、`/usage` 时自动退回条件快照与快照内 `usageLedger`。
 
 ## [0.13.9] — 2027-01-02
 
