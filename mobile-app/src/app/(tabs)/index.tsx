@@ -485,87 +485,27 @@ export default function OverviewScreen() {
             </View>
           ) : (
             <View style={{ marginTop: 4 }}>
-              {notes.map((note) => {
-                const done = Boolean(noteDone.get(note.id));
-                const accent = noteColor(note.id);
-                return (
-                  <View
-                    key={note.id}
-                    style={[
-                      styles.noteItem,
-                      {
-                        backgroundColor: palette.surface2,
-                        borderColor: done ? palette.border : `${accent}55`,
-                      },
-                    ]}
-                  >
-                    <View style={[styles.noteAccent, { backgroundColor: accent }]} />
-                    <Pressable
-                      onPress={() => toggleNote(note)}
-                      disabled={noteBusy === note.id}
-                      hitSlop={8}
-                      accessibilityLabel="完成这条速记"
-                      style={[
-                        styles.noteCheck,
-                        { borderColor: done ? palette.ok : accent },
-                        done && { backgroundColor: palette.ok },
-                      ]}
-                    >
-                      {done ? (
-                        <Ionicons name="checkmark" size={12} color={palette.accentText} />
-                      ) : null}
-                    </Pressable>
-                    <Pressable
-                      style={{ flex: 1, gap: 4 }}
-                      onPress={() =>
-                        openDetail({
-                          title: '速记详情',
-                          subtitle: timeAgo(note.timestamp),
-                          text: note.summary || note.message || note.content || '速记',
-                          kind: 'note',
-                          id: note.id,
-                          attachments: note.attachments ?? [],
-                          onSave: async (text) => {
-                            patchSnapshot((current) => ({
-                              ...current,
-                              entries: current.entries.map((entry) =>
-                                entry.id === note.id
-                                  ? { ...entry, summary: text, content: text, message: text }
-                                  : entry,
-                              ),
-                            }));
-                            queueAction({ kind: 'note_edit', noteId: note.id, content: text });
-                            show(online ? '已保存' : '已离线保存修改，联网后同步', 'ok');
-                          },
-                        })
-                      }
-                    >
-                      <Text
-                        style={[
-                          styles.noteText,
-                          { color: done ? palette.faint : palette.text },
-                          done && { textDecorationLine: 'line-through' },
-                        ]}
-                        numberOfLines={4}
-                      >
-                        {note.summary || note.message || note.content || '速记'}
-                      </Text>
-                      <Text style={[styles.noteTime, { color: palette.faint }]}>
-                        {timeAgo(note.timestamp)} · 点开查看 / 编辑
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => removeNote(note)}
-                      disabled={noteBusy === note.id}
-                      hitSlop={10}
-                      accessibilityLabel="删除这条速记"
-                      style={{ opacity: noteBusy === note.id ? 0.4 : 1, padding: 2 }}
-                    >
-                      <Ionicons name="trash-outline" size={15} color={palette.faint} />
-                    </Pressable>
-                  </View>
-                );
-              })}
+              {shownNotes.map((note) => (
+                <NoteRow
+                  key={note.id}
+                  note={note}
+                  done={Boolean(noteDone.get(note.id))}
+                  busy={noteBusy === note.id}
+                  onToggle={toggleNote}
+                  onRemove={removeNote}
+                  onOpen={openNote}
+                />
+              ))}
+              {notes.length > shownNotes.length ? (
+                <Pressable
+                  onPress={() => setVisibleNotes((count) => count + NOTE_PAGE)}
+                  style={[styles.moreNotes, { borderColor: palette.border }]}
+                >
+                  <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>
+                    显示更多（还有 {notes.length - shownNotes.length} 条）
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           )}
           {deletedNote ? (
@@ -592,10 +532,8 @@ export default function OverviewScreen() {
             </View>
           ) : null}
         </View>
-
       </View>
     </Screen>
-    </>
   );
 }
 
