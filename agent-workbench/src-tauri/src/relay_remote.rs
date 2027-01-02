@@ -12,7 +12,7 @@ use serde::Serialize;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::WebSocket;
@@ -212,11 +212,32 @@ fn describe_ws_error(error: &tungstenite::Error) -> String {
     }
 }
 
+/// 中继读循环的轮询间隔：底层连接设了读超时，超时醒来后检查是否该发心跳或重连。
+const RELAY_POLL: Duration = Duration::from_secs(5);
+/// 多久没有收到任何帧（含 Pong）就判定连接已失效。
+const RELAY_IDLE_LIMIT: Duration = Duration::from_secs(70);
+/// 心跳 Ping 间隔。
+const RELAY_PING_EVERY: Duration = Duration::from_secs(25);
+
+/// 给底层 TCP 连接设置读超时，避免半开连接让读线程永远阻塞。
+fn set_relay_read_timeout(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>) {
+    match socket.get_mut() {
+        MaybeTlsStream::Plain(stream) => {
+            let _ = stream.set_read_timeout(Some(RELAY_POLL));
+        }
+        MaybeTlsStream::Rustls(stream) => {
+            let _ = stream.get_mut().set_read_timeout(Some(RELAY_POLL));
+        }
+        _ => {}
+    }
+}
+
 /// 连接公共中继 WebSocket。`wss://` 使用系统根证书 + 构建时注入的私有 CA，
 /// 这样连接自建 IP 证书服务器时不需要用户手动信任证书。
 fn connect_relay(ws_url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
     if !ws_url.starts_with("wss://") {
-        let (socket, _) = tungstenite::connect(ws_url).map_err(|e| describe_ws_error(&e))?;
+        let (mut socket, _) = tungstenite::connect(ws_url).map_err(|e| describe_ws_error(&e))?;
+        set_relay_read_timeout(&mut socket);
         return Ok(socket);
     }
     let request = ws_url
@@ -244,7 +265,7 @@ fn connect_relay(ws_url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, S
     let stream = stream.ok_or_else(|| format!("连接中继失败：{last_error}"))?;
     let _ = stream.set_nodelay(true);
     let config = tls_config()?;
-    let (socket, _) = tungstenite::client_tls_with_config(
+    let (mut socket, _) = tungstenite::client_tls_with_config(
         request,
         stream,
         None,
@@ -254,7 +275,20 @@ fn connect_relay(ws_url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, S
         tungstenite::handshake::HandshakeError::Failure(err) => describe_ws_error(&err),
         other => format!("中继 TLS 握手失败：{other}"),
     })?;
+    set_relay_read_timeout(&mut socket);
     Ok(socket)
+}
+
+/// 读循环里的单次读取结果：超时只是醒来检查心跳，其余错误交给外层重连。
+fn is_timeout_error(error: &tungstenite::Error) -> bool {
+    matches!(
+        error,
+        tungstenite::Error::Io(io_error)
+            if matches!(
+                io_error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            )
+    )
 }
 
 pub fn start(base_url: &str) -> Result<(), String> {
@@ -277,6 +311,8 @@ pub fn start(base_url: &str) -> Result<(), String> {
                     backoff = 2;
                     connected_slot().store(true, Ordering::SeqCst);
                     set_detail("公共中继已连接".to_string());
+                    let mut last_seen = Instant::now();
+                    let mut last_ping = Instant::now();
                     loop {
                         if !ENABLED.load(Ordering::SeqCst)
                             || GENERATION.load(Ordering::SeqCst) != generation
@@ -285,11 +321,13 @@ pub fn start(base_url: &str) -> Result<(), String> {
                         }
                         match socket.read() {
                             Ok(tungstenite::Message::Text(text)) => {
+                                last_seen = Instant::now();
                                 if let Some(reply) = handle_envelope(&text) {
                                     let _ = socket.send(tungstenite::Message::Text(reply.into()));
                                 }
                             }
                             Ok(tungstenite::Message::Binary(bytes)) => {
+                                last_seen = Instant::now();
                                 if let Ok(text) = String::from_utf8(bytes.to_vec()) {
                                     if let Some(reply) = handle_envelope(&text) {
                                         let _ = socket
@@ -297,9 +335,28 @@ pub fn start(base_url: &str) -> Result<(), String> {
                                     }
                                 }
                             }
+                            Ok(tungstenite::Message::Ping(_)) => {
+                                last_seen = Instant::now();
+                            }
+                            Ok(tungstenite::Message::Pong(_)) => {
+                                last_seen = Instant::now();
+                            }
                             Ok(tungstenite::Message::Close(_)) => break,
                             Ok(_) => continue,
+                            Err(error) if is_timeout_error(&error) => {
+                                // 读超时只是醒来检查心跳；真正失效靠下面空闲判定。
+                            }
                             Err(_) => break,
+                        }
+                        // 心跳：定时 Ping，长时间收不到任何帧说明连接已被网络静默掐断，主动重连。
+                        if last_ping.elapsed() >= RELAY_PING_EVERY {
+                            last_ping = Instant::now();
+                            if socket.send(tungstenite::Message::Ping(Vec::new().into())).is_err() {
+                                break;
+                            }
+                        }
+                        if last_seen.elapsed() >= RELAY_IDLE_LIMIT {
+                            break;
                         }
                     }
                     connected_slot().store(false, Ordering::SeqCst);
