@@ -56,7 +56,15 @@ import type {
 
 export const api = {
   snapshot: () => invoke<Snapshot>("get_snapshot"),
-  addProject: (path: string) => invoke<Project>("add_project", { path }),
+  addProject: (
+    path: string,
+    options?: { installGuard?: boolean; injectContract?: boolean },
+  ) =>
+    invoke<Project>("add_project", {
+      path,
+      installGuard: options?.installGuard ?? false,
+      injectContract: options?.injectContract ?? false,
+    }),
   discoverProjects: () => invoke<DiscoveredProject[]>("discover_projects"),
   searchProjectFiles: (query: string, limit = 80) =>
     invoke<ProjectFileHit[]>("search_project_files", { query, limit }),

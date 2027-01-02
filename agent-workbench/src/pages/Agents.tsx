@@ -21,6 +21,7 @@ import { categoryLabel, fmtDateTime, timeAgo } from "../lib/format";
 import { CHAT_AGENTS } from "../lib/chatAgents";
 import { AgentIcon } from "../components/AgentIcon";
 import { SelectMenu } from "../components/SelectMenu";
+import { RegisterProjectModal } from "../components/RegisterProjectModal";
 
 type Region = "all" | "cn" | "global" | "local";
 
@@ -56,6 +57,7 @@ export function Agents({
 }) {
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [loading, setLoading] = useState(true);
+  const [registerPath, setRegisterPath] = useState<string | null>(null);
   const [agent, setAgent] = useState("all");
   const [region, setRegion] = useState<Region>("all");
   const [query, setQuery] = useState("");
@@ -262,9 +264,18 @@ export function Agents({
       path = await pickFolder();
       if (!path) return;
     }
+    setRegisterPath(path);
+  };
+
+  const confirmRegister = async (options: {
+    installGuard: boolean;
+    injectContract: boolean;
+  }) => {
+    if (!registerPath) return;
     try {
-      const project = await api.addProject(path);
+      const project = await api.addProject(registerPath, options);
       notify("ok", `已登记项目「${project.name}」`);
+      setRegisterPath(null);
       await refresh();
     } catch (e) {
       const message = errText(e);
@@ -276,13 +287,7 @@ export function Agents({
         notify("info", "这个目录不能作为单个项目，请选择具体的项目子目录");
         const picked = await pickFolder();
         if (!picked) return;
-        try {
-          const project = await api.addProject(picked);
-          notify("ok", `已登记项目「${project.name}」`);
-          await refresh();
-        } catch (inner) {
-          notify("error", errText(inner));
-        }
+        setRegisterPath(picked);
       } else {
         notify("error", message);
       }
@@ -664,6 +669,13 @@ export function Agents({
           </div>
         )}
       </div>
+      {registerPath && (
+        <RegisterProjectModal
+          path={registerPath}
+          onClose={() => setRegisterPath(null)}
+          onConfirm={confirmRegister}
+        />
+      )}
     </div>
   );
 }

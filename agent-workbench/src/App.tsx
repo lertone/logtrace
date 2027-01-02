@@ -11,6 +11,7 @@ import { ScrollJump } from "./components/ScrollJump";
 import { TruncationDetailHost } from "./components/TruncationDetail";
 import { QuickCapture } from "./components/QuickCapture";
 import { DiscoveryModal } from "./components/DiscoveryModal";
+import { RegisterProjectModal } from "./components/RegisterProjectModal";
 import { Overview } from "./pages/Overview";
 import { Progress } from "./pages/Progress";
 import { Approvals } from "./pages/Approvals";
@@ -56,6 +57,7 @@ export default function App() {
     { kind: "quick_note" | "todo"; projectId?: string } | null
   >(null);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
+  const [registerPath, setRegisterPath] = useState<string | null>(null);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const workspaceUnread = useWorkspaceUnread(workspaceOpen, snapshot?.chatSessionMeta);
   const [workspaceFocus, setWorkspaceFocus] = useState<{
@@ -351,16 +353,29 @@ export default function App() {
         title: "选择要登记到 Log Trace 的项目目录",
       });
       if (typeof picked !== "string") return;
-      const project = await api.addProject(picked);
-      markProjectOpened(project.id);
-      notify("ok", `已登记项目 ${project.name}`);
-      setSelectedProject(project.id);
-      await refresh();
-      setPage("projects");
+      setRegisterPath(picked);
     } catch (e) {
       notify("error", errText(e));
     }
-  }, [notify, refresh]);
+  }, [notify]);
+
+  const confirmRegister = useCallback(
+    async (options: { installGuard: boolean; injectContract: boolean }) => {
+      if (!registerPath) return;
+      try {
+        const project = await api.addProject(registerPath, options);
+        markProjectOpened(project.id);
+        notify("ok", `已登记项目 ${project.name}`);
+        setSelectedProject(project.id);
+        setRegisterPath(null);
+        await refresh();
+        setPage("projects");
+      } catch (e) {
+        notify("error", errText(e));
+      }
+    },
+    [notify, refresh, registerPath],
+  );
 
   const openPath = useCallback(
     async (path: string) => {
@@ -836,6 +851,13 @@ export default function App() {
           onClose={() => setDiscoveryOpen(false)}
           onDone={refresh}
           notify={notify}
+        />
+      )}
+      {registerPath && (
+        <RegisterProjectModal
+          path={registerPath}
+          onClose={() => setRegisterPath(null)}
+          onConfirm={confirmRegister}
         />
       )}
       <ScrollJump />
