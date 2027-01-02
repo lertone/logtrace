@@ -13378,3 +13378,92 @@ details.chat-step {
   opacity: 1;
   border-color: currentColor;
 }
+
+/* ---- 登记项目确认弹窗：默认不写入项目内文件 ---- */
+.register-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.register-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.register-option:hover {
+  border-color: var(--border-strong);
+}
+.register-option input {
+  margin-top: 2px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.register-option strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+.register-option p {
+  margin: 4px 0 0;
+  line-height: 1.6;
+}
+
+/* ---- 视觉纪律：动效 token、骨架屏、减少动效（0.14.1） ---- */
+:root {
+  --ease-standard: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --dur-fast: 150ms;
+  --dur-base: 220ms;
+  --dur-slow: 300ms;
+}
+
+/* 骨架屏：加载时优先用安静的骨架，而不是整屏转圈 */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, var(--accent-soft), transparent);
+  animation: skeleton-sweep 1.4s ease-in-out infinite;
+}
+@keyframes skeleton-sweep {
+  100% { transform: translateX(100%); }
+}
+.skeleton-line { height: 12px; }
+.skeleton-line + .skeleton-line { margin-top: 8px; }
+.skeleton-line.short { width: 42%; }
+.skeleton-line.mid { width: 68%; }
+
+/* 列表首次出现的淡入上移（逐项错开 ≤ 30ms，只在第一次出现时） */
+@keyframes list-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.list-in { animation: list-in var(--dur-base) var(--ease-enter) both; }
+
+/* 尊重系统「减少动效」：关闭所有过渡与动画，界面直接切换 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 等宽数字：用量/时间等数据列对齐 */
+.tabular-nums { font-variant-numeric: tabular-nums; }
