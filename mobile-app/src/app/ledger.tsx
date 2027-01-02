@@ -134,7 +134,52 @@ export default function LedgerScreen() {
   );
 }
 
+const LedgerRow = memo(function LedgerRow({
+  entry,
+  onOpen,
+}: {
+  entry: LedgerEntry;
+  onOpen: (item: { title: string; subtitle: string; text: string }) => void;
+}) {
+  const palette = usePalette();
+  return (
+    <Card
+      style={{ padding: 13, gap: 5 }}
+      onPress={() =>
+        onOpen({
+          title: entry.kind || '账本记录',
+          subtitle: `${entry.project || '未归属'} · ${timeAgo(entry.timestamp)}`,
+          text: entry.summary || entry.message || entry.content || '无摘要',
+        })
+      }
+    >
+      <View style={styles.top}>
+        <Chip label={entry.kind || 'record'} />
+        <Text style={[styles.time, { color: palette.faint }]}>{timeAgo(entry.timestamp)}</Text>
+      </View>
+      <Text style={[styles.summary, { color: palette.text }]} numberOfLines={5}>
+        {entry.summary || entry.message || entry.content || '无摘要'}
+      </Text>
+      <View style={styles.metaRow}>
+        <AgentBadge id={entry.agent} name={entry.agent} size={14} />
+        <Text style={[styles.meta, { color: palette.faint }]}>
+          {entry.project} · {entry.agent || '未知 Agent'}
+          {entry.versionTag ? ` · ${entry.versionTag}` : ''}
+        </Text>
+      </View>
+      {entry.filesTouched?.length > 0 ? (
+        <Text style={[styles.files, { color: palette.faint }]} numberOfLines={2}>
+          {entry.filesTouched.slice(0, 5).join(' · ')}
+        </Text>
+      ) : null}
+    </Card>
+  );
+});
+
 const styles = StyleSheet.create({
+  page: { flex: 1 },
+  head: { paddingHorizontal: 16, paddingTop: 10 },
+  listContent: { paddingHorizontal: 16, paddingTop: 2, paddingBottom: 140, gap: 8 },
   title: { fontSize: 24, fontWeight: '800', letterSpacing: -0.6 },
   headRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   noticeBtn: {

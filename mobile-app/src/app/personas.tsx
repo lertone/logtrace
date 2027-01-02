@@ -21,11 +21,17 @@ import {
   Sheet,
   useToast,
 } from '../components/ui';
-import { useApp } from '../lib/store';
+import {
+  useActions,
+  useApi,
+  useAppSelector,
+  usePalette,
+} from '../lib/store';
 import { radius } from '../lib/theme';
 import type { AgentRef, PersonaFile, PersonaPoolView } from '../lib/types';
 import {
   readPersonaCache,
+  readPersonaCacheSync,
   readPersonaContent,
   readPersonaDraft,
   writePersonaCache,
@@ -34,11 +40,18 @@ import {
 } from '../lib/content-cache';
 
 export default function PersonasScreen() {
-  const { palette, api, queueAction, online } = useApp();
+  const palette = usePalette();
+  const api = useApi();
+  const online = useAppSelector((state) => state.sync.online);
+  const { queueAction } = useActions();
   const { show } = useToast();
-  const [pools, setPools] = useState<PersonaPoolView[]>([]);
-  const [agents, setAgents] = useState<AgentRef[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [pools, setPools] = useState<PersonaPoolView[]>(
+    () => readPersonaCacheSync()?.pools ?? [],
+  );
+  const [agents, setAgents] = useState<AgentRef[]>(
+    () => readPersonaCacheSync()?.agents ?? [],
+  );
+  const [loading, setLoading] = useState(() => readPersonaCacheSync() === null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [assignPool, setAssignPool] = useState<PersonaPoolView | null>(null);
   const [editing, setEditing] = useState<{

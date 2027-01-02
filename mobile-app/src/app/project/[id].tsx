@@ -14,16 +14,32 @@ import {
   useDetail,
 } from '../../components/ui';
 import { fmtDuration, fmtTokens, statusLabel, timeAgo } from '../../lib/format';
-import { useApp } from '../../lib/store';
+import {
+  useActions,
+  useAppSelector,
+  useEntries,
+  usePalette,
+  useProjectUsage,
+  useProjects,
+  useTiming,
+  useTodos,
+} from '../../lib/store';
 
 export default function ProjectDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { width: windowWidth } = useWindowDimensions();
-  const { snapshot, palette, syncing, refresh } = useApp();
+  const projects = useProjects();
+  const todosAll = useTodos();
+  const entriesAll = useEntries();
+  const timingList = useTiming();
+  const usageList = useProjectUsage();
+  const palette = usePalette();
+  const hasSnapshot = useAppSelector((state) => state.snapshot !== null);
+  const { refresh } = useActions();
   const { open: openDetail } = useDetail();
 
-  if (!snapshot) return <Loading label="正在读取项目…" />;
-  const project = snapshot.projects.find((item) => item.id === id);
+  if (!hasSnapshot) return <Loading label="正在读取项目…" />;
+  const project = projects.find((item) => item.id === id);
   if (!project) {
     return (
       <Screen>
@@ -32,16 +48,16 @@ export default function ProjectDetailScreen() {
     );
   }
 
-  const todos = snapshot.todos.filter((todo) => todo.project === project.name);
-  const entries = snapshot.entries.filter((entry) => entry.project === project.name);
-  const timing = snapshot.timing?.find(
+  const todos = todosAll.filter((todo) => todo.project === project.name);
+  const entries = entriesAll.filter((entry) => entry.project === project.name);
+  const timing = timingList.find(
     (item) => item.projectId === project.id || item.project === project.name,
   );
-  const sameName = snapshot.projects.filter((item) => item.name === project.name).length;
+  const sameName = projects.filter((item) => item.name === project.name).length;
   const usage =
-    snapshot.usage?.find((item) => item.projectId === project.id) ??
+    usageList.find((item) => item.projectId === project.id) ??
     (sameName === 1
-      ? snapshot.usage?.find((item) => !item.projectId && item.project === project.name)
+      ? usageList.find((item) => !item.projectId && item.project === project.name)
       : undefined);
   const gatewaySeries = usage?.series ?? [];
   const hasGateway = gatewaySeries.some((point) => point.tokens > 0);
@@ -53,7 +69,7 @@ export default function ProjectDetailScreen() {
     days.push(day.toISOString().slice(0, 10));
   }
   const entryCounts = new Map(days.map((day) => [day, 0]));
-  snapshot.entries
+  entriesAll
     .filter((entry) => entry.project === project.name)
     .forEach((entry) => {
       const day = (entry.timestamp || '').slice(0, 10);
@@ -71,7 +87,7 @@ export default function ProjectDetailScreen() {
   return (
     <>
       <Stack.Screen options={{ title: project.alias || project.name }} />
-      <Screen refreshing={syncing} onRefresh={() => refresh()}>
+      <Screen onRefresh={() => refresh()}>
         <Card style={{ marginTop: 12, gap: 9 }}>
           <View style={{ gap: 3 }}>
             <Text style={[styles.name, { color: palette.text }]}>

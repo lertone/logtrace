@@ -15,7 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandMark } from '../components/BrandMark';
 import { Btn, Card, Field, Loading, Screen, Sheet, useToast } from '../components/ui';
 import { normalizeBaseUrl, parsePairCode, parsePairPayload } from '../lib/api';
-import { useApp } from '../lib/store';
+import { useActions, useLoading } from '../lib/store';
 import { radius, space } from '../lib/theme';
 
 function linkKind(url: string): string {
@@ -34,7 +34,8 @@ function linkKind(url: string): string {
 export default function PairScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ url?: string }>();
-  const { pair, loading } = useApp();
+  const { pair } = useActions();
+  const loading = useLoading();
   const { show } = useToast();
   // A filled, editable default instead of an empty box. Localhost works over
   // USB (`adb reverse`); on Wi-Fi the user replaces it with the PC's LAN IP.
