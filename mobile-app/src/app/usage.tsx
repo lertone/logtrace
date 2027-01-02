@@ -1,15 +1,41 @@
-import { useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FlatList,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  View,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Line, Polyline, Text as SvgText } from 'react-native-svg';
 import { Text } from '../components/Text';
-import { AgentBadge, Card, Chip, EmptyState, Loading, Screen, SectionTitle } from '../components/ui';
-import { useApp } from '../lib/store';
-import { radius, space, type Palette } from '../lib/theme';
+import {
+  AgentBadge,
+  Card,
+  Chip,
+  EmptyState,
+  Loading,
+  Screen,
+  SectionTitle,
+} from '../components/ui';
+import { useActions, useApi, useAppSelector, usePalette } from '../lib/store';
+import { radius, type Palette } from '../lib/theme';
 import { prettySessionTitle, timeAgo } from '../lib/format';
-import type { UsageDayRow, UsageLedger, UsageModelRow } from '../lib/types';
+import { readUsageCache, readUsageCacheSync, writeUsageCache, type UsageCacheEntry } from '../lib/usage-cache';
+import type {
+  UsageAgentRow,
+  UsageCallRow,
+  UsageDayRow,
+  UsageLedger,
+  UsageModelRow,
+  UsageProjectRow,
+  UsageSessionRow,
+  UsageSourceRow,
+} from '../lib/types';
 
-/** 把某个模型的稀疏按天数据对齐到账本日期轴（没有消耗的日期补 0）。 */
+/** 把某个模型的稀疏按天数据对齐到账本的日期轴（没有消耗的日期补 0）。 */
 function modelSeries(model: UsageModelRow, days: UsageDayRow[]): number[] {
   const map = new Map((model.daily ?? []).map((day) => [day.date, day.tokens]));
   return days.map((day) => map.get(day.date) ?? 0);
@@ -226,9 +252,48 @@ function sourceColor(id: string, palette: Palette): string {
   return palette.faint;
 }
 
+type UsageRow =
+  | { key: string; type: 'summary'; ledger: UsageLedger }
+  | { key: string; type: 'section'; title: string; icon: keyof typeof Ionicons.glyphMap; hint?: string; chart?: boolean }
+  | { key: string; type: 'source'; source: UsageSourceRow }
+  | { key: string; type: 'trend'; daily: UsageDayRow[]; dailyMax: number }
+  | { key: string; type: 'agent'; agent: UsageAgentRow }
+  | { key: string; type: 'model'; model: UsageModelRow; values: number[] }
+  | { key: string; type: 'project'; project: UsageProjectRow }
+  | { key: string; type: 'session'; session: UsageSessionRow }
+  | { key: string; type: 'recent'; call: UsageCallRow; index: number }
+  | { key: string; type: 'note' };
+
+function buildRows(ledger: UsageLedger | undefined, daily: UsageDayRow[], dailyMax: number): UsageRow[] {
+  if (!ledger) return [];
+  const rows: UsageRow[] = [];
+  rows.push({ key: 'summary', type: 'summary', ledger });
+  rows.push({ key: 'sec-source', type: 'section', title: '数据来源', icon: 'layers-outline', hint: '点开桌面端可筛选，这里按来源摊开' });
+  for (const source of ledger.sources) rows.push({ key: `source-${source.id}`, type: 'source', source });
+  rows.push({ key: 'sec-trend', type: 'section', title: '近 30 天趋势', icon: 'bar-chart-outline', hint: '绿色实测，橙色估算' });
+  rows.push({ key: 'trend', type: 'trend', daily, dailyMax });
+  rows.push({ key: 'sec-agent', type: 'section', title: '按 Agent', icon: 'hardware-chip-outline', hint: `${ledger.agents.length} 个 Agent` });
+  for (const agent of ledger.agents) rows.push({ key: `agent-${agent.agentId}-${agent.agent}`, type: 'agent', agent });
+  rows.push({ key: 'sec-model', type: 'section', title: '按模型', icon: 'cube-outline', hint: `${ledger.models.length} 个模型`, chart: ledger.models.length > 0 });
+  for (const model of ledger.models) rows.push({ key: `model-${model.model}-${model.provider}`, type: 'model', model, values: modelSeries(model, daily) });
+  rows.push({ key: 'sec-project', type: 'section', title: '按项目', icon: 'folder-open-outline', hint: `${ledger.projects.length} 个项目` });
+  for (const project of ledger.projects.slice(0, 10)) rows.push({ key: `project-${project.project}`, type: 'project', project });
+  rows.push({ key: 'sec-session', type: 'section', title: '按会话', icon: 'chatbubble-ellipses-outline', hint: '按 Token 排序，最多显示 30 条' });
+  for (const session of ledger.sessions.slice(0, 30)) rows.push({ key: `session-${session.agentId}-${session.sessionId}`, type: 'session', session });
+  rows.push({ key: 'sec-recent', type: 'section', title: '最近调用', icon: 'list-outline', hint: `${ledger.recent.length} 条` });
+  ledger.recent.slice(0, 20).forEach((call, index) => rows.push({ key: `recent-${call.timestamp}-${index}`, type: 'recent', call, index }));
+  rows.push({ key: 'note', type: 'note' });
+  return rows;
+}
+
 export default function UsageScreen() {
-  const { snapshot, palette, syncing, refresh } = useApp();
-  const ledger: UsageLedger | undefined = snapshot?.usageLedger;
+  const palette = usePalette();
+  const api = useApi();
+  const { refresh } = useActions();
+  const syncing = useAppSelector((state) => state.sync.syncing);
+  const snapshotLedger = useAppSelector((state) => state.snapshot?.usageLedger);
+  const [entry, setEntry] = useState<UsageCacheEntry | null>(() => readUsageCacheSync());
+  const [loading, setLoading] = useState(() => readUsageCacheSync() === null);
   const [rangeDays, setRangeDays] = useState(30);
   const [chartOpen, setChartOpen] = useState(false);
   const daily = useMemo(() => (ledger?.daily ?? []).slice(-rangeDays), [ledger, rangeDays]);
