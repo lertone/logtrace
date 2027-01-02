@@ -5,8 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  FlatList,
   Pressable,
-  ScrollView,
   StyleProp,
   StyleSheet,
   TextInput,
@@ -16,7 +16,13 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from './Text';
 import { AgentBadge, Btn, Sheet, useToast } from './ui';
-import { useApp } from '../lib/store';
+import {
+  useActions,
+  useApi,
+  useChatRecent,
+  useChatSessionMeta,
+  usePalette,
+} from '../lib/store';
 import { openChatDrawer, setChatDrawerOpener } from '../lib/chat-drawer';
 import { requestChatOpen, type ChatOpenRequest } from '../lib/chat-open-signal';
 import { readSessionCache, readSessionCacheSync, writeSessionCache } from '../lib/session-cache';
@@ -40,7 +46,7 @@ export function ConversationsButton({
   /** 未读消息数：显示在按钮右上角，对话列表才是查看全部未读的地方。 */
   badge?: number;
 }) {
-  const { palette } = useApp();
+  const palette = usePalette();
   return (
     <Pressable
       onPress={() => openChatDrawer()}
@@ -83,7 +89,11 @@ export function ConversationsDrawer() {
   const router = useRouter();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
-  const { api, palette, chatRecent, markChatRecent, snapshot, patchSnapshot } = useApp();
+  const api = useApi();
+  const palette = usePalette();
+  const chatRecent = useChatRecent();
+  const sharedMeta = useChatSessionMeta();
+  const { markChatRecent, patchSnapshot } = useActions();
   const { show } = useToast();
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<AgentSession[]>(() => readSessionCacheSync() ?? []);
@@ -158,7 +168,6 @@ export function ConversationsDrawer() {
     void loadPrefs();
   }, [open, load, loadPrefs]);
 
-  const sharedMeta = snapshot?.chatSessionMeta ?? {};
   const metaKey = (session: AgentSession) => `${session.agentId}|${session.id}`;
   const titleOf = (session: AgentSession) =>
     sharedMeta[metaKey(session)]?.alias?.trim() ||
@@ -207,6 +216,24 @@ export function ConversationsDrawer() {
       })
       .sort((a, b) => b.sortAt - a.sortAt);
   }, [sessions, sharedMeta, hidden, alias, query, chatRecent]);
+
+  type DrawerRow =
+    | { key: string; type: 'group'; name: string }
+    | { key: string; type: 'session'; session: AgentSession };
+  const flatRows = useMemo<DrawerRow[]>(() => {
+    const rows: DrawerRow[] = [];
+    for (const group of groups) {
+      rows.push({ key: `group:${group.name}`, type: 'group', name: group.name });
+      for (const session of group.sessions) {
+        rows.push({
+          key: `session:${session.agentId}:${session.id}`,
+          type: 'session',
+          session,
+        });
+      }
+    }
+    return rows;
+  }, [groups]);
 
   const close = () => setOpen(false);
 
@@ -402,12 +429,73 @@ export function ConversationsDrawer() {
           </Text>
         </Pressable>
 
-        <ScrollView
+        <FlatList
+          data={flatRows}
+          keyExtractor={(item) => item.key}
           style={{ flex: 1 }}
-          contentContainerStyle={{ paddingBottom: 20, gap: 14 }}
+          contentContainerStyle={{ paddingBottom: 20, gap: 6, paddingTop: 4 }}
           keyboardShouldPersistTaps="handled"
-        >
-          {groups.length === 0 ? (
+          initialNumToRender={12}
+          maxToRenderPerBatch={8}
+          windowSize={5}
+          renderItem={({ item }) => {
+            if (item.type === 'group') {
+              return (
+                <Text
+                  style={[styles.groupName, { color: palette.faint, marginTop: 6 }]}
+                  numberOfLines={1}
+                >
+                  {item.name}
+                </Text>
+              );
+            }
+            const session = item.session;
+            return (
+              <Pressable
+                onPress={() => openSession(session)}
+                onLongPress={() => openRename(session)}
+                delayLongPress={320}
+                style={({ pressed }) => [
+                  styles.row,
+                  pressed && { backgroundColor: palette.surface2 },
+                ]}
+              >
+                <AgentBadge id={session.agentId} name={session.agent} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: palette.text, fontSize: 12.5, fontWeight: '600' }}
+                  >
+                    {titleOf(session)}
+                  </Text>
+                  <Text numberOfLines={1} style={{ color: palette.faint, fontSize: 9.5 }}>
+                    {session.agent}
+                    {session.messageCount > 0 ? ` · ${session.messageCount} 条` : ''}
+                    {session.updatedAt ? ` · ${timeAgo(session.updatedAt)}` : ''}
+                  </Text>
+                </View>
+                <View style={styles.rowActions}>
+                  <Pressable
+                    onPress={() => openRename(session)}
+                    hitSlop={8}
+                    accessibilityLabel="重命名"
+                    style={[styles.rowAction, { borderColor: palette.border }]}
+                  >
+                    <Ionicons name="pencil-outline" size={13} color={palette.muted} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => openDelete(session)}
+                    hitSlop={8}
+                    accessibilityLabel="删除"
+                    style={[styles.rowAction, { borderColor: palette.border }]}
+                  >
+                    <Ionicons name="trash-outline" size={13} color={palette.muted} />
+                  </Pressable>
+                </View>
+              </Pressable>
+            );
+          }}
+          ListEmptyComponent={
             <Text style={{ color: palette.faint, fontSize: 11.5, lineHeight: 19 }}>
               {query
                 ? '没有匹配的对话。'
